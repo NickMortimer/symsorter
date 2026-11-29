@@ -6,6 +6,7 @@ Only small text files cross the link. Frames stay on the laptop's drives.
 |---|---|---|
 | `outlines.jsonl` | laptop (`symsorter outline-export-contract`) | deepthinker |
 | `sealed_surveys.txt` | deepthinker | laptop |
+| `dropped_surveys.txt` | deepthinker (marine_objects config) | laptop |
 | `<project>/project.json` | deepthinker (`marine-count slice-project`) | laptop |
 | `<project>/review.jsonl` | laptop (Slice review window) | deepthinker |
 | `project.local.json` | laptop only | never synced |

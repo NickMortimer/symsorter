@@ -282,3 +282,198 @@ def test_click_lasso_finish_on_start_and_enter(tmp_path: Path) -> None:
     assert canvas._finish_click_lasso() is True
     assert canvas._lasso == []
     assert [100.0, 100.0] not in canvas._polygons[0]["points"]
+
+
+# --- sealed / dropped survey marks ------------------------------------------
+
+_ROI_HEADER = (
+    "view,crop_basename,flight,x1,y1,x2,y2,confidence,class_name,original_image,status"
+)
+_SQUARE = [[8, 8], [216, 8], [216, 216], [8, 216]]
+
+
+def _survey_thumb(folder: Path, name: str, *, poly: bool, locked: bool = False) -> Path:
+    thumb = folder / name
+    Image.new("RGB", (224, 224), color=(10, 20, 30)).save(thumb)
+    if poly:
+        flags = {"draft": True}
+        if locked:
+            flags.update(locked=True, quality="good")
+        ann = {
+            "shapes": [
+                {
+                    "label": "turtle",
+                    "shape_type": "polygon",
+                    "points": _SQUARE,
+                    "flags": flags,
+                }
+            ],
+            "imagePath": name,
+            "imageHeight": 224,
+            "imageWidth": 224,
+        }
+        thumb.with_suffix(".json").write_text(json.dumps(ann), encoding="utf-8")
+    return thumb
+
+
+def _survey_setup(tmp_path: Path, rows: dict[str, str], **list_text: str):
+    """Write ROI CSV (thumb name -> flight) and optional lists; return FrameSettings."""
+    from symsorter.ui.frame_settings import FrameSettings
+
+    csv = tmp_path / "roi.csv"
+    lines = [_ROI_HEADER] + [
+        f"surface,{name},{flight},1,1,2,2,0.5,t,/x/{flight}/DJI_0001.JPG,ok"
+        for name, flight in rows.items()
+    ]
+    csv.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    paths = {}
+    for key, text in list_text.items():
+        p = tmp_path / f"{key}.txt"
+        p.write_text(text, encoding="utf-8")
+        paths[key] = p
+    return FrameSettings(
+        [], csv, sealed_list=paths.get("sealed"), dropped_list=paths.get("dropped")
+    )
+
+
+def _survey_dialog(entries, settings):
+    from symsorter.ui.outline_dialog import OutlineViewerDialog
+
+    _ensure_qapp()
+    return OutlineViewerDialog(
+        None,
+        entries=[(p, p.name) for p in entries],
+        start_index=0,
+        display_size=224,
+        frame_settings=settings,
+    )
+
+
+def test_viewer_sealed_banner_and_no_save(tmp_path: Path) -> None:
+    t = _survey_thumb(tmp_path, "sealed_224px.jpg", poly=True)
+    settings = _survey_setup(
+        tmp_path, {t.name: "SEAL_1"}, sealed="AU/X/SEAL_1\n"
+    )
+    before = t.with_suffix(".json").read_text(encoding="utf-8")
+    dlg = _survey_dialog([t], settings)
+    assert dlg.survey_status(t) == "sealed"
+    assert dlg._survey_blocked is True
+    assert not dlg.survey_banner.isHidden()
+    assert dlg.survey_banner.text() == "Sealed survey: not for annotation"
+    assert not dlg.canvas.isEnabled()
+    assert not dlg.save_btn.isEnabled() and not dlg.lock_btn.isEnabled()
+    assert not dlg.save_next_btn.isEnabled() and not dlg.sam_boxes_btn.isEnabled()
+    assert dlg.save_current() is False
+    assert t.with_suffix(".json").read_text(encoding="utf-8") == before
+    dlg.close()
+
+
+def test_viewer_dropped_banner(tmp_path: Path) -> None:
+    t = _survey_thumb(tmp_path, "dropped_224px.jpg", poly=False)
+    settings = _survey_setup(tmp_path, {t.name: "DROP_1"}, dropped="DROP_1\n")
+    dlg = _survey_dialog([t], settings)
+    assert dlg.survey_banner.text() == "Dropped survey: not used for training"
+    assert not dlg.survey_banner.isHidden()
+    assert dlg._survey_blocked is True
+    assert dlg.save_current() is False
+    assert not t.with_suffix(".json").exists()
+    dlg.close()
+
+
+def test_viewer_unknown_note_allows_edit(tmp_path: Path) -> None:
+    t = _survey_thumb(tmp_path, "unk_224px.jpg", poly=True)
+    settings = _survey_setup(tmp_path, {"other.jpg": "O_1"}, sealed="S_1\n")
+    dlg = _survey_dialog([t], settings)
+    assert dlg.survey_banner.text() == "Survey unknown: no ROI row"
+    assert not dlg.survey_banner.isHidden()
+    assert dlg._survey_blocked is False
+    assert dlg.canvas.isEnabled() and dlg.save_btn.isEnabled()
+    assert dlg.save_current() is True
+    dlg.close()
+
+
+def test_viewer_open_hides_banner(tmp_path: Path) -> None:
+    t = _survey_thumb(tmp_path, "open_224px.jpg", poly=True)
+    settings = _survey_setup(tmp_path, {t.name: "O_1"}, sealed="S_1\n")
+    dlg = _survey_dialog([t], settings)
+    assert dlg.survey_banner.isHidden()
+    assert dlg._survey_blocked is False
+    dlg.close()
+
+
+def test_viewer_no_lists_never_shows_banner(tmp_path: Path) -> None:
+    t = _survey_thumb(tmp_path, "nolist_224px.jpg", poly=True)
+    settings = _survey_setup(tmp_path, {"other.jpg": "O_1"})
+    dlg = _survey_dialog([t], settings)
+    assert dlg.survey_banner.isHidden()
+    assert dlg._survey_blocked is False
+    dlg.close()
+
+
+def test_viewer_save_next_skips_sealed(tmp_path: Path) -> None:
+    a = _survey_thumb(tmp_path, "a_224px.jpg", poly=True, locked=True)
+    s = _survey_thumb(tmp_path, "b_224px.jpg", poly=False)
+    c = _survey_thumb(tmp_path, "c_224px.jpg", poly=False)
+    settings = _survey_setup(
+        tmp_path,
+        {a.name: "O_1", s.name: "SEAL_1", c.name: "O_2"},
+        sealed="SEAL_1\n",
+    )
+    dlg = _survey_dialog([a, s, c], settings)
+    dlg.save_and_next()
+    assert dlg.index == 2
+    assert not s.with_suffix(".json").exists()
+    dlg.close()
+
+
+def test_viewer_save_next_on_blocked_advances_without_saving(tmp_path: Path) -> None:
+    s = _survey_thumb(tmp_path, "s_224px.jpg", poly=False)
+    c = _survey_thumb(tmp_path, "c_224px.jpg", poly=False)
+    settings = _survey_setup(
+        tmp_path, {s.name: "SEAL_1", c.name: "O_2"}, sealed="SEAL_1\n"
+    )
+    dlg = _survey_dialog([s, c], settings)
+    dlg.save_and_next()
+    assert dlg.index == 1
+    assert not s.with_suffix(".json").exists()
+    assert dlg._survey_blocked is False and dlg.canvas.isEnabled()
+    dlg.close()
+
+
+def test_viewer_missing_sealed_list_is_no_list(tmp_path: Path) -> None:
+    from symsorter.ui.frame_settings import FrameSettings
+
+    t = _survey_thumb(tmp_path, "m_224px.jpg", poly=True)
+    base = _survey_setup(tmp_path, {t.name: "SEAL_1"})
+    settings = FrameSettings([], base.roi_csv, sealed_list=tmp_path / "missing.txt")
+    dlg = _survey_dialog([t], settings)
+    assert dlg.survey_banner.isHidden()
+    assert dlg._survey_blocked is False
+    assert "sealed list not found" in dlg.status_label.text()
+    dlg.close()
+
+
+def test_frame_settings_roundtrip_lists(tmp_path: Path, monkeypatch) -> None:
+    from PySide6.QtCore import QSettings
+
+    from symsorter.ui.frame_settings import (
+        FrameSettings,
+        load_frame_settings,
+        save_frame_settings,
+    )
+
+    _ensure_qapp()
+    ini = tmp_path / "settings.ini"
+    monkeypatch.setattr(
+        "symsorter.ui.frame_settings.QSettings",
+        lambda *_a, **_k: QSettings(str(ini), QSettings.Format.IniFormat),
+    )
+    save_frame_settings(
+        FrameSettings([], None, sealed_list=tmp_path / "s.txt", dropped_list=tmp_path / "d.txt")
+    )
+    loaded = load_frame_settings()
+    assert loaded.sealed_list == tmp_path / "s.txt"
+    assert loaded.dropped_list == tmp_path / "d.txt"
+    save_frame_settings(FrameSettings())
+    loaded = load_frame_settings()
+    assert loaded.sealed_list is None and loaded.dropped_list is None

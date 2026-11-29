@@ -272,6 +272,46 @@ Each thumbnail is counted in `manifest.jsonl`. Status values:
 
 In the Outline viewer, **Shift+F** (or the Frame button) opens the original-frame panel. It is hidden until you toggle it. **File → Set Survey Roots…** saves the survey roots and the ROI CSV. `symsorter gui --survey-root PATH` (repeatable) replaces the saved survey roots before the window opens. The ROI CSV defaults to `thumb_roi.csv` next to the thumbnail folder when the dialog has not set one. If the frame cannot be located, the panel shows `frame_missing` or `no_roi_row` instead of an image.
 
+### SAM drafts on deepthinker
+
+Drafts are made on the GPU machine from the thumbs and the ROI CSV, then merged on the laptop.
+Thumbs from sealed and dropped surveys get no draft, and the Outline viewer shows a banner on them
+and allows no edits (set the two list files in **File → Set Survey Roots…**; `slices-sync pull`
+fetches `sealed_surveys.txt` and `dropped_surveys.txt`).
+
+On the laptop, copy up the thumbs and the ROI CSV (thumb images only, a few tens of MB):
+
+```bash
+rsync -a --include='*/' --include='*_224px.jpg' --exclude='*' \
+  /Volumes/turtle_apfs/training/deep /Volumes/turtle_apfs/training/surface deep:proj/slices/thumbs/
+scp /Volumes/turtle_apfs/training/thumb_roi.csv deep:proj/slices/
+```
+
+Existing outline JSONs are copied too (add `--include='*.json'`) so deepthinker can skip outlined
+thumbs; the laptop merge checks again regardless.
+
+On deepthinker:
+
+```bash
+symsorter outline-sam-drafts --thumbs ~/proj/slices/thumbs/deep --thumbs ~/proj/slices/thumbs/surface \
+  --roi-csv ~/proj/slices/thumb_roi.csv --denylist ~/proj/slices/sealed_surveys.txt \
+  --dropped ~/proj/slices/dropped_surveys.txt \
+  --frames-list ~/proj/slices/check/deepthinker_frames.txt.gz \
+  --device cuda --out ~/proj/slices/sam_drafts.zip
+```
+
+Use `--limit N` for a trial run. The command never writes into the thumb folders.
+
+Back on the laptop:
+
+```bash
+scp deep:proj/slices/sam_drafts.zip ~/slices/
+symsorter outline-merge-drafts --zip ~/slices/sam_drafts.zip \
+  --thumbs /Volumes/turtle_apfs/training/deep --thumbs /Volumes/turtle_apfs/training/surface
+```
+
+The merge re-reads each thumb's JSON and only writes where the thumb still has no turtle polygon.
+
 ### Outline quality notes
 
 - Single class `turtle`. Outline the **animal body** only.

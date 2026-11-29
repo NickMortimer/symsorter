@@ -60,6 +60,8 @@ from symsorter.outline.export_labelme import (
     thumb_needs_outline_work,
 )
 from symsorter.outline.filename import parse_thumb_filename
+from symsorter.outline.frames import RoiIndex
+from symsorter.outline.survey_lists import SurveyLists, blocked, thumb_status
 
 DEFAULT_DISPLAY_SIZE = 720
 FIT_PAD_FRAC = 0.10
@@ -885,6 +887,15 @@ class OutlineViewerDialog(QDialog):
         self._img_w = DEFAULT_THUMB_SIZE
         self._img_h = DEFAULT_THUMB_SIZE
         self._src_pix = QPixmap()
+        self._frame_settings = frame_settings
+        self._survey_blocked = False
+        self._roi_cache: dict[str, Any] = {}
+        self._survey_lists, self._survey_notes = SurveyLists.from_files(
+            frame_settings.sealed_list, frame_settings.dropped_list, strict=False
+        )
+        self._lists_configured = bool(
+            frame_settings.sealed_list or frame_settings.dropped_list
+        )
 
         self.setWindowTitle("Outline viewer")
         self.resize(display_size + 100, display_size + 240)
@@ -925,6 +936,14 @@ class OutlineViewerDialog(QDialog):
             btn.toggled.connect(self._on_mode_changed)
         mode_row.addStretch()
         layout.addLayout(mode_row)
+
+        self.survey_banner = QLabel("")
+        self.survey_banner.setAlignment(Qt.AlignCenter)
+        self.survey_banner.setStyleSheet(
+            "background:#b71c1c; color:white; font-weight:bold; padding:6px;"
+        )
+        self.survey_banner.hide()
+        layout.addWidget(self.survey_banner)
 
         self.canvas = OutlineCanvas()
         self.canvas.setMinimumSize(display_size, display_size)
@@ -1237,6 +1256,7 @@ class OutlineViewerDialog(QDialog):
         self._polygons = extract_polygons(data)
         self._selected = len(self._polygons) - 1 if self._polygons else None
         self._dirty = False
+        self._apply_survey_status(thumb_path)
 
         if not thumb_path.exists():
             self._src_pix = QPixmap()
@@ -1262,6 +1282,58 @@ class OutlineViewerDialog(QDialog):
         )
         self.status_label.setText(tip)
         self._reload_frame_panel()
+        self._show_survey_notes_once()
+
+    _SURVEY_BANNERS = {
+        "sealed": "Sealed survey: not for annotation",
+        "dropped": "Dropped survey: not used for training",
+        "unknown": "Survey unknown: no ROI row",
+    }
+
+    def _roi_index(self, csv_path: Path) -> RoiIndex:
+        key = str(csv_path)
+        cached = self._roi_cache.get(key)
+        if cached is None:
+            cached = RoiIndex.load(Path(csv_path))
+            self._roi_cache[key] = cached
+        return cached
+
+    def survey_status(self, thumb_path: Path) -> str:
+        """``sealed``, ``dropped``, ``open`` or ``unknown`` for a thumb."""
+        from symsorter.ui.frame_settings import roi_csv_for
+
+        csv_path = roi_csv_for(Path(thumb_path).parent, self._frame_settings)
+        roi = None
+        if csv_path is not None and Path(csv_path).is_file():
+            try:
+                roi = self._roi_index(csv_path)
+            except (OSError, ValueError):
+                roi = None
+        return thumb_status(Path(thumb_path).name, roi, self._survey_lists)
+
+    def _apply_survey_status(self, thumb_path: Path) -> None:
+        """Show the banner and lock editing for sealed/dropped thumbs."""
+        status = self.survey_status(thumb_path) if self._lists_configured else "open"
+        text = self._SURVEY_BANNERS.get(status, "")
+        self.survey_banner.setText(text)
+        self.survey_banner.setVisible(bool(text))
+        self._survey_blocked = blocked(status)
+        editable = not self._survey_blocked
+        self.canvas.setEnabled(editable)
+        self.frame_panel.setEnabled(editable)
+        for btn in (
+            self.save_btn,
+            self.save_next_btn,
+            self.lock_btn,
+            self.sam_boxes_btn,
+            self.del_btn,
+        ):
+            btn.setEnabled(editable)
+
+    def _show_survey_notes_once(self) -> None:
+        if self._survey_notes:
+            self.status_label.setText(" ".join(self._survey_notes))
+            self._survey_notes = []
 
     def _on_point_seed(self, x: float, y: float) -> None:
         thumb_path, _ = self._current_paths()
@@ -1323,6 +1395,8 @@ class OutlineViewerDialog(QDialog):
             QMessageBox.warning(self, "SAM failed", str(exc))
 
     def delete_selected(self) -> None:
+        if self._survey_blocked:
+            return
         if self._selected is None or not self._polygons:
             if not self._polygons:
                 return
@@ -1343,6 +1417,8 @@ class OutlineViewerDialog(QDialog):
         )
 
     def sam_from_imported_boxes(self) -> None:
+        if self._survey_blocked:
+            return
         """Run SAM on sibling ``turtle_box`` rectangles (turtledrone segment.py pattern)."""
         if not self.entries:
             return
@@ -1395,6 +1471,8 @@ class OutlineViewerDialog(QDialog):
 
     def toggle_lock_selected(self, force_unlock: bool = False) -> None:
         """Mark selected polygon quality-good (locked) and auto-save LabelMe JSON."""
+        if self._survey_blocked:
+            return
         if self._selected is None or not self._polygons:
             if not self._polygons:
                 self.status_label.setText("No polygon to lock.")
@@ -1428,7 +1506,13 @@ class OutlineViewerDialog(QDialog):
         n = len(self.entries)
         needs = None
         if skip_done:
-            needs = [thumb_needs_outline_work(p) for p, _ in self.entries]
+            needs = [
+                thumb_needs_outline_work(p)
+                and not (
+                    self._lists_configured and blocked(self.survey_status(p))
+                )
+                for p, _ in self.entries
+            ]
         nxt = next_index(
             self.index, n, needs_work=needs, skip_done=skip_done
         )
@@ -1461,6 +1545,11 @@ class OutlineViewerDialog(QDialog):
         """Save current outlines, then advance to the next thumb that needs work."""
         if not self.entries:
             return
+        if self._survey_blocked:
+            if len(self.entries) > 1 and self._advance_index(skip_done=True):
+                self._sync_browser_to_current()
+                self.refresh()
+            return
         if not self.save_current():
             return
         if len(self.entries) <= 1:
@@ -1476,7 +1565,7 @@ class OutlineViewerDialog(QDialog):
         )
 
     def save_current(self) -> bool:
-        if not self.entries:
+        if not self.entries or self._survey_blocked:
             return False
         thumb_path, _ = self._current_paths()
         parsed = parse_thumb_filename(thumb_path.name)

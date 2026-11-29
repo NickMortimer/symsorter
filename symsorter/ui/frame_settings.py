@@ -27,6 +27,8 @@ class FrameSettings:
 
     survey_roots: list[Path] = field(default_factory=list)
     roi_csv: Path | None = None
+    sealed_list: Path | None = None
+    dropped_list: Path | None = None
 
 
 def load_frame_settings() -> FrameSettings:
@@ -37,7 +39,12 @@ def load_frame_settings() -> FrameSettings:
         Path(item) for item in _as_path_strings(settings.value("outline/survey_roots"))
     ]
     csv_path = _csv_path(settings.value("outline/roi_csv", ""))
-    return FrameSettings(survey_roots=roots, roi_csv=csv_path)
+    return FrameSettings(
+        survey_roots=roots,
+        roi_csv=csv_path,
+        sealed_list=_csv_path(settings.value("outline/sealed_list", "")),
+        dropped_list=_csv_path(settings.value("outline/dropped_list", "")),
+    )
 
 
 def save_frame_settings(s: FrameSettings) -> None:
@@ -45,6 +52,12 @@ def save_frame_settings(s: FrameSettings) -> None:
     settings = QSettings("symsorter", "symsorter")
     settings.setValue("outline/survey_roots", [str(path) for path in s.survey_roots])
     settings.setValue("outline/roi_csv", "" if s.roi_csv is None else str(s.roi_csv))
+    settings.setValue(
+        "outline/sealed_list", "" if s.sealed_list is None else str(s.sealed_list)
+    )
+    settings.setValue(
+        "outline/dropped_list", "" if s.dropped_list is None else str(s.dropped_list)
+    )
     settings.sync()
 
 
@@ -86,6 +99,21 @@ def edit_frame_settings_dialog(parent: QWidget | None) -> FrameSettings | None:
         if chosen:
             csv_edit.setText(chosen)
 
+    sealed_edit = QLineEdit("" if current.sealed_list is None else str(current.sealed_list))
+    dropped_edit = QLineEdit(
+        "" if current.dropped_list is None else str(current.dropped_list)
+    )
+
+    def _browse_list(edit: QLineEdit, title: str):
+        def _browse() -> None:
+            chosen, _selected_filter = QFileDialog.getOpenFileName(
+                dialog, title, edit.text(), "Text files (*.txt);;All files (*)"
+            )
+            if chosen:
+                edit.setText(chosen)
+
+        return _browse
+
     add_button.clicked.connect(_add_folder)
     browse_button.clicked.connect(_browse_csv)
     buttons = QDialogButtonBox(
@@ -103,6 +131,17 @@ def edit_frame_settings_dialog(parent: QWidget | None) -> FrameSettings | None:
     csv_row.addWidget(csv_edit)
     csv_row.addWidget(browse_button)
     layout.addLayout(csv_row)
+    for label, edit, title in (
+        ("Sealed surveys list (optional)", sealed_edit, "Sealed surveys list"),
+        ("Dropped surveys list (optional)", dropped_edit, "Dropped surveys list"),
+    ):
+        layout.addWidget(QLabel(label))
+        row = QHBoxLayout()
+        row.addWidget(edit)
+        list_browse = QPushButton("Browse…")
+        list_browse.clicked.connect(_browse_list(edit, title))
+        row.addWidget(list_browse)
+        layout.addLayout(row)
     layout.addWidget(buttons)
 
     if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -113,7 +152,14 @@ def edit_frame_settings_dialog(parent: QWidget | None) -> FrameSettings | None:
         if line.strip()
     ]
     csv_text = csv_edit.text().strip()
-    updated = FrameSettings(roots, Path(csv_text) if csv_text else None)
+    sealed_text = sealed_edit.text().strip()
+    dropped_text = dropped_edit.text().strip()
+    updated = FrameSettings(
+        roots,
+        Path(csv_text) if csv_text else None,
+        sealed_list=Path(sealed_text) if sealed_text else None,
+        dropped_list=Path(dropped_text) if dropped_text else None,
+    )
     save_frame_settings(updated)
     return updated
 

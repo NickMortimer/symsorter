@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sync slice-review text files between this laptop and deepthinker.
 #
-#   slices-sync pull   # deepthinker -> laptop: sealed_surveys.txt, */project.json, reports
+#   slices-sync pull   # deepthinker -> laptop: sealed_surveys.txt, dropped_surveys.txt, */project.json, reports
 #   slices-sync push   # laptop -> deepthinker: outlines.jsonl, */review.jsonl
 #   slices-sync both   # pull, then push
 #
@@ -27,6 +27,7 @@ pull() {
   "${RSYNC[@]}" \
     --include='*/' \
     --include='sealed_surveys.txt' \
+    --include='dropped_surveys.txt' \
     --include='project.json' \
     --include='import_report.json' \
     --include='seal_report.json' \
