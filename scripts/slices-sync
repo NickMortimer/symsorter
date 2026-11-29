@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Sync slice-review text files between this laptop and deepthinker.
+#
+#   slices-sync pull   # deepthinker -> laptop: sealed_surveys.txt, */project.json, reports
+#   slices-sync push   # laptop -> deepthinker: outlines.jsonl, */review.jsonl
+#   slices-sync both   # pull, then push
+#
+# Each file has one writer, so a direction only ever sends the files its side writes.
+# Images never cross: SymSorter reads frames from the laptop's own drives.
+#
+# Settings (environment variables):
+#   SLICES_HOST    ssh host alias for deepthinker   (default: deepthinker)
+#   SLICES_REMOTE  folder on deepthinker            (default: proj/slices, relative to home)
+#   SLICES_DIR     folder on this laptop            (default: ~/slices)
+set -euo pipefail
+
+host="${SLICES_HOST:-deepthinker}"
+remote="${SLICES_REMOTE:-proj/slices}"
+local_dir="${SLICES_DIR:-$HOME/slices}"
+
+# -a keep times, -z compress (the link is slow), -m skip empty dirs.
+# rsync writes to a temp file and renames it, so a reader never sees half a file.
+RSYNC=(rsync -azm --itemize-changes)
+
+pull() {
+  mkdir -p "$local_dir"
+  "${RSYNC[@]}" \
+    --include='*/' \
+    --include='sealed_surveys.txt' \
+    --include='project.json' \
+    --include='import_report.json' \
+    --include='seal_report.json' \
+    --exclude='*' \
+    "$host:$remote/" "$local_dir/"
+}
+
+push() {
+  [ -d "$local_dir" ] || { echo "slices-sync: $local_dir does not exist; run 'slices-sync pull' first" >&2; exit 1; }
+  "${RSYNC[@]}" \
+    --include='*/' \
+    --include='outlines.jsonl' \
+    --include='review.jsonl' \
+    --exclude='*' \
+    "$local_dir/" "$host:$remote/"
+}
+
+case "${1:-}" in
+  pull) pull ;;
+  push) push ;;
+  both) pull; push ;;
+  *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
