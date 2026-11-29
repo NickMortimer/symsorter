@@ -56,8 +56,7 @@ A thumb gets a draft only when all of these hold:
 
 - It has an `ok` row in the ROI CSV (that row gives the box, the flight and the crop window).
 - Its flight is not on the sealed list or the dropped list (`--dropped`, optional, same
-  format and same matching).
-- Its flight is not on the sealed list. Matching is the same as `outline-export-contract`: the
+  format and same matching). Matching is the same as `outline-export-contract`: the
   last path part of each sealed id (`AU/MANGB/MANGB_20201029T1059` → `MANGB_20201029T1059`)
   compared with the CSV's `flight` column. Reuse that code, don't copy it.
 - Its sidecar JSON (`foo_224px.json` next to `foo_224px.jpg`) has no turtle polygon.
