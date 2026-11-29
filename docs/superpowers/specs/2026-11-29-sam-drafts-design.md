@@ -58,18 +58,38 @@ A thumb gets a draft only when all of these hold:
   A JSON that holds only boxes or nothing still counts as "no outline".
 
 `--redo-drafts` also allows thumbs whose turtle polygons are all unlocked drafts; those drafts
-are replaced. A thumb with any locked polygon is always skipped.
+are regenerated from scratch under the current rules (so a neighbour that now has its own thumb
+is dropped from this one). A thumb with any locked polygon is always skipped. The merge takes
+its own `--redo-drafts`; it is not read from the zip.
+
+"Turtle polygon" means what the existing helpers in `export_labelme.py` count (label `turtle`,
+polygon shape). Drafts use the same label.
 
 ### What SAM is asked to draw: each turtle once
 
 - The prompt is the thumb's own ROI box, moved into thumb pixels by subtracting the crop
   window (`crop_window_for_row`), and clamped to the thumb.
+- `crop_window_for_row` needs the frame's size, because the 224 window is clamped at frame
+  edges, and the ROI CSV has no size. Frame sizes vary (4864x3648 on 2017-19 flights, 5472x3648
+  later), so don't assume one. Every training frame is on deepthinker, so the command takes
+  `--frames-list`, a text file of frame paths (one per line; `~/proj/slices/check/` holds one,
+  gzipped), finds the frame by site + capture time + frame number in the name (falling back
+  to site + capture time), and reads the size from the image header. Use only copies over
+  1 MB that open. *Builder's call (checked with Nick's data):* capture time is unique per
+  frame except one known case, `NEDS_20190527T095415_0442`; when copies disagree, skip the
+  thumb and count `ambiguous_frame`.
+- Sanity check: crop the frame at the computed window and compare with the thumb (mean
+  absolute difference on greyscale). If they don't match, skip the thumb and count
+  `window_mismatch` rather than draft against a shifted box. *Builder's call:* threshold.
+  No frame found → skip, count `no_frame`.
 - Another turtle in view: ROI rows from the same frame (`RoiIndex.same_frame`) whose box
-  overlaps this thumb's window.
+  overlaps this thumb's window (same frame size, same window rule).
   - If that turtle has its own thumb among the input thumbs, it is **not** drafted here. It is
     outlined in its own thumb, so Nick approves each turtle once.
-  - If it has no thumb of its own, it **is** drafted here with its own box, so it is not left
-    unoutlined.
+  - If it has no thumb of its own and its box is **wholly inside** this thumb, it **is**
+    drafted here with its own box, so it is not left unoutlined.
+  - If it has no thumb of its own and is only partly inside, it is not drafted (a clipped box
+    gives a clipped outline); count `neighbour_cut`. Slice review on the full frame catches it.
   - "Has its own thumb" means its `crop_basename` is in the set of thumbs passed in, whether or
     not that thumb is sealed or already outlined.
 - One SAM call per box; each result becomes one polygon. Flags: `draft: true`, `locked: false`,
@@ -86,6 +106,10 @@ every outline it touches, and gives no second slice to a turtle already inside o
   `~/slices/sealed_surveys.txt`, which `slices-sync pull` keeps current.
 - A thumb's status is one of `sealed`, `open`, or `unknown` (no ROI row, so no flight).
   It is worked out by one plain function used by both the batch command and the viewer.
+  Move the sealed-id → flight matching out of `outline_export_contract.py` into that shared
+  place without changing what the export does. The viewer loads the list leniently: a missing
+  or empty file shows a note in the status line and behaves as "no list"; the CLI keeps its
+  current error.
 - `sealed`: a clear banner in the Outline viewer ("Sealed survey: not for annotation"), editing
   and saving disabled, and Next / Save & Next skip it when skipping done thumbs.
 - `unknown`: a quieter note ("Survey unknown: no ROI row"); editing allowed.
@@ -109,13 +133,15 @@ On deepthinker:
 ```bash
 symsorter outline-sam-drafts --thumbs ~/proj/slices/thumbs/deep --thumbs ~/proj/slices/thumbs/surface \
   --roi-csv ~/proj/slices/thumb_roi.csv --denylist ~/proj/slices/sealed_surveys.txt \
+  --frames-list ~/proj/slices/check/deepthinker_frames.txt.gz \
   --device cuda --out ~/proj/slices/sam_drafts.zip
 ```
 
 - `--thumbs` is repeatable; each folder is flat (not recursive), like `outline-export-contract`.
 - The zip holds one JSON per drafted thumb at `<thumbs folder name>/<thumb stem>.json`
   (e.g. `deep/050_..._224px.json`) and a `report.json` with counts: `drafted`, `polygons`,
-  `extra_turtles`, `sealed`, `already_outlined`, `no_roi_row`, `sam_failed`, and the model used.
+  `extra_turtles`, `neighbour_cut`, `sealed`, `already_outlined`, `no_roi_row`, `no_frame`,
+  `ambiguous_frame`, `window_mismatch`, `sam_failed`, and the model used.
 - It never writes into the thumb folders on deepthinker.
 - `--limit N` for a trial run; `--sam-model` defaults to the existing `DEFAULT_SAM_MODEL`.
 
