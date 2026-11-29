@@ -474,11 +474,13 @@ def outline_sam_drafts(
     redo_drafts: bool = typer.Option(False, "--redo-drafts", help="Replace only untouched SAM drafts (never locked or edited outlines)"),
 ):
     """Draft turtle outlines with SAM from the original ROI boxes, into a zip (thumb folders untouched)."""
-    return outline_sam_drafts_command(
+    rc = outline_sam_drafts_command(
         thumbs=thumbs, roi_csv=roi_csv, denylist=denylist, dropped=dropped,
         frames_list=frames_list, out=out, sam_model=sam_model, device=device,
         limit=limit, redo_drafts=redo_drafts,
     )
+    if rc:
+        raise typer.Exit(rc)
 
 
 @app.command(name="outline-merge-drafts")

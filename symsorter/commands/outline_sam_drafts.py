@@ -189,8 +189,8 @@ def run_sam_drafts(
                             err=True,
                         )
                         break
-                else:
-                    consecutive_failures = 0
+                elif reason == "sam_no_mask":
+                    consecutive_failures = 0  # SAM ran fine; pre-SAM skips leave the count alone
             if considered % PROGRESS_EVERY == 0:
                 typer.echo(
                     f"{considered}/{total} drafted={report['drafted']} skipped={skipped}",

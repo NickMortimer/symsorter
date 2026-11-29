@@ -321,3 +321,31 @@ def test_progress_line_every_100(tmp_path, monkeypatch, capsys):
     w = World(tmp_path, monkeypatch)
     w.run()
     assert "1/1 drafted=1 skipped=0" in capsys.readouterr().err
+
+
+def test_cli_exit_code_1_when_aborted(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+    from symsorter.cli import app
+
+    monkeypatch.setattr(mod, "load_sam_model", lambda **k: object())
+    monkeypatch.setattr(mod, "run_sam_drafts", lambda *a, **k: {"aborted": True, "drafted": 0})
+    w = World(tmp_path, monkeypatch)
+    w.roi()
+    (tmp_path / "deny.txt").write_text("SOMEFLIGHT\n")
+    lst = tmp_path / "frames.txt"
+    lst.write_text("")
+    result = CliRunner().invoke(app, [
+        "outline-sam-drafts", "--thumbs", str(w.thumbs), "--roi-csv", str(tmp_path / "thumb_roi.csv"),
+        "--denylist", str(tmp_path / "deny.txt"), "--frames-list", str(lst), "--out", str(tmp_path / "o.zip")])
+    assert result.exit_code == 1
+
+
+def test_pre_sam_skips_do_not_reset_failure_count(tmp_path, monkeypatch):
+    """SAM failures interleaved with skips that never reach SAM must still abort."""
+    seq = iter([("sam_failed", "boom"), ("no_roi_row", None)] * mod.MAX_CONSECUTIVE_SAM_FAILURES)
+    monkeypatch.setattr(mod, "_draft_one", lambda *a, **k: next(seq))
+    w = World(tmp_path, monkeypatch)
+    for i in range(2 * mod.MAX_CONSECUTIVE_SAM_FAILURES):
+        (w.thumbs / f"x{i:03d}_224px.jpg").write_bytes(b"")  # _draft_one is faked
+    report, _ = w.run()
+    assert report["aborted"] is True
