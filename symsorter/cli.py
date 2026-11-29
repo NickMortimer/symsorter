@@ -193,6 +193,7 @@ from .commands.outline_import_boxes import outline_import_boxes_command
 from .commands.outline_export_frames import outline_export_frames_command
 from .commands.outline_export_contract import outline_export_contract_command
 from .commands.outline_sam_drafts import outline_sam_drafts_command
+from .commands.outline_merge_drafts import outline_merge_drafts_command
 from .outline.backends import DEFAULT_SAM_MODEL
 from .commands.remap_sorted_npz import remap_sorted_npz_command
 
@@ -478,6 +479,16 @@ def outline_sam_drafts(
         frames_list=frames_list, out=out, sam_model=sam_model, device=device,
         limit=limit, redo_drafts=redo_drafts,
     )
+
+
+@app.command(name="outline-merge-drafts")
+def outline_merge_drafts(
+    zip_path: Path = typer.Option(..., "--zip", help="Zip (or unzipped folder) from outline-sam-drafts"),
+    thumbs: list[Path] = typer.Option(..., "--thumbs", help="Thumbnail folder to merge into (repeatable; names must match the zip folders)"),
+    redo_drafts: bool = typer.Option(False, "--redo-drafts", help="Replace outlines that are all unlocked (locked are never touched)"),
+):
+    """Add SAM drafts to thumbs that are still unoutlined; never overwrites existing or locked outlines."""
+    return outline_merge_drafts_command(zip_path=zip_path, thumbs=thumbs, redo_drafts=redo_drafts)
 
 
 @app.command(name="remap-npz")
