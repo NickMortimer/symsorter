@@ -70,14 +70,18 @@ polygon shape). Drafts use the same label.
 - The prompt is the thumb's own ROI box, moved into thumb pixels by subtracting the crop
   window (`crop_window_for_row`), and clamped to the thumb.
 - `crop_window_for_row` needs the frame's size, because the 224 window is clamped at frame
-  edges, and the ROI CSV has no size. Frame sizes vary (4864x3648 on 2017-19 flights, 5472x3648
-  later), so don't assume one. Every training frame is on deepthinker, so the command takes
+  edges, and the ROI CSV has no size. Two drones were used, with different cameras and
+  settings: a P4 (camera `FC6310`, 4864x3648 or 5472x3648 depending on the aspect setting) and
+  a P4RTK (`FC6310R`, 5472x3648). About 4,000 of the 4,328 training frames are P4RTK. Both name
+  files `DJIP4_RGB_...`, so the name doesn't say which; don't assume a size. Every training frame is on deepthinker, so the command takes
   `--frames-list`, a text file of frame paths (one per line; `~/proj/slices/check/` holds one,
   gzipped), finds the frame by site + capture time + frame number in the name (falling back
   to site + capture time), and reads the size from the image header. Use only copies over
   1 MB that open. *Builder's call (checked with Nick's data):* capture time is unique per
-  frame except one known case, `NEDS_20190527T095415_0442`; when copies disagree, skip the
-  thumb and count `ambiguous_frame`.
+  frame except where one camera fired twice in a second (seen on 2017 and 2019 P4 flights,
+  consecutive frame numbers, e.g. `NEDS_20190527T095415_0442`). So the frame number must match
+  when the name has one; the time-only fallback is used only when every copy at that time is
+  the same picture. When copies still disagree, skip the thumb and count `ambiguous_frame`.
 - Sanity check: crop the frame at the computed window and compare with the thumb (mean
   absolute difference on greyscale). If they don't match, skip the thumb and count
   `window_mismatch` rather than draft against a shifted box. *Builder's call:* threshold.
