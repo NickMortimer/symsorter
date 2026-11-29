@@ -3,7 +3,7 @@ Command-line interface for SymSorter
 """
 import typer
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 import sys
 import json
 
@@ -192,6 +192,8 @@ from .commands.outline_draft import outline_draft_command
 from .commands.outline_import_boxes import outline_import_boxes_command
 from .commands.outline_export_frames import outline_export_frames_command
 from .commands.outline_export_contract import outline_export_contract_command
+from .commands.outline_sam_drafts import outline_sam_drafts_command
+from .outline.backends import DEFAULT_SAM_MODEL
 from .commands.remap_sorted_npz import remap_sorted_npz_command
 
 @app.command(name="sort")
@@ -454,6 +456,27 @@ def outline_export_contract(
     """Write locked thumb outlines as outlines.jsonl in full-frame pixels, excluding sealed surveys."""
     return outline_export_contract_command(
         thumbs=thumbs, roi_csv=roi_csv, survey_roots=survey_roots, denylist=denylist, out=out
+    )
+
+
+@app.command(name="outline-sam-drafts")
+def outline_sam_drafts(
+    thumbs: list[Path] = typer.Option(..., "--thumbs", help="Thumbnail folder of flat *_224px.jpg files (repeatable)"),
+    roi_csv: Path = typer.Option(..., "--roi-csv", help="thumb_roi.csv; only status=ok rows are used"),
+    denylist: Path = typer.Option(..., "--denylist", help="Sealed survey ids, one per line"),
+    dropped: Optional[Path] = typer.Option(None, "--dropped", help="Dropped survey ids, one per line"),
+    frames_list: Path = typer.Option(..., "--frames-list", help="Text/.gz list of full-size frame paths"),
+    out: Path = typer.Option(..., "--out", help="Zip of LabelMe drafts to write (overwritten)"),
+    sam_model: str = typer.Option(DEFAULT_SAM_MODEL, "--sam-model", help="Ultralytics SAM weights"),
+    device: Optional[str] = typer.Option(None, "--device", help="Torch device, e.g. cuda:0"),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Only consider the first N thumbs"),
+    redo_drafts: bool = typer.Option(False, "--redo-drafts", help="Redraft thumbs whose outlines are all unlocked"),
+):
+    """Draft turtle outlines with SAM from the original ROI boxes, into a zip (thumb folders untouched)."""
+    return outline_sam_drafts_command(
+        thumbs=thumbs, roi_csv=roi_csv, denylist=denylist, dropped=dropped,
+        frames_list=frames_list, out=out, sam_model=sam_model, device=device,
+        limit=limit, redo_drafts=redo_drafts,
     )
 
 
