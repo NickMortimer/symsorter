@@ -12,7 +12,11 @@ SAM does a poor job when it is asked to segment the whole 224 px thumb. It does 
 prompted with the turtle's original detection box, so the drafts must use that box.
 
 Sealed surveys are held out for evaluation. Nick must never spend time annotating them, and he
-needs to see at a glance whether a thumb is from a sealed survey.
+needs to see at a glance whether a thumb is from a sealed survey. Dropped surveys (marine_objects
+`config/dropped_surveys.txt`, already honoured by marine_count's `--dropped`) are out of the
+dataset altogether, so annotating them is wasted work too. `NEDS_20190527T0925` was added to
+that list on 2026-11-29: an early P4 flight where two photo streams were merged and capture
+times clash.
 
 The run happens on deepthinker, which has an RTX 4090; the laptop's GPU is too slow. The thumbs
 and ROI CSV only live on the laptop, so they are copied up, and the drafts come back as one zip.
@@ -51,6 +55,8 @@ and ROI CSV only live on the laptop, so they are copied up, and the drafts come 
 A thumb gets a draft only when all of these hold:
 
 - It has an `ok` row in the ROI CSV (that row gives the box, the flight and the crop window).
+- Its flight is not on the sealed list or the dropped list (`--dropped`, optional, same
+  format and same matching).
 - Its flight is not on the sealed list. Matching is the same as `outline-export-contract`: the
   last path part of each sealed id (`AU/MANGB/MANGB_20201029T1059` → `MANGB_20201029T1059`)
   compared with the CSV's `flight` column. Reuse that code, don't copy it.
@@ -108,7 +114,12 @@ every outline it touches, and gives no second slice to a turtle already inside o
 - The sealed list path is a new field in the Set Survey Roots dialog, saved with the survey roots
   and ROI CSV (QSettings, `outline/sealed_list`). Nick will point it at
   `~/slices/sealed_surveys.txt`, which `slices-sync pull` keeps current.
-- A thumb's status is one of `sealed`, `open`, or `unknown` (no ROI row, so no flight).
+- The dropped list is a second field beside it (`outline/dropped_list`), pointed at
+  `~/slices/dropped_surveys.txt`. `slices-sync pull` must also fetch `dropped_surveys.txt`
+  (one more include line in `scripts/slices-sync`).
+- A thumb's status is one of `sealed`, `dropped`, `open`, or `unknown` (no ROI row, so no
+  flight). `dropped` is treated like `sealed` in the viewer, with its own banner text
+  ("Dropped survey: not used for training").
   It is worked out by one plain function used by both the batch command and the viewer.
   Move the sealed-id → flight matching out of `outline_export_contract.py` into that shared
   place without changing what the export does. The viewer loads the list leniently: a missing
@@ -137,6 +148,7 @@ On deepthinker:
 ```bash
 symsorter outline-sam-drafts --thumbs ~/proj/slices/thumbs/deep --thumbs ~/proj/slices/thumbs/surface \
   --roi-csv ~/proj/slices/thumb_roi.csv --denylist ~/proj/slices/sealed_surveys.txt \
+  --dropped ~/proj/slices/dropped_surveys.txt \
   --frames-list ~/proj/slices/check/deepthinker_frames.txt.gz \
   --device cuda --out ~/proj/slices/sam_drafts.zip
 ```
@@ -144,7 +156,7 @@ symsorter outline-sam-drafts --thumbs ~/proj/slices/thumbs/deep --thumbs ~/proj/
 - `--thumbs` is repeatable; each folder is flat (not recursive), like `outline-export-contract`.
 - The zip holds one JSON per drafted thumb at `<thumbs folder name>/<thumb stem>.json`
   (e.g. `deep/050_..._224px.json`) and a `report.json` with counts: `drafted`, `polygons`,
-  `extra_turtles`, `neighbour_cut`, `sealed`, `already_outlined`, `no_roi_row`, `no_frame`,
+  `extra_turtles`, `neighbour_cut`, `sealed`, `dropped`, `already_outlined`, `no_roi_row`, `no_frame`,
   `ambiguous_frame`, `window_mismatch`, `sam_failed`, and the model used.
 - It never writes into the thumb folders on deepthinker.
 - `--limit N` for a trial run; `--sam-model` defaults to the existing `DEFAULT_SAM_MODEL`.
