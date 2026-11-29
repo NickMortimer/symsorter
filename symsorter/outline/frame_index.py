@@ -26,8 +26,12 @@ class FrameLookup:
     status: str  # "ok" | "no_frame" | "ambiguous_frame"
 
 
-def _usable(path: Path) -> int | None:
-    """Return the byte size if path is a big, readable, complete JPEG."""
+def _usable(path: Path, verify: bool = True) -> int | None:
+    """Return the byte size if path is a big, readable, complete JPEG.
+
+    The size and end-of-image checks are cheap; ``verify`` adds a full read
+    of the file through PIL, which is slow on the USB RAID.
+    """
     try:
         size = path.stat().st_size
         if size < MIN_FRAME_BYTES:
@@ -38,18 +42,20 @@ def _usable(path: Path) -> int | None:
                 return None
         with Image.open(path) as im:
             im.size  # noqa: B018 - forces header parse
-            im.verify()
+            if verify:
+                im.verify()
     except Exception:
         return None
     return size
 
 
 class FrameIndex:
-    def __init__(self, by_time: dict[str, list[Path]]):
+    def __init__(self, by_time: dict[str, list[Path]], *, verify: bool = True):
         self._by_time = by_time
+        self._verify = verify
 
     @classmethod
-    def from_list(cls, path: Path) -> "FrameIndex":
+    def from_list(cls, path: Path, *, verify: bool = True) -> "FrameIndex":
         path = Path(path)
         opener = gzip.open if path.suffix == ".gz" else open
         by_time: dict[str, list[Path]] = defaultdict(list)
@@ -67,10 +73,10 @@ class FrameIndex:
                 m = _TIME_RE.search(name)
                 if m:
                     by_time[m.group()].append(Path(line))
-        return cls(dict(by_time))
+        return cls(dict(by_time), verify=verify)
 
     def _pick(self, candidates: list[Path]) -> FrameLookup | None:
-        good = [(p, s) for p in sorted(candidates) if (s := _usable(p)) is not None]
+        good = [(p, s) for p in sorted(candidates) if (s := _usable(p, self._verify)) is not None]
         if not good:
             return None
         if len({s for _, s in good}) > 1:

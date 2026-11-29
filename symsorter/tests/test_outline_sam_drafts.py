@@ -132,7 +132,7 @@ def test_window_mismatch_skipped(tmp_path, monkeypatch):
     rng = np.random.default_rng(5)
     Image.fromarray(rng.integers(0, 255, (224, 224, 3), dtype=np.uint8)).save(
         w.thumbs / w.names["OPEN"], "JPEG")
-    rep, _ = w.run()
+    rep, _ = w.run(check_window=True)
     assert rep["window_mismatch"] == 1 and rep["drafted"] == 0
 
 
@@ -248,7 +248,7 @@ def test_frame_error_vs_window_mismatch(tmp_path, monkeypatch, capsys):
     def boom(*a, **k):
         raise OSError("truncated frame")
     monkeypatch.setattr(mod, "thumb_matches_frame", boom)
-    rep, out = w.run()
+    rep, out = w.run(check_window=True)
     assert rep["frame_error"] == 1 and rep["window_mismatch"] == 0 and rep["drafted"] == 0
     [rec] = _skipped(out)
     assert rec["reason"] == "frame_error" and "truncated frame" in rec["detail"]
@@ -262,7 +262,7 @@ def test_skipped_jsonl_detail_null_for_plain_skips(tmp_path, monkeypatch):
     rng = np.random.default_rng(5)
     Image.fromarray(rng.integers(0, 255, (224, 224, 3), dtype=np.uint8)).save(
         w.thumbs / w.names["OPEN"], "JPEG")
-    _, out = w.run()
+    _, out = w.run(check_window=True)
     assert _skipped(out) == [{"thumb": w.names["OPEN"], "folder": "thumbs",
                               "reason": "window_mismatch", "detail": None}]
 
@@ -349,3 +349,33 @@ def test_pre_sam_skips_do_not_reset_failure_count(tmp_path, monkeypatch):
         (w.thumbs / f"x{i:03d}_224px.jpg").write_bytes(b"")  # _draft_one is faked
     report, _ = w.run()
     assert report["aborted"] is True
+
+
+def test_window_check_off_by_default(tmp_path, monkeypatch):
+    """Without --check-window the thumb is not compared with the frame."""
+    _fake_sam(monkeypatch)
+    w = World(tmp_path, monkeypatch)
+    rng = np.random.default_rng(5)
+    Image.fromarray(rng.integers(0, 255, (224, 224, 3), dtype=np.uint8)).save(
+        w.thumbs / w.names["OPEN"], "JPEG")
+
+    def never(*a, **k):
+        raise AssertionError("window check ran")
+    monkeypatch.setattr(mod, "thumb_matches_frame", never)
+    rep, _ = w.run()
+    assert rep["drafted"] == 1 and rep["window_mismatch"] == 0
+    assert rep["check_window"] is False
+
+
+def test_report_records_check_window(tmp_path, monkeypatch):
+    _fake_sam(monkeypatch)
+    w = World(tmp_path, monkeypatch)
+    rep, _ = w.run(check_window=True)
+    assert rep["check_window"] is True and rep["drafted"] == 1
+
+
+def test_cli_help_lists_check_window():
+    from typer.testing import CliRunner
+    from symsorter.cli import app
+    out = CliRunner().invoke(app, ["outline-sam-drafts", "--help"]).output
+    assert "--check-window" in out

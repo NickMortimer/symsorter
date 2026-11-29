@@ -472,12 +472,13 @@ def outline_sam_drafts(
     device: Optional[str] = typer.Option(None, "--device", help="Torch device, e.g. cuda:0"),
     limit: Optional[int] = typer.Option(None, "--limit", help="Only consider the first N thumbs"),
     redo_drafts: bool = typer.Option(False, "--redo-drafts", help="Replace only untouched SAM drafts (never locked or edited outlines)"),
+    check_window: bool = typer.Option(False, "--check-window", help="Also decode each frame to confirm the thumb is its crop (slow on the USB RAID)"),
 ):
     """Draft turtle outlines with SAM from the original ROI boxes, into a zip (thumb folders untouched)."""
     rc = outline_sam_drafts_command(
         thumbs=thumbs, roi_csv=roi_csv, denylist=denylist, dropped=dropped,
         frames_list=frames_list, out=out, sam_model=sam_model, device=device,
-        limit=limit, redo_drafts=redo_drafts,
+        limit=limit, redo_drafts=redo_drafts, check_window=check_window,
     )
     if rc:
         raise typer.Exit(rc)

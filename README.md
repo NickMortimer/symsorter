@@ -279,28 +279,33 @@ Thumbs from sealed and dropped surveys get no draft, and the Outline viewer show
 and allows no edits (set the two list files in **File → Set Survey Roots…**; `slices-sync pull`
 fetches `sealed_surveys.txt` and `dropped_surveys.txt`).
 
-On the laptop, copy up the thumbs and the ROI CSV (thumb images only, a few tens of MB):
+The training thumbs and `thumb_roi.csv` already live on deepthinker's RAID, in the training
+folder (`$T` below). The laptop is the master copy of the outlines while you work, so push them
+first; `-u` never overwrites a newer file on the RAID:
 
 ```bash
-rsync -a --include='*/' --include='*_224px.jpg' --exclude='*' \
-  /Volumes/turtle_apfs/training/deep /Volumes/turtle_apfs/training/surface deep:proj/slices/thumbs/
-scp /Volumes/turtle_apfs/training/thumb_roi.csv deep:proj/slices/
+T=/mnt/raid/fielddata1/Nick/turtle_stuff/symsorter/eb4bcf2a-d4f7-4a87-a71c-37c6c577e378/training
+rsync -au --itemize-changes --include='*/' --include='*_224px.json' --exclude='*' \
+  /Volumes/turtle_apfs/training/deep /Volumes/turtle_apfs/training/surface deep:$T/
 ```
 
-Existing outline JSONs are copied too (add `--include='*.json'`) so deepthinker can skip outlined
-thumbs; the laptop merge checks again regardless.
-
-On deepthinker:
+On deepthinker (run from a folder outside the repos, e.g. `~/proj/slices/sam`, so the SAM
+weights download there):
 
 ```bash
-symsorter outline-sam-drafts --thumbs ~/proj/slices/thumbs/deep --thumbs ~/proj/slices/thumbs/surface \
-  --roi-csv ~/proj/slices/thumb_roi.csv --denylist ~/proj/slices/sealed_surveys.txt \
-  --dropped ~/proj/slices/dropped_surveys.txt \
+symsorter outline-sam-drafts --thumbs $T/deep --thumbs $T/surface --roi-csv $T/thumb_roi.csv \
+  --denylist ~/proj/slices/sealed_surveys.txt --dropped ~/proj/slices/dropped_surveys.txt \
   --frames-list ~/proj/slices/check/deepthinker_frames.txt.gz \
-  --device cuda --out ~/proj/slices/sam_drafts.zip
+  --device cuda --out ~/proj/slices/sam/sam_drafts.zip
 ```
 
-Use `--limit N` for a trial run. The command never writes into the thumb folders.
+Always pass **every** training folder together: a second turtle inside a thumb is only left out
+when the run can see that turtle's own thumb, which may be in the other folder.
+
+Use `--limit N` for a trial run. The command never writes into the thumb folders. SAM runs on
+the 224 px thumb; the frame is only read for its size (header) so the ROI box lands in the right
+place near frame edges. `--check-window` also decodes every frame to confirm the thumb is that
+crop: slow on the USB RAID, and it found 0 mismatches over 4,328 thumbs, so it is off by default.
 
 Counts include `unreadable_json` (a sidecar JSON that exists but cannot be parsed: never touched), `sam_no_mask` (SAM found no mask, so the near-whole-thumb fallback box is not written), `frame_error` (frame or thumb could not be read; distinct from `window_mismatch`, where the pixels differ) and `sam_failed`. Progress goes to stderr every 100 thumbs. Every skipped thumb is listed in `skipped.jsonl` inside the zip (`thumb`, `folder`, `reason`, `detail`). After 20 consecutive SAM failures the run aborts: the zip is still written with what was drafted, `report.json` has `"aborted": true` and `last_error`, and the command exits 1.
 
@@ -309,7 +314,7 @@ Counts include `unreadable_json` (a sidecar JSON that exists but cannot be parse
 Back on the laptop:
 
 ```bash
-scp deep:proj/slices/sam_drafts.zip ~/slices/
+scp deep:proj/slices/sam/sam_drafts.zip ~/slices/
 symsorter outline-merge-drafts --zip ~/slices/sam_drafts.zip \
   --thumbs /Volumes/turtle_apfs/training/deep --thumbs /Volumes/turtle_apfs/training/surface
 ```

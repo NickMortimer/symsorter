@@ -62,6 +62,7 @@ def _draft_one(
     sam_model: str,
     device: Optional[str],
     redo: bool,
+    check_window: bool,
 ) -> tuple[Optional[str], Optional[str]]:
     """Draft one thumb into ``zf``. Returns ``(None, None)`` if drafted, else ``(reason, detail)``."""
     row = roi.get(thumb.name)
@@ -82,7 +83,7 @@ def _draft_one(
     try:
         frame_wh = frames.size(lookup.path)
         crop, boxes, cut = plan_prompts(row, roi, frame_wh, thumb_names)
-        matches = thumb_matches_frame(thumb, lookup.path, crop)
+        matches = thumb_matches_frame(thumb, lookup.path, crop) if check_window else True
     except Exception as exc:  # noqa: BLE001 - unreadable frame/thumb cannot be verified
         return "frame_error", repr(exc)
     if not matches:
@@ -137,6 +138,7 @@ def run_sam_drafts(
     device: Optional[str],
     limit: Optional[int] = None,
     redo: bool = False,
+    check_window: bool = False,
 ) -> dict[str, Any]:
     """Draft open, unoutlined thumbs into ``out_zip``; return the report dict."""
     folder_names = [Path(f).name for f in thumbs]
@@ -156,6 +158,7 @@ def run_sam_drafts(
     report: dict[str, Any] = {k: 0 for k in COUNT_KEYS}
     report["sam_model"] = sam_model
     report["aborted"] = False
+    report["check_window"] = check_window
     out_zip = Path(out_zip)
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     skipped_lines: list[str] = []
@@ -168,6 +171,7 @@ def run_sam_drafts(
             reason, detail = _draft_one(
                 zf, fname, thumb, roi, lists, frames, thumb_names, report,
                 model=model, sam_model=sam_model, device=device, redo=redo,
+                check_window=check_window,
             )
             if reason is None:
                 consecutive_failures = 0
@@ -214,6 +218,7 @@ def outline_sam_drafts_command(
     device: Optional[str] = None,
     limit: Optional[int] = None,
     redo_drafts: bool = False,
+    check_window: bool = False,
 ) -> int:
     load_denylist(denylist)  # same errors as outline-export-contract
     try:
@@ -222,11 +227,12 @@ def outline_sam_drafts_command(
         raise typer.BadParameter(f"list not found: {exc}") from exc
     for note in notes:
         typer.echo(f"Note: {note}")
-    frames = FrameIndex.from_list(Path(frames_list))
+    frames = FrameIndex.from_list(Path(frames_list), verify=check_window)
     model = load_sam_model(sam_model=sam_model, device=device)
     report = run_sam_drafts(
         thumbs, roi_csv, lists, frames, out,
         model=model, sam_model=sam_model, device=device, limit=limit, redo=redo_drafts,
+        check_window=check_window,
     )
     typer.echo("Counts: " + ", ".join(f"{k}={v}" for k, v in report.items()))
     if report.get("aborted"):

@@ -107,3 +107,26 @@ def test_missing_frame(tmp_path):
 def test_stem_without_time_is_no_frame(tmp_path):
     p = make_jpg(tmp_path / "foo.jpg")
     assert index_of(tmp_path, p).find("foo_bar") == FrameLookup(None, "no_frame")
+
+
+def test_no_verify_skips_full_decode(tmp_path, monkeypatch):
+    """verify=False reads only the header and the end marker, never Image.verify()."""
+    p = make_jpg(tmp_path / f"{STEM}.jpg")
+    lst = tmp_path / "list.txt"
+    lst.write_text(f"{p}\n")
+
+    def boom(self):
+        raise AssertionError("verify called")
+    from PIL import ImageFile
+    monkeypatch.setattr(ImageFile.ImageFile, "verify", boom)
+    assert FrameIndex.from_list(lst, verify=False).find(STEM) == FrameLookup(p, "ok")
+    assert FrameIndex.from_list(lst).find(STEM).status == "no_frame"  # default still verifies
+
+
+def test_no_verify_still_rejects_truncated(tmp_path):
+    p = make_jpg(tmp_path / f"{STEM}.jpg")
+    data = p.read_bytes()
+    p.write_bytes(data[: len(data) // 2])
+    lst = tmp_path / "list.txt"
+    lst.write_text(f"{p}\n")
+    assert FrameIndex.from_list(lst, verify=False).find(STEM).status == "no_frame"
