@@ -471,7 +471,7 @@ def outline_sam_drafts(
     sam_model: str = typer.Option(DEFAULT_SAM_MODEL, "--sam-model", help="Ultralytics SAM weights"),
     device: Optional[str] = typer.Option(None, "--device", help="Torch device, e.g. cuda:0"),
     limit: Optional[int] = typer.Option(None, "--limit", help="Only consider the first N thumbs"),
-    redo_drafts: bool = typer.Option(False, "--redo-drafts", help="Redraft thumbs whose outlines are all unlocked"),
+    redo_drafts: bool = typer.Option(False, "--redo-drafts", help="Replace only untouched SAM drafts (never locked or edited outlines)"),
 ):
     """Draft turtle outlines with SAM from the original ROI boxes, into a zip (thumb folders untouched)."""
     return outline_sam_drafts_command(
@@ -485,7 +485,7 @@ def outline_sam_drafts(
 def outline_merge_drafts(
     zip_path: Path = typer.Option(..., "--zip", help="Zip (or unzipped folder) from outline-sam-drafts"),
     thumbs: list[Path] = typer.Option(..., "--thumbs", help="Thumbnail folder to merge into (repeatable; names must match the zip folders)"),
-    redo_drafts: bool = typer.Option(False, "--redo-drafts", help="Replace outlines that are all unlocked (locked are never touched)"),
+    redo_drafts: bool = typer.Option(False, "--redo-drafts", help="Replace only untouched SAM drafts (never locked or edited outlines)"),
 ):
     """Add SAM drafts to thumbs that are still unoutlined; never overwrites existing or locked outlines."""
     return outline_merge_drafts_command(zip_path=zip_path, thumbs=thumbs, redo_drafts=redo_drafts)

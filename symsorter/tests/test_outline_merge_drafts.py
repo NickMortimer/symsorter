@@ -56,7 +56,7 @@ def test_merge_into_empty_thumb(tmp_path):
     thumb = _thumb(folder)
     z = _zip(tmp_path / "d.zip", {"t1/a_224px.json": _draft_doc()})
     counts = merge_drafts(z, [folder])
-    assert counts == {"merged": 1, "skipped_has_outline": 0, "no_thumb": 0}
+    assert counts == {"merged": 1, "skipped_has_outline": 0, "no_thumb": 0, "bad_entry": 0}
     polys = _polys(thumb)
     assert len(polys) == 1
     assert polys[0]["flags"]["draft"] is True
@@ -118,7 +118,7 @@ def test_merge_no_thumb(tmp_path):
         "t1/missing_224px.json": _draft_doc(),   # file missing
     })
     counts = merge_drafts(z, [folder])
-    assert counts == {"merged": 0, "skipped_has_outline": 0, "no_thumb": 2}
+    assert counts == {"merged": 0, "skipped_has_outline": 0, "no_thumb": 2, "bad_entry": 0}
 
 
 def test_merge_from_folder(tmp_path):
@@ -172,3 +172,32 @@ def test_merge_redo_skips_edited_draft(tmp_path):
     z = _zip(tmp_path / "d.zip", {"t1/a_224px.json": _draft_doc()})
     assert merge_drafts(z, [folder], redo=True)["skipped_has_outline"] == 1
     assert _polys(thumb)[0]["points"] == [[1, 1], [5, 1], [5, 5]]
+
+
+def test_merge_bad_entry_counted_and_continues(tmp_path):
+    folder = tmp_path / "t1"
+    _thumb(folder)
+    _thumb(folder, "b_224px")
+    z = tmp_path / "d.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("t1/a_224px.json", "{not json")
+        zf.writestr("t1/b_224px.json", json.dumps(_draft_doc()))
+        zf.writestr("t1/c_224px.json", json.dumps([1, 2]))
+    counts = merge_drafts(z, [folder])
+    assert counts["bad_entry"] == 2 and counts["merged"] == 1
+
+
+def test_merge_bad_entry_in_folder_source(tmp_path):
+    folder = tmp_path / "t1"
+    _thumb(folder)
+    src = tmp_path / "src" / "t1"
+    src.mkdir(parents=True)
+    (src / "a_224px.json").write_text("oops")
+    counts = merge_drafts(tmp_path / "src", [folder])
+    assert counts["bad_entry"] == 1 and counts["merged"] == 0
+
+
+def test_help_redo_text():
+    for cmd in ("outline-merge-drafts", "outline-sam-drafts"):
+        out = CliRunner().invoke(app, [cmd, "--help"]).output
+        assert "untouched" in out and "SAM drafts" in out

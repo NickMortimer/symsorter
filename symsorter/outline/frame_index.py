@@ -82,6 +82,9 @@ class FrameIndex:
         if not m:
             return FrameLookup(None, "no_frame")
         same_time = self._by_time.get(m.group(), [])
+        # Time-only fallback: a camera that fired twice in one second yields frames of
+        # the same size, hence the same crop window; the downstream pixel check
+        # (thumb_matches_frame) catches a wrong picture.
         exact = [p for p in same_time if original_stem in p.name]
         return (
             self._pick(exact) or self._pick(same_time) or FrameLookup(None, "no_frame")

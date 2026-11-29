@@ -302,6 +302,10 @@ symsorter outline-sam-drafts --thumbs ~/proj/slices/thumbs/deep --thumbs ~/proj/
 
 Use `--limit N` for a trial run. The command never writes into the thumb folders.
 
+Counts include `unreadable_json` (a sidecar JSON that exists but cannot be parsed: never touched), `sam_no_mask` (SAM found no mask, so the near-whole-thumb fallback box is not written), `frame_error` (frame or thumb could not be read; distinct from `window_mismatch`, where the pixels differ) and `sam_failed`. Progress goes to stderr every 100 thumbs. Every skipped thumb is listed in `skipped.jsonl` inside the zip (`thumb`, `folder`, `reason`, `detail`). After 20 consecutive SAM failures the run aborts: the zip is still written with what was drafted, `report.json` has `"aborted": true` and `last_error`, and the command exits 1.
+
+`--redo-drafts` replaces only untouched SAM drafts (never locked or edited outlines); the viewer marks any polygon you move or add as `edited`.
+
 Back on the laptop:
 
 ```bash
@@ -310,7 +314,7 @@ symsorter outline-merge-drafts --zip ~/slices/sam_drafts.zip \
   --thumbs /Volumes/turtle_apfs/training/deep --thumbs /Volumes/turtle_apfs/training/surface
 ```
 
-The merge re-reads each thumb's JSON and only writes where the thumb still has no turtle polygon.
+The merge re-reads each thumb's JSON and only writes where the thumb still has no turtle polygon. An unreadable JSON is counted as `skipped_has_outline` and left byte-identical; a malformed zip entry is counted as `bad_entry` and skipped.
 
 ### Outline quality notes
 

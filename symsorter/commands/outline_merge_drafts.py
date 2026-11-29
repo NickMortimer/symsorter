@@ -21,11 +21,21 @@ from symsorter.outline.export_labelme import (
 )
 from symsorter.outline.sam_drafts import draft_eligibility
 
-COUNT_KEYS = ("merged", "skipped_has_outline", "no_thumb")
+COUNT_KEYS = ("merged", "skipped_has_outline", "no_thumb", "bad_entry")
 
 
-def _iter_drafts(source: Path) -> Iterator[tuple[str, str, dict[str, Any]]]:
-    """Yield ``(folder, stem, doc)`` for each ``<folder>/<stem>.json``; ``report.json`` ignored."""
+def _iter_drafts(source: Path) -> Iterator[tuple[str, str, dict[str, Any] | None]]:
+    """Yield ``(folder, stem, doc)`` for each ``<folder>/<stem>.json``; ``report.json`` ignored.
+
+    ``doc`` is None for an entry that is not valid JSON or not a JSON object.
+    """
+    def parse(text: str | bytes) -> dict[str, Any] | None:
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return None
+        return doc if isinstance(doc, dict) else None
+
     def parts_of(name: str):
         parts = PurePosixPath(name).parts
         if len(parts) != 2 or not parts[1].endswith(".json"):
@@ -34,15 +44,14 @@ def _iter_drafts(source: Path) -> Iterator[tuple[str, str, dict[str, Any]]]:
 
     if source.is_dir():
         for p in sorted(source.glob("*/*.json")):
-            doc = json.loads(p.read_text())
-            yield p.parent.name, p.stem, doc
+            yield p.parent.name, p.stem, parse(p.read_bytes())
         return
     with zipfile.ZipFile(source) as zf:
         for name in sorted(zf.namelist()):
             parts = parts_of(name)
             if parts is None:
                 continue
-            yield parts[0], parts[1], json.loads(zf.read(name))
+            yield parts[0], parts[1], parse(zf.read(name))
 
 
 def merge_drafts(source: Path, thumbs: List[Path], *, redo: bool = False) -> dict[str, int]:
@@ -56,6 +65,9 @@ def merge_drafts(source: Path, thumbs: List[Path], *, redo: bool = False) -> dic
     folders = {n: Path(t) for n, t in zip(names, thumbs)}
     counts = {k: 0 for k in COUNT_KEYS}
     for folder, stem, doc in _iter_drafts(Path(source)):
+        if doc is None:
+            counts["bad_entry"] += 1
+            continue
         thumb = folders[folder] / f"{stem}.jpg" if folder in folders else None
         if thumb is None or not thumb.is_file():
             counts["no_thumb"] += 1

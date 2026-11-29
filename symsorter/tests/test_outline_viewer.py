@@ -477,3 +477,55 @@ def test_frame_settings_roundtrip_lists(tmp_path: Path, monkeypatch) -> None:
     save_frame_settings(FrameSettings())
     loaded = load_frame_settings()
     assert loaded.sealed_list is None and loaded.dropped_list is None
+
+
+def test_viewer_unknown_banner_style_muted(tmp_path: Path) -> None:
+    sealed = _survey_thumb(tmp_path, "s_224px.jpg", poly=False)
+    other = _survey_thumb(tmp_path, "u_224px.jpg", poly=False)
+    settings = _survey_setup(tmp_path, {sealed.name: "SEAL_1"}, sealed="SEAL_1\n")
+    dlg = _survey_dialog([sealed, other], settings)
+    strong = dlg.survey_banner.styleSheet()
+    dlg.index = 1
+    dlg.refresh()
+    assert dlg.survey_banner.text() == "Survey unknown: no ROI row"
+    assert dlg.survey_banner.styleSheet() != strong
+    dlg.close()
+
+
+def test_viewer_survey_status_missing_csv_column(tmp_path: Path) -> None:
+    t = _survey_thumb(tmp_path, "k_224px.jpg", poly=False)
+    settings = _survey_setup(tmp_path, {t.name: "OPEN_1"}, sealed="S_1\n")
+    settings.roi_csv.write_text("view,crop_basename,status\nsurface,k_224px.jpg,ok\n", encoding="utf-8")
+    dlg = _survey_dialog([t], settings)
+    assert dlg.survey_status(t) == "unknown"
+    dlg.close()
+
+
+def test_viewer_save_marks_moved_polygon_edited(tmp_path: Path) -> None:
+    t = _survey_thumb(tmp_path, "e_224px.jpg", poly=False)
+    other = [[20, 20], [60, 20], [60, 60]]
+    t.with_suffix(".json").write_text(json.dumps({
+        "shapes": [
+            {"label": "turtle", "shape_type": "polygon", "points": _SQUARE,
+             "flags": {"draft": True, "source": "roi_box_sam"}},
+            {"label": "turtle", "shape_type": "polygon", "points": other,
+             "flags": {"draft": True, "source": "roi_box_sam"}},
+        ], "imagePath": t.name, "imageHeight": 224, "imageWidth": 224}), encoding="utf-8")
+    dlg = _survey_dialog([t], None)
+    dlg._polygons[0]["points"] = [[p[0] + 5, p[1]] for p in _SQUARE]
+    assert dlg.save_current() is True
+    shapes = json.loads(t.with_suffix(".json").read_text())["shapes"]
+    assert shapes[0]["flags"].get("edited") is True
+    assert not shapes[1]["flags"].get("edited")
+    assert shapes[0]["flags"]["source"] == "roi_box_sam"
+    dlg.close()
+
+
+def test_viewer_save_marks_new_polygon_edited(tmp_path: Path) -> None:
+    t = _survey_thumb(tmp_path, "n_224px.jpg", poly=False)
+    dlg = _survey_dialog([t], None)
+    dlg._polygons.append({"label": "turtle", "points": _SQUARE, "flags": {}})
+    assert dlg.save_current() is True
+    [shape] = json.loads(t.with_suffix(".json").read_text())["shapes"]
+    assert shape["flags"].get("edited") is True
+    dlg.close()

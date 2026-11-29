@@ -939,9 +939,7 @@ class OutlineViewerDialog(QDialog):
 
         self.survey_banner = QLabel("")
         self.survey_banner.setAlignment(Qt.AlignCenter)
-        self.survey_banner.setStyleSheet(
-            "background:#b71c1c; color:white; font-weight:bold; padding:6px;"
-        )
+        self.survey_banner.setStyleSheet(self._BANNER_STYLE_BLOCKED)
         self.survey_banner.hide()
         layout.addWidget(self.survey_banner)
 
@@ -1254,6 +1252,7 @@ class OutlineViewerDialog(QDialog):
         thumb_path, display_name = self._current_paths()
         data = load_labelme_json(labelme_path_for_thumb(thumb_path))
         self._polygons = extract_polygons(data)
+        self._loaded_points = [list(p.get("points") or []) for p in self._polygons]
         self._selected = len(self._polygons) - 1 if self._polygons else None
         self._dirty = False
         self._apply_survey_status(thumb_path)
@@ -1284,6 +1283,9 @@ class OutlineViewerDialog(QDialog):
         self._reload_frame_panel()
         self._show_survey_notes_once()
 
+    _BANNER_STYLE_BLOCKED = "background:#b71c1c; color:white; font-weight:bold; padding:6px;"
+    _BANNER_STYLE_NOTE = "background:#fff3cd; color:#6b5b00; padding:4px;"
+
     _SURVEY_BANNERS = {
         "sealed": "Sealed survey: not for annotation",
         "dropped": "Dropped survey: not used for training",
@@ -1307,7 +1309,7 @@ class OutlineViewerDialog(QDialog):
         if csv_path is not None and Path(csv_path).is_file():
             try:
                 roi = self._roi_index(csv_path)
-            except (OSError, ValueError):
+            except (OSError, ValueError, KeyError):
                 roi = None
         return thumb_status(Path(thumb_path).name, roi, self._survey_lists)
 
@@ -1315,6 +1317,9 @@ class OutlineViewerDialog(QDialog):
         """Show the banner and lock editing for sealed/dropped thumbs."""
         status = self.survey_status(thumb_path) if self._lists_configured else "open"
         text = self._SURVEY_BANNERS.get(status, "")
+        self.survey_banner.setStyleSheet(
+            self._BANNER_STYLE_NOTE if status == "unknown" else self._BANNER_STYLE_BLOCKED
+        )
         self.survey_banner.setText(text)
         self.survey_banner.setVisible(bool(text))
         self._survey_blocked = blocked(status)
@@ -1417,9 +1422,9 @@ class OutlineViewerDialog(QDialog):
         )
 
     def sam_from_imported_boxes(self) -> None:
+        """Run SAM on sibling ``turtle_box`` rectangles (turtledrone segment.py pattern)."""
         if self._survey_blocked:
             return
-        """Run SAM on sibling ``turtle_box`` rectangles (turtledrone segment.py pattern)."""
         if not self.entries:
             return
         thumb_path, _ = self._current_paths()
@@ -1570,8 +1575,11 @@ class OutlineViewerDialog(QDialog):
         thumb_path, _ = self._current_paths()
         parsed = parse_thumb_filename(thumb_path.name)
         polys = []
-        for poly in self._polygons:
+        loaded = getattr(self, "_loaded_points", [])
+        for i, poly in enumerate(self._polygons):
             flags = dict(poly.get("flags") or {})
+            if i >= len(loaded) or loaded[i] != list(poly.get("points") or []):
+                flags["edited"] = True  # moved or new: protect from --redo-drafts
             flags["det_index"] = parsed.det_index
             flags.setdefault("turtle_group_id", None)
             flags.setdefault("draft", True)
