@@ -21,6 +21,7 @@ from symsorter.outline.frames import (
     iter_flat_thumbs,
     thumb_to_frame,
 )
+from symsorter.outline.survey_lists import flights_from_ids, read_id_list
 from symsorter.slices.contract import outline_row
 
 
@@ -29,14 +30,10 @@ def load_denylist(path: Path) -> FrozenSet[str]:
     path = Path(path)
     if not path.is_file():
         raise typer.BadParameter(f"denylist not found: {path}")
-    ids = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            ids.add(line)
+    ids = read_id_list(path)
     if not ids:
         raise typer.BadParameter(f"denylist has no survey ids: {path}")
-    return frozenset(ids)
+    return ids
 
 
 def export_contract(
@@ -47,8 +44,7 @@ def export_contract(
     out: Path,
 ) -> Dict[str, int]:
     """Write locked outlines in frame pixels to ``out``; return per-reason counts."""
-    sealed_flights = {sid.strip().rstrip("/").split("/")[-1] for sid in denylist}
-    sealed_flights.discard("")
+    sealed_flights = flights_from_ids(denylist)
     roi = RoiIndex.load(Path(roi_csv))
     resolver = FrameResolver([Path(r) for r in survey_roots])
     counts = {"ok": 0, "sealed": 0, "no_locked": 0, "no_roi_row": 0, "frame_missing": 0,
