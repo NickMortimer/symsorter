@@ -102,7 +102,7 @@ def test_merge_never_touches_locked_even_with_redo(tmp_path):
 def test_merge_redo_replaces_unlocked(tmp_path):
     folder = tmp_path / "t1"
     thumb = _thumb(folder)
-    _write_json(thumb, [_shape([[1, 1], [5, 1], [5, 5]], {"draft": True})])
+    _write_json(thumb, [_shape([[1, 1], [5, 1], [5, 5]], dict(DRAFT_FLAGS))])
     z = _zip(tmp_path / "d.zip", {"t1/a_224px.json": _draft_doc()})
     assert merge_drafts(z, [folder])["skipped_has_outline"] == 1
     assert merge_drafts(z, [folder], redo=True)["merged"] == 1
@@ -152,3 +152,23 @@ def test_cli(tmp_path):
     assert res.exit_code == 0, res.output
     assert "merged=1" in res.output
     assert len(_polys(thumb)) == 1
+
+
+def test_merge_never_overwrites_corrupt_json(tmp_path):
+    folder = tmp_path / "t1"
+    thumb = _thumb(folder)
+    thumb.with_suffix(".json").write_bytes(b"{corrupt")
+    z = _zip(tmp_path / "d.zip", {"t1/a_224px.json": _draft_doc()})
+    for redo in (False, True):
+        counts = merge_drafts(z, [folder], redo=redo)
+        assert counts["skipped_has_outline"] == 1 and counts["merged"] == 0
+    assert thumb.with_suffix(".json").read_bytes() == b"{corrupt"
+
+
+def test_merge_redo_skips_edited_draft(tmp_path):
+    folder = tmp_path / "t1"
+    thumb = _thumb(folder)
+    _write_json(thumb, [_shape([[1, 1], [5, 1], [5, 5]], {**DRAFT_FLAGS, "edited": True})])
+    z = _zip(tmp_path / "d.zip", {"t1/a_224px.json": _draft_doc()})
+    assert merge_drafts(z, [folder], redo=True)["skipped_has_outline"] == 1
+    assert _polys(thumb)[0]["points"] == [[1, 1], [5, 1], [5, 5]]

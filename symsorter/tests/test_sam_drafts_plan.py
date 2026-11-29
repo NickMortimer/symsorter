@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from symsorter.outline.frames import RoiIndex, crop_window_for_row
@@ -97,7 +98,7 @@ def test_eligibility(tmp_path):
     unlocked = tmp_path / "u.json"
     _json(unlocked, [False])
     assert draft_eligibility(unlocked, redo=False) == "already_outlined"
-    assert draft_eligibility(unlocked, redo=True) == "eligible"
+    assert draft_eligibility(unlocked, redo=True) == "already_outlined"  # hand-drawn, no source
 
     mixed = tmp_path / "m.json"
     _json(mixed, [False, True])
@@ -116,3 +117,61 @@ def test_thumb_matches_frame(tmp_path):
     assert thumb_matches_frame(thumb, frame_path, crop)
     shifted = CropWindow(228, 88, 452, 312)
     assert not thumb_matches_frame(thumb, frame_path, shifted)
+
+
+def _poly_json(path, flags_list):
+    shapes = [
+        {"label": "turtle", "points": [[1, 1], [9, 1], [9, 9]], "group_id": None,
+         "shape_type": "polygon", "flags": f}
+        for f in flags_list
+    ]
+    path.write_text(json.dumps({"version": "5.0.1", "flags": {}, "shapes": shapes}))
+
+
+def test_eligibility_unreadable_json(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    assert draft_eligibility(bad, redo=False) == "unreadable"
+    assert draft_eligibility(bad, redo=True) == "unreadable"
+    notdict = tmp_path / "list.json"
+    notdict.write_text("[1, 2]")
+    assert draft_eligibility(notdict, redo=False) == "unreadable"
+
+
+def test_eligibility_redo_only_untouched_sam_drafts(tmp_path):
+    sam = {"source": "roi_box_sam", "locked": False}
+    ok = tmp_path / "ok.json"
+    _poly_json(ok, [sam])
+    assert draft_eligibility(ok, redo=True) == "eligible"
+    assert draft_eligibility(ok, redo=False) == "already_outlined"
+    edited = tmp_path / "edited.json"
+    _poly_json(edited, [{**sam, "edited": True}])
+    assert draft_eligibility(edited, redo=True) == "already_outlined"
+    hand = tmp_path / "hand.json"
+    _poly_json(hand, [{"locked": False}])
+    assert draft_eligibility(hand, redo=True) == "already_outlined"
+    mixed = tmp_path / "mixed.json"
+    _poly_json(mixed, [sam, {"locked": False}])
+    assert draft_eligibility(mixed, redo=True) == "already_outlined"
+
+
+def test_write_labelme_json_atomic_no_temp_left(tmp_path):
+    from symsorter.outline.export_labelme import write_labelme_json
+
+    target = tmp_path / "sub" / "a.json"
+    assert write_labelme_json(target, {"shapes": []}) is True
+    assert write_labelme_json(target, {"shapes": [1]}) is False  # exists, no overwrite
+    assert write_labelme_json(target, {"shapes": [2]}, overwrite=True) is True
+    assert json.loads(target.read_text())["shapes"] == [2]
+    assert [p.name for p in target.parent.iterdir()] == ["a.json"]
+
+
+def test_write_labelme_json_failure_keeps_original(tmp_path):
+    from symsorter.outline.export_labelme import write_labelme_json
+
+    target = tmp_path / "a.json"
+    target.write_text('{"keep": true}')
+    with pytest.raises(TypeError):
+        write_labelme_json(target, {"bad": object()}, overwrite=True)
+    assert target.read_text() == '{"keep": true}'
+    assert [p.name for p in tmp_path.iterdir()] == ["a.json"]

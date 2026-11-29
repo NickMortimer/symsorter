@@ -29,8 +29,10 @@ from symsorter.outline.survey_lists import SurveyLists, blocked
 COUNT_KEYS = (
     "drafted", "polygons", "extra_turtles", "neighbour_cut", "sealed", "dropped",
     "already_outlined", "no_roi_row", "no_frame", "ambiguous_frame", "window_mismatch",
-    "sam_failed",
+    "sam_failed", "unreadable_json", "sam_no_mask", "frame_error",
 )
+MAX_CONSECUTIVE_SAM_FAILURES = 20
+PROGRESS_EVERY = 100
 
 
 def _kept_shapes(json_path: Path) -> list[dict[str, Any]]:
@@ -44,6 +46,83 @@ def _kept_shapes(json_path: Path) -> list[dict[str, Any]]:
         if not (isinstance(s, dict) and s.get("shape_type") in (None, "polygon")
                 and (s.get("label") or "turtle") == "turtle")
     ]
+
+
+def _draft_one(
+    zf: zipfile.ZipFile,
+    fname: str,
+    thumb: Path,
+    roi: RoiIndex,
+    lists: SurveyLists,
+    frames: FrameIndex,
+    thumb_names: set[str],
+    report: dict[str, Any],
+    *,
+    model: Any,
+    sam_model: str,
+    device: Optional[str],
+    redo: bool,
+) -> tuple[Optional[str], Optional[str]]:
+    """Draft one thumb into ``zf``. Returns ``(None, None)`` if drafted, else ``(reason, detail)``."""
+    row = roi.get(thumb.name)
+    if row is None:
+        return "no_roi_row", None
+    status = lists.status_for_flight(row.flight)
+    if blocked(status):
+        return status, None
+    json_path = labelme_path_for_thumb(thumb)
+    eligibility = draft_eligibility(json_path, redo=redo)
+    if eligibility == "unreadable":
+        return "unreadable_json", None
+    if eligibility != "eligible":
+        return "already_outlined", None
+    lookup = frames.find(row.original_stem)
+    if lookup.status != "ok" or lookup.path is None:
+        return lookup.status, None
+    try:
+        frame_wh = frames.size(lookup.path)
+        crop, boxes, cut = plan_prompts(row, roi, frame_wh, thumb_names)
+        matches = thumb_matches_frame(thumb, lookup.path, crop)
+    except Exception as exc:  # noqa: BLE001 - unreadable frame/thumb cannot be verified
+        return "frame_error", repr(exc)
+    if not matches:
+        return "window_mismatch", None
+    try:
+        drafts = []
+        for pb in boxes:
+            box = [float(v) for v in pb.box]
+            poly = sam_polygon(thumb, model=model, bboxes=list(box),
+                               sam_model=sam_model, device=device)
+            if poly.flags.get("fallback"):
+                report["sam_no_mask"] += 1  # near-whole-thumb box, not a real outline
+                continue
+            det = parse_thumb_filename(thumb if pb.own else pb.crop_basename).det_index
+            flags = {
+                **poly.flags, "draft": True, "locked": False, "backend": "sam",
+                "source": "roi_box_sam", "det_index": det, "sam_model": sam_model,
+                "prompt_box": box,
+            }
+            drafts.append((pb, poly, flags))
+    except Exception as exc:  # noqa: BLE001 - one SAM failure must not abort the batch
+        return "sam_failed", repr(exc)
+    if not drafts:
+        return "sam_no_mask", None
+    doc = _blank_doc(image_path=thumb.name, image_height=crop.height, image_width=crop.width)
+    doc["shapes"] = _kept_shapes(json_path)
+    for _, poly, flags in drafts:
+        doc["shapes"].append({
+            "label": "turtle",
+            "points": poly.points,
+            "group_id": None,
+            "shape_type": "polygon",
+            "flags": _shape_flags(flags),
+        })
+    zf.writestr(f"{fname}/{thumb.stem}.json", json.dumps(doc, indent=2))
+    report["drafted"] += 1
+    report["polygons"] += len(drafts)
+    report["extra_turtles"] += sum(1 for pb, _, _ in drafts if not pb.own)
+    report["neighbour_cut"] += cut
+    return None, None
 
 
 def run_sam_drafts(
@@ -76,68 +155,49 @@ def run_sam_drafts(
 
     report: dict[str, Any] = {k: 0 for k in COUNT_KEYS}
     report["sam_model"] = sam_model
+    report["aborted"] = False
     out_zip = Path(out_zip)
     out_zip.parent.mkdir(parents=True, exist_ok=True)
+    skipped_lines: list[str] = []
+    total = len(entries)
+    skipped = 0
+    consecutive_failures = 0
 
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-        for fname, thumb in entries:
-            row = roi.get(thumb.name)
-            if row is None:
-                report["no_roi_row"] += 1
-                continue
-            status = lists.status_for_flight(row.flight)
-            if blocked(status):
-                report[status] += 1
-                continue
-            json_path = labelme_path_for_thumb(thumb)
-            if draft_eligibility(json_path, redo=redo) != "eligible":
-                report["already_outlined"] += 1
-                continue
-            lookup = frames.find(row.original_stem)
-            if lookup.status != "ok" or lookup.path is None:
-                report[lookup.status] += 1
-                continue
-            try:
-                frame_wh = frames.size(lookup.path)
-                crop, boxes, cut = plan_prompts(row, roi, frame_wh, thumb_names)
-                matches = thumb_matches_frame(thumb, lookup.path, crop)
-            except Exception:  # noqa: BLE001 - unreadable frame/thumb cannot be verified
-                matches = False
-            if not matches:
-                report["window_mismatch"] += 1
-                continue
-            try:
-                drafts = []
-                for pb in boxes:
-                    box = [float(v) for v in pb.box]
-                    poly = sam_polygon(thumb, model=model, bboxes=list(box),
-                                       sam_model=sam_model, device=device)
-                    det = parse_thumb_filename(thumb if pb.own else pb.crop_basename).det_index
-                    flags = {
-                        **poly.flags, "draft": True, "locked": False, "backend": "sam",
-                        "source": "roi_box_sam", "det_index": det, "sam_model": sam_model,
-                        "prompt_box": box,
-                    }
-                    drafts.append((pb, poly, flags))
-            except Exception:  # noqa: BLE001 - one SAM failure must not abort the batch
-                report["sam_failed"] += 1
-                continue
-            doc = _blank_doc(image_path=thumb.name, image_height=crop.height,
-                             image_width=crop.width)
-            doc["shapes"] = _kept_shapes(json_path)
-            for _, poly, flags in drafts:
-                doc["shapes"].append({
-                    "label": "turtle",
-                    "points": poly.points,
-                    "group_id": None,
-                    "shape_type": "polygon",
-                    "flags": _shape_flags(flags),
-                })
-            zf.writestr(f"{fname}/{thumb.stem}.json", json.dumps(doc, indent=2))
-            report["drafted"] += 1
-            report["polygons"] += len(drafts)
-            report["extra_turtles"] += sum(1 for pb, _, _ in drafts if not pb.own)
-            report["neighbour_cut"] += cut
+        for considered, (fname, thumb) in enumerate(entries, start=1):
+            reason, detail = _draft_one(
+                zf, fname, thumb, roi, lists, frames, thumb_names, report,
+                model=model, sam_model=sam_model, device=device, redo=redo,
+            )
+            if reason is None:
+                consecutive_failures = 0
+            else:
+                skipped += 1
+                if reason != "sam_no_mask":  # counted per polygon inside _draft_one
+                    report[reason] += 1
+                skipped_lines.append(json.dumps(
+                    {"thumb": thumb.name, "folder": fname, "reason": reason, "detail": detail}))
+                if reason in ("frame_error", "sam_failed"):
+                    typer.echo(f"{reason}: {fname}/{thumb.name}: {detail}", err=True)
+                if reason == "sam_failed":
+                    consecutive_failures += 1
+                    if consecutive_failures >= MAX_CONSECUTIVE_SAM_FAILURES:
+                        report["aborted"] = True
+                        report["last_error"] = detail
+                        typer.echo(
+                            f"Aborting after {consecutive_failures} consecutive SAM failures",
+                            err=True,
+                        )
+                        break
+                else:
+                    consecutive_failures = 0
+            if considered % PROGRESS_EVERY == 0:
+                typer.echo(
+                    f"{considered}/{total} drafted={report['drafted']} skipped={skipped}",
+                    err=True,
+                )
+        if skipped_lines:
+            zf.writestr("skipped.jsonl", "\n".join(skipped_lines) + "\n")
         zf.writestr("report.json", json.dumps(report, indent=2))
     return report
 
@@ -169,4 +229,7 @@ def outline_sam_drafts_command(
         model=model, sam_model=sam_model, device=device, limit=limit, redo=redo_drafts,
     )
     typer.echo("Counts: " + ", ".join(f"{k}={v}" for k, v in report.items()))
+    if report.get("aborted"):
+        typer.echo("Aborted: too many consecutive SAM failures; partial zip written", err=True)
+        return 1
     return 0

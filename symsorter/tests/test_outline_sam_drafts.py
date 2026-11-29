@@ -21,7 +21,8 @@ from symsorter.outline.survey_lists import SurveyLists
 HEADER = "view,crop_basename,flight,x1,y1,x2,y2,confidence,class_name,original_image,status"
 KEYS = {"drafted", "polygons", "extra_turtles", "neighbour_cut", "sealed", "dropped",
         "already_outlined", "no_roi_row", "no_frame", "ambiguous_frame", "window_mismatch",
-        "sam_failed", "sam_model"}
+        "sam_failed", "sam_model", "unreadable_json", "sam_no_mask", "frame_error",
+        "aborted"}
 BOX = (290, 190, 310, 210)
 
 
@@ -122,7 +123,7 @@ def test_skips_sealed_dropped_outlined_unknown(tmp_path, monkeypatch):
     rep, out = w.run(lists)
     assert (rep["sealed"], rep["dropped"], rep["already_outlined"], rep["no_roi_row"]) == (1, 1, 1, 1)
     assert rep["drafted"] == 0
-    assert [n for n in _read(out) if n != "report.json"] == []
+    assert [n for n in _read(out) if "/" in n] == []
 
 
 def test_window_mismatch_skipped(tmp_path, monkeypatch):
@@ -142,7 +143,7 @@ def test_sam_failure_counted(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch)
     rep, out = w.run()
     assert rep["sam_failed"] == 1 and rep["drafted"] == 0
-    assert [n for n in _read(out) if n != "report.json"] == []
+    assert [n for n in _read(out) if "/" in n] == []
 
 
 def test_report_has_all_keys(tmp_path, monkeypatch):
@@ -196,3 +197,127 @@ def test_cli_help_lists_options():
     res = CliRunner().invoke(app, ["outline-sam-drafts", "--help"])
     assert res.exit_code == 0
     assert "--frames-list" in res.output and "--dropped" in res.output
+
+
+def _skipped(out):
+    raw = _read(out).get("skipped.jsonl", b"").decode()
+    return [json.loads(line) for line in raw.splitlines() if line]
+
+
+def test_unreadable_json_counted_not_drafted(tmp_path, monkeypatch):
+    _fake_sam(monkeypatch)
+    w = World(tmp_path, monkeypatch)
+    (w.thumbs / Path(w.names["OPEN"]).with_suffix(".json")).write_text("{corrupt")
+    rep, out = w.run()
+    assert rep["unreadable_json"] == 1 and rep["drafted"] == 0 and rep["already_outlined"] == 0
+    assert [r["reason"] for r in _skipped(out)] == ["unreadable_json"]
+    assert not any(n.endswith(".json") and n not in ("report.json",) and "/" in n
+                   for n in _read(out))
+
+
+def test_sam_fallback_polygon_not_written(tmp_path, monkeypatch):
+    def fake(image_path, model=None, *, bboxes=None, **kw):
+        return DraftPolygon([[0, 0], [200, 0], [200, 200], [0, 200]], "sam",
+                            {"fallback": "box", "reason": "no_mask"})
+    monkeypatch.setattr(mod, "sam_polygon", fake)
+    w = World(tmp_path, monkeypatch)
+    rep, out = w.run()
+    assert rep["sam_no_mask"] == 1 and rep["drafted"] == 0 and rep["polygons"] == 0
+    assert [n for n in _read(out) if "/" in n] == []
+    assert [r["reason"] for r in _skipped(out)] == ["sam_no_mask"]
+
+
+def test_fallback_neighbour_dropped_own_kept(tmp_path, monkeypatch):
+    def fake(image_path, model=None, *, bboxes=None, **kw):
+        x1, y1, x2, y2 = bboxes
+        flags = {"fallback": "box"} if x1 > 125 else {}
+        return DraftPolygon([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], "sam", flags)
+    monkeypatch.setattr(mod, "sam_polygon", fake)
+    w = World(tmp_path, monkeypatch)
+    stem = "DJI_20240101T090001_0001"
+    w.lines.append(f"surface,neighbour_det_3_x.jpg,{_flight('OPEN')},320,190,340,210,0.5,"
+                   f"turtle_3,/x/AU/T/{_flight('OPEN')}/{stem}.JPG,ok\n")
+    rep, out = w.run()
+    assert rep["drafted"] == 1 and rep["polygons"] == 1 and rep["sam_no_mask"] == 1
+
+
+def test_frame_error_vs_window_mismatch(tmp_path, monkeypatch, capsys):
+    _fake_sam(monkeypatch)
+    w = World(tmp_path, monkeypatch)
+
+    def boom(*a, **k):
+        raise OSError("truncated frame")
+    monkeypatch.setattr(mod, "thumb_matches_frame", boom)
+    rep, out = w.run()
+    assert rep["frame_error"] == 1 and rep["window_mismatch"] == 0 and rep["drafted"] == 0
+    [rec] = _skipped(out)
+    assert rec["reason"] == "frame_error" and "truncated frame" in rec["detail"]
+    assert rec["thumb"] == w.names["OPEN"] and rec["folder"] == "thumbs"
+    assert "frame_error" in capsys.readouterr().err
+
+
+def test_skipped_jsonl_detail_null_for_plain_skips(tmp_path, monkeypatch):
+    _fake_sam(monkeypatch)
+    w = World(tmp_path, monkeypatch)
+    rng = np.random.default_rng(5)
+    Image.fromarray(rng.integers(0, 255, (224, 224, 3), dtype=np.uint8)).save(
+        w.thumbs / w.names["OPEN"], "JPEG")
+    _, out = w.run()
+    assert _skipped(out) == [{"thumb": w.names["OPEN"], "folder": "thumbs",
+                              "reason": "window_mismatch", "detail": None}]
+
+
+def test_sam_failed_logged_and_echoed(tmp_path, monkeypatch, capsys):
+    def boom(*a, **k):
+        raise RuntimeError("cuda oom")
+    monkeypatch.setattr(mod, "sam_polygon", boom)
+    w = World(tmp_path, monkeypatch)
+    _, out = w.run()
+    [rec] = _skipped(out)
+    assert rec["reason"] == "sam_failed" and "cuda oom" in rec["detail"]
+    assert "sam_failed" in capsys.readouterr().err
+
+
+def test_abort_after_consecutive_sam_failures(tmp_path, monkeypatch):
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise RuntimeError("cuda oom")
+    monkeypatch.setattr(mod, "sam_polygon", boom)
+    monkeypatch.setattr(mod, "MAX_CONSECUTIVE_SAM_FAILURES", 2)
+    w = World(tmp_path, monkeypatch, sites=("AAA", "BBB", "CCC", "DDD"))
+    rep, out = w.run()
+    assert rep["aborted"] is True and "cuda oom" in rep["last_error"]
+    assert rep["sam_failed"] == 2 and len(calls) == 2
+    files = _read(out)  # valid zip
+    assert json.loads(files["report.json"]) == rep
+
+
+def test_not_aborted_report_and_cli_exit(tmp_path, monkeypatch):
+    _fake_sam(monkeypatch)
+    w = World(tmp_path, monkeypatch)
+    rep, _ = w.run()
+    assert rep["aborted"] is False and "last_error" not in rep
+
+
+def test_command_returns_1_when_aborted(tmp_path, monkeypatch):
+    monkeypatch.setattr(mod, "load_sam_model", lambda **k: object())
+    monkeypatch.setattr(mod, "run_sam_drafts", lambda *a, **k: {"aborted": True, "drafted": 0})
+    w = World(tmp_path, monkeypatch)
+    w.roi()
+    (tmp_path / "deny.txt").write_text("SOMEFLIGHT\n")
+    lst = tmp_path / "frames.txt"
+    lst.write_text("")
+    rc = mod.outline_sam_drafts_command(
+        thumbs=[w.thumbs], roi_csv=tmp_path / "thumb_roi.csv", denylist=tmp_path / "deny.txt",
+        dropped=None, frames_list=lst, out=tmp_path / "o.zip")
+    assert rc == 1
+
+
+def test_progress_line_every_100(tmp_path, monkeypatch, capsys):
+    _fake_sam(monkeypatch)
+    monkeypatch.setattr(mod, "PROGRESS_EVERY", 1)
+    w = World(tmp_path, monkeypatch)
+    w.run()
+    assert "1/1 drafted=1 skipped=0" in capsys.readouterr().err

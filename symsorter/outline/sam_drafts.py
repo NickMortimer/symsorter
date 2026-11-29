@@ -79,12 +79,32 @@ def plan_prompts(
     return crop, boxes, neighbour_cut
 
 
+def _is_untouched_sam_draft(poly: dict) -> bool:
+    flags = poly.get("flags") if isinstance(poly, dict) else None
+    if not isinstance(flags, dict):
+        return False
+    return (
+        not is_polygon_locked(poly)
+        and flags.get("source") == "roi_box_sam"
+        and not flags.get("edited")
+    )
+
+
 def draft_eligibility(json_path: Path, *, redo: bool) -> str:
-    """``eligible`` or ``already_outlined`` for a thumb's sidecar JSON."""
-    polygons = extract_polygons(load_labelme_json(json_path), label="turtle")
+    """``eligible``, ``already_outlined`` or ``unreadable`` for a thumb's sidecar JSON.
+
+    A missing file is eligible; a file that exists but is not a JSON object is
+    ``unreadable`` (never overwritten). With ``redo`` only untouched SAM drafts
+    (unlocked, ``source == roi_box_sam``, not ``edited``) are eligible.
+    """
+    json_path = Path(json_path)
+    data = load_labelme_json(json_path)
+    if data is None:
+        return "unreadable" if json_path.exists() else "eligible"
+    polygons = extract_polygons(data, label="turtle")
     if not polygons:
         return "eligible"
-    if redo and not any(is_polygon_locked(p) for p in polygons):
+    if redo and all(_is_untouched_sam_draft(p) for p in polygons):
         return "eligible"
     return "already_outlined"
 
