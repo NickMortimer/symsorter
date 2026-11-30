@@ -19,6 +19,7 @@ CLASSES_FILE = "classifications.json"
 _SIDECARS = (CLASSES_FILE,)
 _SIDECAR_PREFIXES = ("dropcam_",)
 _SIDECAR_SUFFIXES = (".npz",)
+_IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".dng")
 
 
 class NoClassifications(Exception):
@@ -105,7 +106,8 @@ class DropcamSession:
         self.class_names, classes = read_frame_classes(cpath)
         names = sorted(p.name for p in self.folder.iterdir()
                        if p.is_file() and not p.name.startswith(".") and not _is_sidecar(p.name))
-        groups, self.ignored = group_frames(names, self.settings.group_regex)
+        groups, ignored = group_frames(names, self.settings.group_regex)
+        self.ignored = [n for n in ignored if n.lower().endswith(_IMAGE_SUFFIXES)]
         self.unsorted = sum(1 for g in groups for f in g.files if f not in classes)
         s = self.settings
         self.stations: list[Station] = build_stations(groups, classes, s.clipboard_class, set(s.pickable_classes))

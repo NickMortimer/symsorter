@@ -247,6 +247,13 @@ class ImageBrowser(QMainWindow,
         self._slice_review = open_slice_project_dialog(self, project_dir, survey_roots)
         return self._slice_review
 
+    def open_dropcam(self, folder=None):
+        """Open the Dropcam window (pick the best bottom frame per station)."""
+        from .ui.dropcam import open_dropcam_dialog
+
+        self._dropcam = open_dropcam_dialog(self, folder)
+        return self._dropcam
+
     def set_survey_roots_dialog(self):
         """Save survey roots and the ROI CSV used to locate original frames."""
         from .ui.frame_settings import edit_frame_settings_dialog

@@ -247,4 +247,12 @@ def test_unsorted_and_ignored_counts(folder):
     (folder / "DJI_20250508093908_0169_D_001.JPG").write_bytes(b"x")
     (folder / "Current.gpx").write_text("")
     sess = opened(folder)
-    assert sess.unsorted == 1 and "Current.gpx" in sess.ignored
+    assert sess.unsorted == 1 and sess.ignored == []
+
+
+def test_only_unmatched_images_count_as_ignored(folder):
+    (folder / "Current.gpx").write_text("")
+    (folder / "clip.MP4").write_bytes(b"x")
+    (folder / "odd_name.JPG").write_bytes(b"x")
+    sess = opened(folder)
+    assert sess.ignored == ["odd_name.JPG"]
