@@ -70,3 +70,26 @@ def test_update_model_with_categories_sets_tooltips(qapp, tmp_path):
     assert "clipboard" in b.model.item(0).toolTip()
     assert "Unallocated" in b.model.item(1).toolTip()
     b.close()
+
+
+def test_assign_reports_in_status_bar(qapp, tmp_path):
+    b, files = make_browser(qapp, tmp_path)
+    select_rows(b, [0, 1])
+    b.assign_class_to_selected(1)
+    assert "Assigned 2" in b.statusBar().currentMessage() and "bottom" in b.statusBar().currentMessage()
+    b.close()
+
+
+def test_assign_in_all_images_says_frames_stay(qapp, tmp_path):
+    b, files = make_browser(qapp, tmp_path)
+    b.class_filter_combo.blockSignals(True)
+    if b.class_filter_combo.findText("All Images") < 0:
+        b.class_filter_combo.addItem("All Images")
+    b.class_filter_combo.setCurrentText("All Images")
+    b.class_filter_combo.blockSignals(False)
+    select_rows(b, [0])
+    b.assign_class_to_selected(0)
+    msg = b.statusBar().currentMessage()
+    assert "Assigned 1" in msg and "Unallocated" in msg
+    assert b.model.rowCount() == len(files)
+    b.close()
