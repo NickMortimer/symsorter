@@ -195,16 +195,13 @@ class ModelOpsMixin:
             self.load_visible_images()
 
     def rebuild_model_after_filter(self):
-        """Rebuild the model after a filter change; clears processed cache so only
-        images matching the new filter are loaded."""
+        """Rebuild the model after a filter change.
+
+        Thumbnails already decoded stay in the cache (they are the same size and crop), so
+        switching filters back and forth does not re-read images from disk. Only queued loads
+        for the old view are dropped; rebuild_model() works out which rows still need loading.
+        """
         self.stop_background_loading() if hasattr(self, "stop_background_loading") else None
-        if hasattr(self, "_cache"):
-            self._cache.image_cache.clear()
-            self._cache.cache_access_order = [
-                k for k in self._cache.cache_access_order
-                if not isinstance(k, tuple)
-            ]
-        self.loaded_images.clear() if hasattr(self, "loaded_images") else None
         for w in getattr(self, "active_workers", []):
             w.stop()
         if hasattr(self, "active_workers"):

@@ -135,3 +135,17 @@ def test_loading_a_folder_drops_thumbnails_of_the_previous_folder(qapp, tmp_path
     b.load_image_batch = MagicMock()
     b.load_folder_from_path(str(npz))
     assert b._cache.get_cached_icon("a.jpg", 128, None) is None
+
+
+def test_filter_change_keeps_thumbnail_cache(qapp):
+    from symsorter.core.cache_manager import CacheManager
+    b = _browser(qapp, ["a.jpg", "b.jpg"], cached=set())
+    b._cache = CacheManager()
+    b._cache.cache_icon("c.jpg", 128, None, _icon())   # loaded earlier under another filter
+    b.get_cached_icon = b._cache.get_cached_icon
+    b.active_workers, b.thread_pool = [], MagicMock()
+    b.stop_background_loading = MagicMock()
+    b.image_files = ["c.jpg", "d.jpg"]                  # new filter
+    b.rebuild_model_after_filter()
+    assert b._cache.get_cached_icon("c.jpg", 128, None) is not None
+    assert b.loaded_images == {0}                       # c reused, d still to load
