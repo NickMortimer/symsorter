@@ -256,3 +256,28 @@ def test_only_unmatched_images_count_as_ignored(folder):
     (folder / "odd_name.JPG").write_bytes(b"x")
     sess = opened(folder)
     assert sess.ignored == ["odd_name.JPG"]
+
+
+def test_knocking_out_one_conflict_keeps_the_other(folder):
+    sess = opened(folder)
+    a, b = fname("0163", 1), fname("0167", 1)
+    sess.pick(0, a)
+    sess.pick(1, b)
+    resort(folder, {"0166": "bottom"})
+    again = DropcamSession.open(folder)
+    again.knock_out(0, b)
+    assert again.pick_of(0) == a and again.status(0) == "picked"
+
+
+def test_failed_save_rolls_back(folder):
+    sess = opened(folder)
+    os.chmod(folder, 0o555)
+    try:
+        with pytest.raises(OSError):
+            sess.pick(0, fname("0163", 1))
+        assert sess.pick_of(0) is None and sess.status(0) == "unreviewed"
+        with pytest.raises(OSError):
+            sess.knock_out(0, fname("0163", 1))
+        assert not sess.knocked_out(fname("0163", 1))
+    finally:
+        os.chmod(folder, 0o755)

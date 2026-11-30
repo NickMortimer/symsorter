@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
@@ -181,3 +183,78 @@ def test_gui_parses_dropcam_flag(tmp_path):
     from symsorter.gui import parse_args
     args, rest = parse_args(["--dropcam", str(tmp_path), "-style", "fusion"])
     assert args.dropcam == tmp_path and rest == ["-style", "fusion"]
+
+
+def test_current_follows_suggestion_until_user_moves(qapp, folder, no_dialogs):
+    sess = DropcamSession.open(folder, guess_settings(CLASSES))
+    w = DropcamWindow(sess, load_async=False)
+    w.cache.scores.clear()
+    w._score_sync = False  # simulate scores arriving later
+    w.show_station(0)
+    p = sess.stations[0].pickable
+    assert w.current_file == p[0]
+    w._on_score(p[3], 99.0)
+    assert w.current_file == p[3]
+    w.select(p[1], by_user=True)
+    w._on_score(p[4], 500.0)
+    assert w.current_file == p[1]
+    w.close()
+
+
+def test_save_error_shows_message_and_no_pick(qapp, folder, monkeypatch):
+    seen = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: seen.append(a[2]))
+    sess = DropcamSession.open(folder, guess_settings(CLASSES))
+    w = DropcamWindow(sess, load_async=False)
+    w.show_station(0)
+    w.select(fname("0163", 1))
+    os.chmod(folder, 0o555)
+    try:
+        QTest.keyClick(w, Qt.Key_Return)
+    finally:
+        os.chmod(folder, 0o755)
+    assert seen and "save" in seen[0].lower()
+    assert sess.pick_of(0) is None
+    w.close()
+
+
+def test_z_opens_zoom_of_current_frame(win):
+    win.select(fname("0162", 1))
+    QTest.keyClick(win, Qt.Key_Z)
+    assert win.zoom is not None and win.zoom.isVisible()
+    assert fname("0162", 1) in win.zoom.windowTitle()
+    win.zoom.close()
+
+
+def test_orphans_are_listed(win, folder):
+    win.session.pick(1, fname("0167", 1))
+    for i in range(1, 4):
+        (folder / fname("0167", i)).unlink()
+    win.reload()
+    assert "lost" in win.warn_label.text().lower() or "no longer" in win.warn_label.text()
+    assert fname("0167", 1) in win.warn_label.toolTip()
+
+
+def test_regex_matching_nothing_is_safe(win):
+    win.session.apply_settings(DropcamSettings(r"_(\d{9})_", "clipboard", ["bottom"]))
+    win.show_station(0)
+    assert win.tiles == {} and "regex" in win.header.text()
+    for key in (Qt.Key_Return, Qt.Key_X, Qt.Key_0, Qt.Key_N, Qt.Key_Right):
+        QTest.keyClick(win, key)
+    win.next_unreviewed()
+
+
+def test_escape_closes_window(qapp, folder, no_dialogs):
+    DropcamSession.open(folder, guess_settings(CLASSES))
+    w = open_dropcam_dialog(None, folder, load_async=False)
+    QTest.keyClick(w, Qt.Key_Escape)
+    assert dc._OPEN == {}
+
+
+def test_zero_on_picked_station_needs_second_press(win):
+    win.select(fname("0163", 1))
+    QTest.keyClick(win, Qt.Key_Return)
+    QTest.keyClick(win, Qt.Key_0)
+    assert win.session.status(0) == "picked" and "again" in win.status_label.text()
+    QTest.keyClick(win, Qt.Key_0)
+    assert win.session.status(0) == "no_usable"

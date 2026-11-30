@@ -72,6 +72,21 @@ def _is_sidecar(name: str) -> bool:
     return (name in _SIDECARS or name.startswith(_SIDECAR_PREFIXES) or name.endswith(_SIDECAR_SUFFIXES))
 
 
+def _transaction(method):
+    """Run a mutating action; if saving fails, restore the previous state and re-raise."""
+    def wrapper(self, *args, **kwargs):
+        snap = (list(self._picks), list(self._no_usable), dict(self._photos), set(self._knocked))
+        try:
+            return method(self, *args, **kwargs)
+        except OSError:
+            self._picks, self._no_usable, self._photos, self._knocked = snap
+            self._derive()
+            raise
+    wrapper.__name__ = method.__name__
+    wrapper.__doc__ = method.__doc__
+    return wrapper
+
+
 class DropcamSession:
     def __init__(self, folder: Path, settings: DropcamSettings, data: dict, user: str = "") -> None:
         self.folder = Path(folder)
@@ -130,9 +145,15 @@ class DropcamSession:
         return True
 
     def apply_settings(self, settings: DropcamSettings) -> None:
+        old = self.settings
         self.settings = settings
         self.reload()
-        self.save()
+        try:
+            self.save()
+        except OSError:
+            self.settings = old
+            self.reload()
+            raise
 
     # ---- derived state -----------------------------------------------------
     def _frames(self, st: Station) -> set[str]:
@@ -204,10 +225,16 @@ class DropcamSession:
                 self._no_usable.remove(st.key)
         self._derive()
 
+    def _drop_picks(self, files: set) -> None:
+        """Remove only the picks on these files (other conflict candidates stay)."""
+        self._picks = [p for p in self._picks if p["file"] not in files]
+        self._derive()
+
     def _check_pickable(self, i: int, file: str) -> None:
         if file not in self.stations[i].pickable:
             raise NotPickable(f"{file} is not a bottom frame of this station")
 
+    @_transaction
     def pick(self, i: int, file: str) -> None:
         self._check_pickable(i, file)
         if file in self._knocked:
@@ -223,27 +250,28 @@ class DropcamSession:
                 return left[0]
         return None
 
+    @_transaction
     def knock_out(self, i: int, file: str) -> Optional[str]:
         self._check_pickable(i, file)
         self._knocked.add(file)
-        if any(p["file"] == file for p in self._station_picks[i]):
-            self._set_pick(i, None)
+        self._drop_picks({file})
         auto = self._after_knock(i)
         self.save()
         return auto
 
+    @_transaction
     def knock_out_group(self, i: int, group_key: str) -> Optional[str]:
         files = [f for g in self.stations[i].groups if g.key == group_key for f in g.files
                  if f in self.stations[i].pickable]
         if not files:
             raise NotPickable(f"Group {group_key} has no bottom frames")
         self._knocked.update(files)
-        if any(p["file"] in files for p in self._station_picks[i]):
-            self._set_pick(i, None)
+        self._drop_picks(set(files))
         auto = self._after_knock(i)
         self.save()
         return auto
 
+    @_transaction
     def unknock(self, i: int, file: str) -> None:
         self._knocked.discard(file)
         p = self._valid_pick(i)
@@ -251,6 +279,7 @@ class DropcamSession:
             self._set_pick(i, None)
         self.save()
 
+    @_transaction
     def mark_no_usable(self, i: int) -> None:
         self._set_pick(i, None)
         key = self.stations[i].key
@@ -258,6 +287,7 @@ class DropcamSession:
             self._no_usable.append(key)
         self.save()
 
+    @_transaction
     def clear(self, i: int) -> None:
         self._set_pick(i, None)
         key = self.stations[i].key
@@ -265,6 +295,7 @@ class DropcamSession:
             self._no_usable.remove(key)
         self.save()
 
+    @_transaction
     def set_photo(self, i: int, file: str) -> None:
         st = self.stations[i]
         if file not in st.clipboard_files:
