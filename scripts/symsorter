@@ -3,6 +3,7 @@
 #
 #   scripts/symsorter                     # open the GUI
 #   scripts/symsorter gui [GUI options]   # e.g. scripts/symsorter gui --slice-project ~/slices/slices_r01
+#   scripts/symsorter --slice-project DIR --survey-root R1 --survey-root R2   # "gui" may be left out
 #   scripts/symsorter <command> [...]     # any CLI command, e.g. scripts/symsorter outline-merge-drafts --help
 #
 # It always runs the code of the branch that is checked out here (PYTHONPATH = repo root), so a
@@ -35,6 +36,9 @@ unset PYTHONHOME CONDA_PREFIX CONDA_DEFAULT_ENV VIRTUAL_ENV
 export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
 export PATH="$repo/.venv/bin:$PATH"
 
+case "${1:-}" in
+  --slice-project|--slice-project=*|--survey-root|--survey-root=*) set -- gui "$@" ;;  # GUI options alone
+esac
 if [ $# -eq 0 ] || [ "$1" = gui ]; then
   [ $# -gt 0 ] && shift
   exec "$py" -m symsorter.gui "$@"
