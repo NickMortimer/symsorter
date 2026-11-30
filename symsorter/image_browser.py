@@ -123,7 +123,6 @@ class ImageBrowser(QMainWindow,
         self.raw_image_cache = self._cache.raw_image_cache
         self.max_cache_size = self._cache.max_cache_size
         self.max_raw_cache_size = self._cache.max_raw_cache_size
-        self.cache_access_order = self._cache.cache_access_order
 
         # Class manager
         self._classes = ClassManager()
@@ -284,6 +283,12 @@ class ImageBrowser(QMainWindow,
             filename, icon_size, crop_size, icon, variant=variant
         )
 
+    def get_master(self, filename, crop_size):
+        return self._cache.get_master(filename, crop_size)
+
+    def put_master(self, filename, crop_size, master):
+        return self._cache.put_master(filename, crop_size, master)
+
     def get_cached_raw_image(self, filename):
         return self._cache.get_cached_raw_image(filename)
 
@@ -297,12 +302,7 @@ class ImageBrowser(QMainWindow,
         self.show_outline_overlays = bool(checked)
         if hasattr(self, "show_outline_overlays_action"):
             self.show_outline_overlays_action.setChecked(self.show_outline_overlays)
-        # Drop processed icons so workers rebuild with/without overlays.
-        if hasattr(self, "_cache"):
-            self._cache.image_cache.clear()
-            self._cache.cache_access_order = [
-                k for k in self._cache.cache_access_order if not isinstance(k, tuple)
-            ]
+        # Re-derive icons with/without overlays (masters are kept).
         if hasattr(self, "reload_images_with_new_size"):
             self.reload_images_with_new_size()
         tip = "on" if self.show_outline_overlays else "off"
@@ -331,15 +331,7 @@ class ImageBrowser(QMainWindow,
 
         key_fn = os.path.basename(filename)
         if hasattr(self, "_cache"):
-            drop = [
-                k
-                for k in list(self._cache.image_cache.keys())
-                if isinstance(k, tuple) and k and k[0] == key_fn
-            ]
-            for k in drop:
-                self._cache.image_cache.pop(k, None)
-                if k in self._cache.cache_access_order:
-                    self._cache.cache_access_order.remove(k)
+            self._cache.drop_file_icons(key_fn)
 
         # Find model row and re-queue load
         model = getattr(self, "model", None)

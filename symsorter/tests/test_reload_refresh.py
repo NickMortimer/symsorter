@@ -233,20 +233,26 @@ class TestReloadWithNewSize:
             assert isinstance(v, int), \
                 f"loaded_images must only contain ints, got {type(v)}: {v!r}"
 
-    def test_cache_access_order_purged_of_tuples(self):
-        """
-        cache_access_order entries that are tuples (processed cache keys) must
-        be removed; string entries (raw cache keys) may stay.
-        """
+    def test_real_cache_drops_icons_keeps_masters(self):
+        """With the real CacheManager a size reload drops derived icons but keeps masters,
+        so frames already decoded are never read from disk again."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QIcon, QImage, QPixmap
+        from symsorter.core.cache_manager import CacheManager, Master
+
         obj = _make_mixin_instance()
-        # cache_access_order has both tuples and strings
-        assert any(isinstance(k, tuple) for k in obj._cache.cache_access_order)
+        cache = CacheManager()
+        img = QImage(4, 4, QImage.Format_RGB32)
+        img.fill(Qt.red)
+        cache.put_master("a.jpg", None, Master(img, 4, 4, None))
+        pm = QPixmap(4, 4)
+        cache.cache_icon("a.jpg", 128, None, QIcon(pm))
+        obj._cache = cache
 
         obj.reload_images_with_new_size()
 
-        for k in obj._cache.cache_access_order:
-            assert not isinstance(k, tuple), \
-                f"tuple key {k!r} survived in cache_access_order after size reload"
+        assert cache.get_cached_icon("a.jpg", 128, None) is None
+        assert cache.get_master("a.jpg", None) is not None
 
 
 # ---------------------------------------------------------------------------

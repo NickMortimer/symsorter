@@ -48,11 +48,10 @@ class ModelOpsMixin:
         return snap
 
     def _get_icon_from_cache_or_raw(self, fn: str):
-        """Try exact-size cached icon; else derive from raw cached image (no disk reload)."""
+        """Try exact-size cached icon; else derive from the cached master (no disk reload)."""
         icon_size = int(getattr(self, "icon_size", 128))
         crop_size = getattr(self, "crop_size", None)
         get_ic = getattr(self, "get_cached_icon", None)
-        get_raw = getattr(self, "get_cached_raw_image", None)
         cache_ic = getattr(self, "cache_icon", None)
 
         # IMPORTANT: cache keys use basename (matches ImageLoadWorker)
@@ -64,29 +63,18 @@ class ModelOpsMixin:
             if ic:
                 return ic
 
-        # Derive from raw
-        if get_raw:
-            pm: QPixmap | None = get_raw(key_fn)
-            if isinstance(pm, QPixmap):
-                # Scale keeping aspect, no crop here (consistent with cache)
-                scaled = pm.scaled(icon_size, icon_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                if getattr(self, "show_outline_overlays", False):
-                    try:
-                        from symsorter.outline.overlay import apply_outline_overlay_if_present
-                        from pathlib import Path
+        # Derive from the cached master (no disk read)
+        get_master = getattr(self, "get_master", None)
+        if get_master:
+            master = get_master(key_fn, crop_size)
+            if master is not None:
+                from pathlib import Path
+                from symsorter.core.image_worker import icon_from_master
 
-                        folder = getattr(self, "folder", "") or ""
-                        thumb_path = Path(folder) / key_fn if folder else Path(fn)
-                        scaled = apply_outline_overlay_if_present(
-                            scaled,
-                            thumb_path,
-                            source_width=pm.width(),
-                            source_height=pm.height(),
-                            outline_only=True,
-                        )
-                    except Exception:
-                        pass
-                icon = QIcon(scaled)
+                folder = getattr(self, "folder", "") or ""
+                path = Path(folder) / key_fn if folder else Path(fn)
+                icon = icon_from_master(master, icon_size, path,
+                                        overlay=bool(getattr(self, "show_outline_overlays", False)))
                 if cache_ic:
                     try:
                         cache_ic(key_fn, icon_size, crop_size, icon)
