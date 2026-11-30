@@ -13,7 +13,7 @@ from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtGui import QFont, QImage, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog,
-    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QCheckBox, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
     QRadioButton, QVBoxLayout,
 )
 
@@ -38,7 +38,8 @@ _TOOL_KEYS = {Qt.Key_E: "edit", Qt.Key_A: "add_point", Qt.Key_L: "lasso", Qt.Key
 _TOOLS = [("Edit", "edit"), ("Add point", "add_point"), ("Lasso (-pts)", "lasso"),
           ("Eraser", "eraser"), ("SAM +", "point"), ("SAM box +", "box"), ("Del poly", "delete"),
           ("Pan", "view")]
-HELP = ("Tab / Shift+Tab next / previous tile · G whole slice · C or N complete (after every tile) · "
+HELP = ("Tab / Shift+Tab next / previous tile (last tile is red; Tab on it completes if Auto is "
+        "ticked) · G whole slice · C or N complete (after every tile) · "
         "X reject · Space skip · → next · ← prev · Shift+R re-centre · Shift+A adopt neighbours · "
         "tools as Outline viewer: E edit · A add point · L lasso · R eraser · P SAM point · "
         "B SAM box · D delete · H pan · F fit")
@@ -111,6 +112,11 @@ class SliceReviewDialog(QDialog):
             self.radios[mode] = r
             row.addWidget(r)
         row.addStretch()
+        self.auto_box = QCheckBox("Auto-complete on Tab after last tile")
+        self.auto_box.setFocusPolicy(Qt.NoFocus)
+        self.auto_box.setToolTip("Tab on the red (last) tile saves the slice as complete and opens "
+                                 "the next one. Off: Tab returns to the whole slice.")
+        row.addWidget(self.auto_box)
         layout.addLayout(row)
         self.canvas = OutlineCanvas()
         self.canvas.setMinimumSize(640, 640)
@@ -302,6 +308,10 @@ class SliceReviewDialog(QDialog):
     def _tile_step(self, d: int) -> None:
         if self._grid is None or not self._image_shown():
             return
+        g = self._grid
+        if d > 0 and g.current == len(g.tiles) - 1 and self.auto_box.isChecked():
+            self._complete()  # still gated: refused with a message if a tile was skipped
+            return
         self._grid.step(d)
         self._apply_grid(zoom=True)
 
@@ -340,6 +350,7 @@ class SliceReviewDialog(QDialog):
         g = self._grid
         grid = "" if g is None else (
             f" · {'whole slice' if g.current is None else f'tile {g.current + 1}/{len(g.tiles)}'}"
+            f"{' (last)' if g.current == len(g.tiles) - 1 else ''}"
             f" · seen {g.count_seen}/{len(g.tiles)}")
         self.setWindowTitle(
             f"{s.project.project_id} · slice {s.index + 1}/{p['total']}{grid} · "

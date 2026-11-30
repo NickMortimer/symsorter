@@ -534,3 +534,37 @@ def test_held_n_does_not_repeat(qapp, session):
     ev = QKeyEvent(QEvent.KeyPress, Qt.Key_N, Qt.NoModifier, "n", True, 1)
     dlg.keyPressEvent(ev)
     assert session.status(0) is None
+
+
+# -- last tile / auto-complete ---------------------------------------------------
+def _tab(dlg, n=1):
+    for _ in range(n):
+        QTest.keyClick(dlg.canvas, Qt.Key_Tab)
+
+
+def test_last_tile_flagged_in_title(qapp, session):
+    dlg = dialog(session, grid_required=True)
+    _tab(dlg, 9)
+    assert dlg._grid.current == 8 and "tile 9/9 (last)" in dlg.windowTitle()
+
+
+def test_tab_after_last_tile_without_auto_returns_to_whole_slice(qapp, session):
+    dlg = dialog(session, grid_required=True)
+    _tab(dlg, 10)
+    assert dlg._grid.current is None and session.status(0) is None and session.index == 0
+
+
+def test_tab_after_last_tile_with_auto_completes_and_moves_on(qapp, session):
+    dlg = dialog(session, grid_required=True)
+    dlg.auto_box.setChecked(True)
+    _tab(dlg, 10)
+    assert session.status(0) == "complete" and session.index == 1
+    assert dlg._grid.current is None and dlg._grid.seen == set()
+
+
+def test_auto_still_refuses_when_a_tile_was_skipped(qapp, session):
+    dlg = dialog(session, grid_required=True)
+    dlg.auto_box.setChecked(True)
+    QTest.keyClick(dlg.canvas, Qt.Key_Tab, Qt.ShiftModifier)  # straight to the last tile
+    _tab(dlg)
+    assert session.status(0) is None and "Grid search: 1/9" in dlg.status_label.text()

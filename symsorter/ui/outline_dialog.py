@@ -347,8 +347,10 @@ class OutlineCanvas(QWidget):
             r = QRectF(self._img_to_widget(left, top), self._img_to_widget(right, bottom)).normalized()
             if i in self._grid_seen and i != self._grid_current:
                 painter.fillRect(r, QColor(80, 200, 120, 40))
-            if i == self._grid_current:
-                painter.setPen(QPen(QColor(255, 215, 0, 230), 2.5))
+            if i == self._grid_current:  # yellow, or red on the last tile
+                last = i == len(self._grid) - 1
+                painter.setPen(QPen(QColor(255, 60, 60, 240) if last else QColor(255, 215, 0, 230),
+                                    3.0 if last else 2.5))
             else:
                 painter.setPen(QPen(QColor(200, 200, 210, 70), 1.0))
             painter.setBrush(Qt.NoBrush)
