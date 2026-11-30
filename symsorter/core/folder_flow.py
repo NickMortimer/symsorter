@@ -42,6 +42,8 @@ class FolderFlowMixin:
             print("No embeddings loaded!")
             return
 
+        if hasattr(self, "clear_thumbnail_cache"):
+            self.clear_thumbnail_cache()
         self.model.clear()
         self.loaded_images.clear()
         for w in self.active_workers:

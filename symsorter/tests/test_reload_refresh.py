@@ -391,9 +391,11 @@ class TestUpdateGridLayoutTriggersReload:
         return obj
 
     def test_calls_reload_when_rows_exist(self):
-        """update_grid_layout must call reload_images_with_new_size when rows > 0."""
+        """After a thumbnail-size change, update_grid_layout reloads when rows > 0."""
         obj = self._make_view_controls_obj(n_rows=3)
 
+        obj.update_grid_layout()
+        obj.icon_size = 160
         obj.update_grid_layout()
 
         obj.reload_images_with_new_size.assert_called_once()

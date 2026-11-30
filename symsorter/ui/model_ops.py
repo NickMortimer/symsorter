@@ -29,6 +29,8 @@ class ModelOpsMixin:
         model = getattr(self, "model", None)
         if not model:
             return snap
+        ph = getattr(self, "placeholder_icon", None)
+        ph_key = ph.cacheKey() if isinstance(ph, QIcon) else None
         for row in range(model.rowCount()):
             it = model.item(row)
             if not it or it.data(FILLER_ROLE):
@@ -38,8 +40,8 @@ class ModelOpsMixin:
                 continue
             try:
                 ic = it.icon()
-                # Keep any QIcon; do NOT filter on availableSizes()
-                if isinstance(ic, QIcon):
+                # Keep real thumbnails only (a grey placeholder is not a loaded image)
+                if isinstance(ic, QIcon) and not ic.isNull() and ic.cacheKey() != ph_key:
                     snap[fn] = ic
             except Exception:
                 pass
@@ -93,13 +95,15 @@ class ModelOpsMixin:
                 return icon
         return None
 
-    def _set_icon_from_cache_if_available(self, fn, item):
-        """Apply cached/derived icon; keep placeholder otherwise."""
+    def _set_icon_from_cache_if_available(self, fn, item) -> bool:
+        """Apply cached/derived icon; keep placeholder otherwise. True if a real icon was set."""
         if not item or item.data(FILLER_ROLE):
-            return
+            return False
         icon = self._get_icon_from_cache_or_raw(fn)
         if icon:
             item.setIcon(icon)
+            return True
+        return False
 
     def refresh_icons_from_cache(self):
         """Replace placeholders with cached/derived icons for all non-filler items."""
@@ -132,7 +136,28 @@ class ModelOpsMixin:
         self.items_by_filename.setdefault(fn, []).append(item)
         self.model.appendRow(item)
         # Try cached icon immediately
-        self._set_icon_from_cache_if_available(fn, item)
+        return self._set_icon_from_cache_if_available(fn, item)
+
+    def _fill_model(self, icon_snapshot: dict, track_rows: bool = False) -> None:
+        """Append items for image_files, reusing icons, and record which rows already have one.
+
+        loaded_images holds row indices, so after a re-order it must be rebuilt: rows that got a
+        real icon count as loaded; the rest are (re)requested by load_visible_images.
+        """
+        have = set()
+        for fn in getattr(self, "image_files", []):
+            row = self.model.rowCount()
+            if track_rows:
+                self._row_map.append(row)
+            got = self._append_item_for_file(fn)
+            snap_ic = icon_snapshot.get(fn)
+            if snap_ic is not None:
+                self.model.item(row).setIcon(snap_ic)
+                got = True
+            if got:
+                have.add(row)
+        if hasattr(self, "loaded_images"):
+            self.loaded_images = have
 
     def rebuild_model_after_sort(self):
         """Rebuild after sorting — no fillers; reuse cached icons; no reloads."""
@@ -141,18 +166,7 @@ class ModelOpsMixin:
         self.model.clear()
         self._reset_item_maps()
         self._row_map = []
-
-        for fn in getattr(self, "image_files", []):
-            self._row_map.append(self.model.rowCount())
-            self._append_item_for_file(fn)
-            # Reapply previous icon if cache misses (unconditional attempt)
-            try:
-                it = self.model.item(self.model.rowCount() - 1)
-                snap_ic = _icon_snapshot.get(fn)
-                if snap_ic:
-                    it.setIcon(snap_ic)
-            except Exception:
-                pass
+        self._fill_model(_icon_snapshot, track_rows=True)
 
         if hasattr(self, "update_grid_layout"):
             self.update_grid_layout()
@@ -170,16 +184,7 @@ class ModelOpsMixin:
 
         self.model.clear()
         self._reset_item_maps()
-        for fn in getattr(self, "image_files", []):
-            self._append_item_for_file(fn)
-            # Reapply previous icon if cache misses (unconditional attempt)
-            try:
-                it = self.model.item(self.model.rowCount() - 1)
-                snap_ic = _icon_snapshot.get(fn)
-                if snap_ic:
-                    it.setIcon(snap_ic)
-            except Exception:
-                pass
+        self._fill_model(_icon_snapshot)
 
         if hasattr(self, "update_grid_layout"):
             self.update_grid_layout()
