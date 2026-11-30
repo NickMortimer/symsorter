@@ -1,3 +1,4 @@
+import sys
 import time
 from pathlib import Path
 
@@ -313,3 +314,59 @@ def test_reopening_same_project_returns_existing_dialog(qapp, tmp_path, monkeypa
     assert b is not None and b is not a
     b.reject()
     sr._OPEN.clear()
+
+
+def test_cli_survey_roots_replace_saved_roots_and_keep_reviewer(qapp, tmp_path, monkeypatch):
+    proj, local = make(tmp_path)
+    from symsorter.slices.session import save_local
+    save_local(proj, local)
+    other = tmp_path / "root2"
+    other.mkdir()
+    monkeypatch.setattr(SliceReviewDialog, "show", lambda self: None)
+    monkeypatch.setattr(sr, "_ask_settings", lambda *a, **k: pytest.fail("must not ask"))
+    sr._OPEN.clear()
+    dlg = open_slice_project_dialog(None, proj, [tmp_path / "root", other])
+    try:
+        saved = load_local(proj)
+        assert saved.survey_roots == [tmp_path / "root", other] and saved.reviewer == local.reviewer
+        assert dlg.session.local.survey_roots == [tmp_path / "root", other]
+    finally:
+        sr._OPEN.clear()
+
+
+def test_cli_survey_roots_prefill_first_open(qapp, tmp_path, monkeypatch):
+    proj, _ = make(tmp_path)
+    seen = {}
+
+    def ask(parent, roots):
+        seen["roots"] = roots
+        return roots, "nick"
+    monkeypatch.setattr(sr, "_ask_settings", ask)
+    monkeypatch.setattr(SliceReviewDialog, "show", lambda self: None)
+    sr._OPEN.clear()
+    open_slice_project_dialog(None, proj, [tmp_path / "root"])
+    sr._OPEN.clear()
+    assert seen["roots"] == [tmp_path / "root"] and load_local(proj).survey_roots == [tmp_path / "root"]
+
+
+def test_gui_main_passes_survey_roots(monkeypatch):
+    import symsorter.gui as gui
+    got = {}
+
+    class FakeBrowser:
+        def show(self): pass
+        def open_slice_project(self, project, roots=None): got.update(project=project, roots=roots)
+
+    class FakeApp:
+        @staticmethod
+        def instance(): return FakeApp()
+        def exec(self): return 0
+
+    monkeypatch.setattr(gui, "ImageBrowser", FakeBrowser)
+    monkeypatch.setattr(gui, "QApplication", FakeApp)
+    monkeypatch.setattr(sys, "argv", ["symsorter-gui", "--slice-project", "/p", "--survey-root", "/a",
+                                      "--survey-root", "~/b"])
+    with pytest.raises(SystemExit):
+        gui.main()
+    assert got["project"] == Path("/p")
+    assert got["roots"] == [Path("/a"), Path("~/b").expanduser()]

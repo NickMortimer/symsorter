@@ -5,7 +5,7 @@ import getpass
 import tempfile
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 from PIL import Image
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
@@ -475,7 +475,10 @@ def _ask_settings(parent, roots: list, reviewer: Optional[str] = None) -> Option
 _OPEN: dict = {}  # resolved project dir -> its review dialog (one session per review.jsonl)
 
 
-def open_slice_project_dialog(parent, project_dir: Optional[Path] = None) -> Optional[SliceReviewDialog]:
+def open_slice_project_dialog(parent, project_dir: Optional[Path] = None,
+                              survey_roots: Optional[List[Path]] = None) -> Optional[SliceReviewDialog]:
+    """Open the Slice review window. ``survey_roots`` (e.g. from the command line) replace the
+    project's saved roots and are saved; on a first open they prefill the settings dialog."""
     if project_dir is None:
         chosen = QFileDialog.getExistingDirectory(parent, "Open slice project")
         if not chosen:
@@ -493,12 +496,15 @@ def open_slice_project_dialog(parent, project_dir: Optional[Path] = None) -> Opt
         fresh = local is None
         if fresh:
             from symsorter.ui.frame_settings import load_frame_settings
-            got = _ask_settings(parent, load_frame_settings().survey_roots)
+            got = _ask_settings(parent, list(survey_roots) if survey_roots else load_frame_settings().survey_roots)
             if got is None:
                 return None
             local = LocalSettings(got[0], got[1])
+        changed = bool(survey_roots) and not fresh and list(survey_roots) != local.survey_roots
+        if changed:
+            local = LocalSettings(list(survey_roots), local.reviewer)
         session = ReviewSession(project_dir, local)  # validates the project before saving
-        if fresh:
+        if fresh or changed:
             save_local(project_dir, local)
         dlg = SliceReviewDialog(session, parent)
     except Exception as exc:  # noqa: BLE001
