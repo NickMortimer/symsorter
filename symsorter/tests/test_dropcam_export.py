@@ -26,44 +26,51 @@ def make(tmp_path):
     for key, classes in LAYOUT.items():
         for i in range(1, len(classes) + 1):
             jpeg(tmp_path / fname(key, i), int(key) * 10 + i,
-                 "2025:05:08 09:39:10" if (key, i) == ("0162", 4) else None)
+                 "2025:05:08 09:39:10" if (key, i) == ("0163", 1) else None)
     write_classes(tmp_path, LAYOUT)
     s = DropcamSession.open(tmp_path, DropcamSettings(pick_classes=["clipboard", "bottom"]))
     s.pick(0, fname("0162", 2))
-    s.pick(0, fname("0162", 4))
+    s.pick(0, fname("0163", 1))
     s.mark_none_usable(1, "bottom")
     return s
 
 
 def test_csv_columns_follow_pick_classes():
     assert csv_columns(["clipboard", "bottom"]) == [
-        "group_index", "group", "status",
+        "station_index", "clipboard_burst", "status",
         "clipboard_status", "clipboard_file", "clipboard_sharpness", "clipboard_capture_time",
         "bottom_status", "bottom_file", "bottom_sharpness", "bottom_capture_time"]
 
 
-def test_csv_one_row_per_group(tmp_path):
+def test_csv_one_row_per_station(tmp_path):
     s = make(tmp_path)
     path, copied = export_picks(s, SharpnessCache.load(tmp_path))
     assert path == tmp_path / "dropcam_picks.csv" and copied == 0
     rows = list(csv.DictReader(path.open()))
-    assert [r["group"] for r in rows] == ["0162", "0163", "0164"]
-    r0, r1, r2 = rows
-    assert r0["status"] == "done"
+    assert [r["clipboard_burst"] for r in rows] == ["0162", "0166"]
+    r0, r1 = rows
+    assert r0["station_index"] == "1" and r0["status"] == "done"
     assert r0["clipboard_status"] == "picked" and r0["clipboard_file"] == fname("0162", 2)
-    assert r0["bottom_file"] == fname("0162", 4) and r0["bottom_capture_time"] == "2025:05:08 09:39:10"
+    assert r0["bottom_file"] == fname("0163", 1) and r0["bottom_capture_time"] == "2025:05:08 09:39:10"
     assert float(r0["bottom_sharpness"]) > 0
     assert r1["bottom_status"] == "none_usable" and r1["bottom_file"] == ""
-    assert r1["clipboard_status"] == "absent"
-    assert r2["bottom_status"] == "missing" and r2["status"] == "unreviewed"
+    assert r1["clipboard_status"] == "missing" and r1["status"] == "partial"
     assert not (tmp_path / "best_frames").exists()
+
+
+def test_absent_class_status(tmp_path):
+    s = make(tmp_path)
+    s.apply_settings(DropcamSettings(pick_classes=["clipboard", "bottom", "boat"]))
+    path, _ = export_picks(s, SharpnessCache.load(tmp_path))
+    rows = list(csv.DictReader(path.open()))
+    assert rows[0]["boat_status"] == "missing" and rows[1]["boat_status"] == "absent"
 
 
 def test_copy_writes_picks_with_group_and_class(tmp_path):
     s = make(tmp_path)
     _, copied = export_picks(s, SharpnessCache.load(tmp_path), copy_frames=True)
     out = sorted(p.name for p in (tmp_path / "best_frames").iterdir())
-    assert out == [f"G0162__bottom__{fname('0162', 4)}", f"G0162__clipboard__{fname('0162', 2)}"]
+    assert out == [f"S01_g0162__bottom__{fname('0163', 1)}", f"S01_g0162__clipboard__{fname('0162', 2)}"]
     assert copied == 2
 
 
@@ -79,8 +86,8 @@ def test_cli_dropcam_export(tmp_path):
     make(tmp_path)
     res = CliRunner().invoke(app, ["dropcam-export", str(tmp_path), "--copy"])
     assert res.exit_code == 0, res.output
-    assert "dropcam_picks.csv" in res.output and "done 2" in res.output
-    assert "partial 0" in res.output and "unreviewed 1" in res.output
+    assert "dropcam_picks.csv" in res.output and "done 1" in res.output
+    assert "partial 1" in res.output and "unreviewed 0" in res.output
     assert (tmp_path / "best_frames").is_dir()
 
 

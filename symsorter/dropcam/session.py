@@ -1,4 +1,4 @@
-"""Dropcam pick session: one group (regex group number) at a time, one pick per class.
+"""Dropcam pick session: stations (a clipboard burst + the bursts after it), one pick per class.
 
 Picks are stored by filename; their group and class are derived on every (re)load from the
 saved sorting, so re-sorting moves them. ``classifications.json`` is only read.
@@ -12,12 +12,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from .grouping import DEFAULT_GROUP_REGEX, group_frames, read_frame_classes
+from .grouping import DEFAULT_GROUP_REGEX, Group, group_frames, group_stations, read_frame_classes
 
 PICKS_FILE = "dropcam_picks.json"
-V1_BACKUP = "dropcam_picks.v1.json"
 CLASSES_FILE = "classifications.json"
-VERSION = 2
+VERSION = 3
 _SIDECAR_PREFIXES = ("dropcam_",)
 _SIDECAR_SUFFIXES = (".npz",)
 _IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".dng")
@@ -38,16 +37,16 @@ class NotPickable(Exception):
 @dataclass
 class DropcamSettings:
     group_regex: str = DEFAULT_GROUP_REGEX
+    clipboard_class: str = "clipboard"
     pick_classes: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
-class GroupView:
+class StationView:
     index: int                      # 1-based, for display
-    key: str                        # regex group number (rollover duplicates get -2, -3)
+    key: str                        # first clipboard burst number, or "none"
+    bursts: tuple[Group, ...]       # in time order, clipboard burst(s) first
     files: tuple[str, ...]
-    rows: dict                      # class -> frames, pick classes first (settings order)
-    unsorted: tuple[str, ...]
 
 
 def _read_picks(folder: Path) -> Optional[dict]:
@@ -60,8 +59,9 @@ def _read_picks(folder: Path) -> Optional[dict]:
             raise ValueError("not a JSON object")
     except (OSError, ValueError) as e:
         raise PicksFileError(f"Can't read {p}: {e}. Fix or move it aside; it was not changed.") from e
-    if data.get("version", 1) < VERSION:
-        os.replace(p, Path(folder) / V1_BACKUP)   # old station-based picks: keep, don't use
+    version = data.get("version", 1)
+    if version < VERSION:
+        os.replace(p, Path(folder) / f"dropcam_picks.v{version}.json")  # older layout: keep, don't use
         return None
     return data
 
@@ -70,8 +70,13 @@ def load_settings(folder: Path) -> Optional[DropcamSettings]:
     data = _read_picks(folder)
     if data is None:
         return None
+    return _settings_from(data)
+
+
+def _settings_from(data: dict) -> DropcamSettings:
     s = data.get("settings", {})
-    return DropcamSettings(s.get("group_regex", DEFAULT_GROUP_REGEX), list(s.get("pick_classes", [])))
+    return DropcamSettings(s.get("group_regex", DEFAULT_GROUP_REGEX), s.get("clipboard_class", "clipboard"),
+                           list(s.get("pick_classes", [])))
 
 
 def _is_sidecar(name: str) -> bool:
@@ -112,10 +117,11 @@ class DropcamSession:
         data = _read_picks(folder)
         given = settings is not None
         if settings is None and data is not None:
-            s = data.get("settings", {})
-            settings = DropcamSettings(s.get("group_regex", DEFAULT_GROUP_REGEX), list(s.get("pick_classes", [])))
+            settings = _settings_from(data)
         if settings is None:
-            settings = DropcamSettings(DEFAULT_GROUP_REGEX, list(read_frame_classes(folder / CLASSES_FILE)[0]))
+            names = read_frame_classes(folder / CLASSES_FILE)[0]
+            clip = next((n for n in names if "clipboard" in n.lower()), names[0] if names else "")
+            settings = DropcamSettings(DEFAULT_GROUP_REGEX, clip, list(names))
         sess = cls(folder, settings, data or {}, user)
         if given:
             sess.save()
@@ -131,22 +137,15 @@ class DropcamSession:
         groups, ignored = group_frames(names, self.settings.group_regex)
         self.ignored = [n for n in ignored if n.lower().endswith(_IMAGE_SUFFIXES)]
         self.unsorted = sum(1 for g in groups for f in g.files if f not in classes)
-        picks = list(self.settings.pick_classes)
-        order = picks + [c for c in self.class_names if c not in picks]
-        seen: dict[str, int] = {}
-        self.groups: list[GroupView] = []
-        for i, g in enumerate(groups, start=1):
-            seen[g.key] = seen.get(g.key, 0) + 1
-            key = g.key if seen[g.key] == 1 else f"{g.key}-{seen[g.key]}"
-            rows = {}
-            for c in order:
-                fs = tuple(f for f in g.files if classes.get(f) == c)
-                if fs:
-                    rows[c] = fs
-            unsorted = tuple(f for f in g.files if f not in classes)
-            self.groups.append(GroupView(i, key, g.files, rows, unsorted))
-        self.problems = [f"Class '{c}' not found in classifications.json"
-                         for c in picks if c not in self.class_names]
+        self.stations: list[StationView] = [
+            StationView(i, key, tuple(bursts), tuple(f for b in bursts for f in b.files))
+            for i, (key, bursts) in enumerate(
+                group_stations(groups, classes, self.settings.clipboard_class), start=1)]
+        self.problems = []
+        if self.settings.clipboard_class not in self.class_names:
+            self.problems.append(f"Clipboard class '{self.settings.clipboard_class}' not found in classifications.json")
+        self.problems += [f"Class '{c}' not found in classifications.json"
+                          for c in self.settings.pick_classes if c not in self.class_names]
         self._derive()
 
     def reload_if_changed(self) -> bool:
@@ -172,7 +171,7 @@ class DropcamSession:
 
     # ---- derived state -----------------------------------------------------
     def _derive(self) -> None:
-        where = {f: i for i, g in enumerate(self.groups) for f in g.files}
+        where = {f: i for i, st in enumerate(self.stations) for f in st.files}
         picks = set(self.settings.pick_classes)
         self._bucket: dict[tuple[int, str], list[dict]] = {}
         self._flagged: dict[int, list[str]] = {}
@@ -191,9 +190,16 @@ class DropcamSession:
     def class_of(self, file: str) -> Optional[str]:
         return self._classes.get(file)
 
+    def burst_label(self, burst: Group) -> str:
+        kinds = {self._classes.get(f, "unsorted") for f in burst.files}
+        return f"{burst.key} {kinds.pop() if len(kinds) == 1 else 'mixed'}"
+
+    def class_files(self, i: int, cls: str) -> tuple[str, ...]:
+        return tuple(f for f in self.stations[i].files if self._classes.get(f) == cls)
+
     def pick_classes_in(self, i: int) -> list[str]:
-        picks = self.settings.pick_classes
-        return [c for c in self.groups[i].rows if c in picks]
+        present = {self._classes.get(f) for f in self.stations[i].files}
+        return [c for c in self.settings.pick_classes if c in present]
 
     def _valid(self, i: int, cls: str) -> Optional[dict]:
         b = self._bucket.get((i, cls), [])
@@ -217,7 +223,7 @@ class DropcamSession:
         return list(self._flagged.get(i, []))
 
     def none_usable(self, i: int, cls: str) -> bool:
-        return [self.groups[i].key, cls] in self._none
+        return [self.stations[i].key, cls] in self._none
 
     def knocked_out(self, file: str) -> bool:
         return file in self._knocked
@@ -231,32 +237,31 @@ class DropcamSession:
     def status(self, i: int) -> str:
         need = self.pick_classes_in(i)
         if not need:
-            return "unreviewed" if self.groups[i].unsorted else "done"
+            return "unreviewed" if any(f not in self._classes for f in self.stations[i].files) else "done"
         done = sum(self._resolved(i, c) for c in need)
         return "done" if done == len(need) else ("partial" if done else "unreviewed")
 
     def done_count(self) -> int:
-        return sum(self.status(i) == "done" for i in range(len(self.groups)))
+        return sum(self.status(i) == "done" for i in range(len(self.stations)))
 
     def suggestion(self, i: int, cls: str, scores: dict) -> Optional[str]:
-        row = [f for f in self.groups[i].rows.get(cls, ()) if f not in self._knocked]
-        return _sharpest(row, scores)
+        return _sharpest([f for f in self.class_files(i, cls) if f not in self._knocked], scores)
 
     # ---- actions -----------------------------------------------------------
     def _row_of(self, i: int, file: str) -> str:
         c = self._classes.get(file)
-        if file not in self.groups[i].files or c not in self.settings.pick_classes:
+        if file not in self.stations[i].files or c not in self.settings.pick_classes:
             what = "unsorted" if c is None else f"'{c}'"
             raise NotPickable(f"{file} is {what}, not a class picked here")
         return c
 
     def _set_pick(self, i: int, cls: str, file: Optional[str], auto: bool = False) -> None:
-        row = set(self.groups[i].rows.get(cls, ()))
+        row = set(self.class_files(i, cls))
         self._picks = [p for p in self._picks if p["file"] not in row]
         if file is not None:
             self._picks.append({"file": file, "auto": auto, "by": self.user,
                                 "at": datetime.now().isoformat(timespec="seconds")})
-            key = [self.groups[i].key, cls]
+            key = [self.stations[i].key, cls]
             if key in self._none:
                 self._none.remove(key)
         self._derive()
@@ -269,20 +274,33 @@ class DropcamSession:
         self._set_pick(i, cls, file)
         self.save()
 
-    @_transaction
-    def knock_out(self, i: int, file: str) -> Optional[str]:
-        cls = self._row_of(i, file)
-        self._knocked.add(file)
-        self._picks = [p for p in self._picks if p["file"] != file]
+    def _knock(self, i: int, files: list[str]) -> Optional[str]:
+        self._knocked.update(files)
+        self._picks = [p for p in self._picks if p["file"] not in set(files)]
         self._derive()
         auto = None
-        if not self._bucket.get((i, cls)):
-            left = [f for f in self.groups[i].rows[cls] if f not in self._knocked]
-            if len(left) == 1:
-                self._set_pick(i, cls, left[0], auto=True)
-                auto = left[0]
+        for cls in {self._classes[f] for f in files}:
+            if not self._bucket.get((i, cls)):
+                left = [f for f in self.class_files(i, cls) if f not in self._knocked]
+                if len(left) == 1:
+                    self._set_pick(i, cls, left[0], auto=True)
+                    auto = left[0]
         self.save()
         return auto
+
+    @_transaction
+    def knock_out(self, i: int, file: str) -> Optional[str]:
+        self._row_of(i, file)
+        return self._knock(i, [file])
+
+    @_transaction
+    def knock_out_burst(self, i: int, burst_key: str) -> Optional[str]:
+        picks = set(self.settings.pick_classes)
+        files = [f for b in self.stations[i].bursts if b.key == burst_key for f in b.files
+                 if self._classes.get(f) in picks]
+        if not files:
+            raise NotPickable(f"Burst {burst_key} has no frames of a class picked here")
+        return self._knock(i, files)
 
     @_transaction
     def unknock(self, i: int, file: str) -> None:
@@ -296,7 +314,7 @@ class DropcamSession:
     @_transaction
     def mark_none_usable(self, i: int, cls: str) -> None:
         self._set_pick(i, cls, None)
-        key = [self.groups[i].key, cls]
+        key = [self.stations[i].key, cls]
         if key not in self._none:
             self._none.append(key)
         self.save()
@@ -304,7 +322,7 @@ class DropcamSession:
     @_transaction
     def clear(self, i: int, cls: str) -> None:
         self._set_pick(i, cls, None)
-        key = [self.groups[i].key, cls]
+        key = [self.stations[i].key, cls]
         if key in self._none:
             self._none.remove(key)
         self.save()

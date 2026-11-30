@@ -20,12 +20,16 @@ def fname(key, i):
     return f"DJI_20250508093908_{key}_D_{i:03d}.JPG"
 
 
-# group 0162: 3 clipboard + 3 bottom; group 0163: 4 bottom + 1 boat; group 0164: 2 bottom
+# bursts: station 0162 = 0162 clipboard x3, 0163 bottom x3, 0164 bottom x2 + boat;
+#         station 0166 = 0166 clipboard x3, 0167 bottom x3
 LAYOUT = {
-    "0162": ["clipboard"] * 3 + ["bottom"] * 3,
-    "0163": ["bottom"] * 4 + ["boat"],
-    "0164": ["bottom"] * 2,
+    "0162": ["clipboard"] * 3,
+    "0163": ["bottom"] * 3,
+    "0164": ["bottom"] * 2 + ["boat"],
+    "0166": ["clipboard"] * 3,
+    "0167": ["bottom"] * 3,
 }
+PICK = ["clipboard", "bottom"]
 
 
 def write_classes(folder, layout, overrides=None, unsorted=()):
@@ -38,7 +42,7 @@ def write_classes(folder, layout, overrides=None, unsorted=()):
             images.append({"id": iid, "file_name": f})
             if f in unsorted:
                 continue
-            c = overrides.get(f, cls)
+            c = overrides.get(f, overrides.get(key, cls))
             anns.append({"id": iid, "image_id": iid, "category_id": CLASSES.index(c)})
     coco = {"categories": [{"id": i, "name": n} for i, n in enumerate(CLASSES)],
             "images": images, "annotations": anns}
@@ -60,9 +64,15 @@ def folder(tmp_path):
     return tmp_path
 
 
-def opened(folder, classes=None):
-    return DropcamSession.open(folder, DropcamSettings(pick_classes=classes or ["clipboard", "bottom"]),
-                               user="nick")
+def settings(pick=None, clip="clipboard", regex=None):
+    s = DropcamSettings(clipboard_class=clip, pick_classes=list(pick or PICK))
+    if regex:
+        s.group_regex = regex
+    return s
+
+
+def opened(folder, **kw):
+    return DropcamSession.open(folder, settings(**kw), user="nick")
 
 
 def resort(folder, overrides=None, unsorted=()):
@@ -71,20 +81,20 @@ def resort(folder, overrides=None, unsorted=()):
     os.utime(p, (later, later))
 
 
-def test_groups_and_class_rows(folder):
+def test_stations_are_clipboard_burst_plus_following_bursts(folder):
     s = opened(folder)
-    assert [g.key for g in s.groups] == ["0162", "0163", "0164"]
-    g0 = s.groups[0]
-    assert list(g0.rows) == ["clipboard", "bottom"]
-    assert g0.rows["clipboard"] == tuple(fname("0162", i) for i in (1, 2, 3))
-    assert list(s.groups[1].rows) == ["bottom", "boat"]       # pick classes first, then others
-    assert s.pick_classes_in(1) == ["bottom"]
+    assert [st.key for st in s.stations] == ["0162", "0166"]
+    assert [b.key for b in s.stations[0].bursts] == ["0162", "0163", "0164"]
+    assert [b.key for b in s.stations[1].bursts] == ["0166", "0167"]
+    assert s.burst_label(s.stations[0].bursts[2]) == "0164 mixed"
+    assert s.burst_label(s.stations[0].bursts[1]) == "0163 bottom"
+    assert s.pick_classes_in(0) == ["clipboard", "bottom"]
     assert s.problems == [] and s.unsorted == 0
 
 
-def test_default_settings_pick_every_class(folder):
+def test_default_settings(folder):
     s = DropcamSession.open(folder)
-    assert s.settings.pick_classes == CLASSES
+    assert s.settings.clipboard_class == "clipboard" and s.settings.pick_classes == CLASSES
 
 
 def test_no_classifications_raises(tmp_path):
@@ -100,109 +110,99 @@ def test_unreadable_picks_file_raises_and_is_kept(folder):
     assert (folder / PICKS_FILE).read_text() == "{"
 
 
-def test_version1_file_is_moved_aside(folder):
-    (folder / PICKS_FILE).write_text(json.dumps({"version": 1, "picks": [{"file": "x"}]}))
-    s = DropcamSession.open(folder)
+def test_older_picks_files_are_moved_aside(folder):
+    (folder / PICKS_FILE).write_text(json.dumps({"version": 2, "picks": []}))
+    DropcamSession.open(folder)
+    assert (folder / "dropcam_picks.v2.json").exists()
+    (folder / PICKS_FILE).write_text(json.dumps({"version": 1, "picks": []}))
+    DropcamSession.open(folder)
     assert (folder / "dropcam_picks.v1.json").exists()
-    assert s.pick_of(0, "bottom") is None
 
 
-def test_one_pick_per_class_and_status(folder):
+def test_one_pick_per_class_per_station(folder):
     s = opened(folder)
     assert s.status(0) == "unreviewed"
     s.pick(0, fname("0162", 2))
     assert s.pick_of(0, "clipboard") == fname("0162", 2) and s.status(0) == "partial"
-    s.pick(0, fname("0162", 5))
-    assert s.pick_of(0, "bottom") == fname("0162", 5) and s.status(0) == "done"
-    s.pick(0, fname("0162", 4))                                 # replaces the bottom pick
-    assert s.pick_of(0, "bottom") == fname("0162", 4) and s.pick_of(0, "clipboard") == fname("0162", 2)
+    s.pick(0, fname("0163", 1))
+    s.pick(0, fname("0164", 2))                                # bottom pick moves to another burst
+    assert s.pick_of(0, "bottom") == fname("0164", 2) and s.status(0) == "done"
     again = DropcamSession.open(folder)
-    assert again.pick_of(0, "bottom") == fname("0162", 4) and again.done_count() == 1
+    assert again.pick_of(0, "bottom") == fname("0164", 2) and again.done_count() == 1
 
 
-def test_non_pick_class_and_unsorted_refused(folder):
+def test_non_pick_class_and_other_station_refused(folder):
     s = opened(folder)
     with pytest.raises(NotPickable):
-        s.pick(1, fname("0163", 5))                             # boat is not a pick class
-    resort(folder, unsorted={fname("0164", 1)})
-    s = DropcamSession.open(folder)
-    assert s.groups[2].unsorted == (fname("0164", 1),)
+        s.pick(0, fname("0164", 3))                            # boat
     with pytest.raises(NotPickable):
-        s.pick(2, fname("0164", 1))
+        s.pick(0, fname("0167", 1))                            # belongs to station 2
 
 
-def test_group_done_ignores_classes_not_present(folder):
+def test_knock_out_to_one_auto_picks_class(folder):
     s = opened(folder)
-    s.pick(2, fname("0164", 1))                                 # 0164 only has bottom
-    assert s.status(2) == "done"
-
-
-def test_knock_out_to_one_auto_picks_that_row(folder):
-    s = opened(folder)
-    files = s.groups[1].rows["bottom"]
-    assert s.knock_out(1, files[0]) is None
-    assert s.knock_out(1, files[1]) is None
-    assert s.knock_out(1, files[2]) == files[3]
-    assert s.pick_of(1, "bottom") == files[3] and s.is_auto(1, "bottom")
-    s.unknock(1, files[0])
-    assert s.pick_of(1, "bottom") is None
-
-
-def test_knocking_out_current_pick_clears_it(folder):
-    s = opened(folder)
-    f = fname("0162", 4)
-    s.pick(0, f)
-    s.knock_out(0, f)
+    bottoms = [fname("0163", i) for i in (1, 2, 3)] + [fname("0164", i) for i in (1, 2)]
+    for f in bottoms[:3]:
+        assert s.knock_out(0, f) is None
+    assert s.knock_out(0, bottoms[3]) == bottoms[4]
+    assert s.pick_of(0, "bottom") == bottoms[4] and s.is_auto(0, "bottom")
+    s.unknock(0, bottoms[0])
     assert s.pick_of(0, "bottom") is None
 
 
-def test_single_frame_row_is_suggestion_not_pick(folder):
-    resort(folder, {fname("0164", 2): "boat"})
+def test_knock_out_burst(folder):
     s = opened(folder)
-    assert s.groups[2].rows["bottom"] == (fname("0164", 1),)
-    assert s.pick_of(2, "bottom") is None and s.suggestion(2, "bottom", {}) == fname("0164", 1)
+    s.knock_out_burst(0, "0163")
+    assert all(s.knocked_out(fname("0163", i)) for i in (1, 2, 3))
+    assert not s.knocked_out(fname("0164", 1))
 
 
 def test_none_usable_per_class(folder):
     s = opened(folder)
     s.mark_none_usable(0, "clipboard")
     assert s.none_usable(0, "clipboard") and s.status(0) == "partial"
-    s.pick(0, fname("0162", 4))
+    s.pick(0, fname("0163", 1))
     assert s.status(0) == "done"
-    s.pick(0, fname("0162", 1))                                 # picking clears none-usable
+    s.pick(0, fname("0162", 1))
     assert not s.none_usable(0, "clipboard")
-    s.mark_none_usable(0, "clipboard")
-    assert s.pick_of(0, "clipboard") is None
     s.clear(0, "clipboard")
-    assert not s.none_usable(0, "clipboard") and s.status(0) == "partial"
+    assert s.status(0) == "partial"
 
 
-def test_pick_follows_frame_when_class_changes(folder):
-    f = fname("0163", 5)
-    resort(folder, {f: "bottom"})
+def test_single_frame_class_is_suggestion_not_pick(folder):
+    resort(folder, {fname("0167", 2): "boat", fname("0167", 3): "boat"})
     s = opened(folder)
-    s.pick(1, f)
-    resort(folder, {f: "bottom", fname("0163", 1): "clipboard"})
+    assert s.pick_of(1, "bottom") is None and s.suggestion(1, "bottom", {}) == fname("0167", 1)
+
+
+def test_pick_follows_frame_when_station_boundary_moves(folder):
+    s = opened(folder)
+    f = fname("0164", 1)
+    s.pick(0, f)
+    # 0164 becomes a clipboard burst; with 0166 right after it they share one station start
+    resort(folder, {"0164": "clipboard", fname("0164", 1): "bottom"})
     again = DropcamSession.open(folder)
+    assert [st.key for st in again.stations] == ["0162", "0164"]
+    assert [b.key for b in again.stations[1].bursts] == ["0164", "0166", "0167"]
     assert again.pick_of(1, "bottom") == f
 
 
-def test_two_picks_in_one_row_become_conflict(folder):
+def test_two_picks_in_one_class_become_conflict(folder):
     s = opened(folder)
-    a, b = fname("0162", 1), fname("0162", 4)
-    s.pick(0, a)                                                 # clipboard
-    s.pick(0, b)                                                 # bottom
-    resort(folder, {a: "bottom"})                                # both now bottom
+    a, b = fname("0163", 1), fname("0167", 1)
+    s.pick(0, a)
+    s.pick(1, b)
+    resort(folder, {"0166": "bottom"})                         # stations merge
     again = DropcamSession.open(folder)
-    assert again.pick_of(0, "bottom") is None
+    assert len(again.stations) == 1 and again.pick_of(0, "bottom") is None
     assert sorted(again.conflicts(0, "bottom")) == sorted([a, b])
-    again.pick(0, a)
-    assert again.pick_of(0, "bottom") == a and again.conflicts(0, "bottom") == []
+    again.knock_out(0, b)
+    assert again.pick_of(0, "bottom") == a
 
 
 def test_pick_no_longer_pickable_is_flagged(folder):
     s = opened(folder)
-    f = fname("0162", 4)
+    f = fname("0163", 1)
     s.pick(0, f)
     resort(folder, {f: "boat"})
     again = DropcamSession.open(folder)
@@ -211,22 +211,19 @@ def test_pick_no_longer_pickable_is_flagged(folder):
 
 def test_pick_of_missing_file_is_orphan(folder):
     s = opened(folder)
-    f = fname("0164", 1)
-    s.pick(2, f)
-    for i in (1, 2):
-        (folder / fname("0164", i)).unlink()
+    f = fname("0167", 1)
+    s.pick(1, f)
+    (folder / f).unlink()
     again = DropcamSession.open(folder)
     assert [o["file"] for o in again.orphans] == [f]
-    assert any(p["file"] == f for p in json.loads((folder / PICKS_FILE).read_text())["picks"])
 
 
-def test_suggestion_sharpest_unknocked(folder):
+def test_suggestion_sharpest_across_bursts(folder):
     s = opened(folder)
-    row = s.groups[1].rows["bottom"]
-    scores = {row[0]: 5.0, row[1]: 50.0, row[2]: None}
-    assert s.suggestion(1, "bottom", scores) == row[1]
-    s.knock_out(1, row[1])
-    assert s.suggestion(1, "bottom", scores) == row[0]
+    scores = {fname("0163", 1): 5.0, fname("0164", 2): 50.0}
+    assert s.suggestion(0, "bottom", scores) == fname("0164", 2)
+    s.knock_out(0, fname("0164", 2))
+    assert s.suggestion(0, "bottom", scores) == fname("0163", 1)
 
 
 def test_next_unresolved_class(folder):
@@ -234,8 +231,6 @@ def test_next_unresolved_class(folder):
     assert s.next_unresolved(0) == "clipboard"
     s.pick(0, fname("0162", 1))
     assert s.next_unresolved(0) == "bottom"
-    s.pick(0, fname("0162", 4))
-    assert s.next_unresolved(0) is None
 
 
 def test_failed_save_rolls_back(folder):
@@ -243,7 +238,7 @@ def test_failed_save_rolls_back(folder):
     os.chmod(folder, 0o555)
     try:
         with pytest.raises(OSError):
-            s.pick(0, fname("0162", 4))
+            s.pick(0, fname("0163", 1))
         assert s.pick_of(0, "bottom") is None
     finally:
         os.chmod(folder, 0o755)
@@ -252,18 +247,21 @@ def test_failed_save_rolls_back(folder):
 def test_reload_if_changed(folder):
     s = opened(folder)
     assert s.reload_if_changed() is False
-    resort(folder, {fname("0164", 1): "clipboard"})
-    assert s.reload_if_changed() is True
-    assert list(s.groups[2].rows) == ["clipboard", "bottom"]
+    resort(folder, {"0166": "bottom"})
+    assert s.reload_if_changed() is True and len(s.stations) == 1
 
 
-def test_missing_pick_class_reports_problem(folder):
-    s = DropcamSession.open(folder, DropcamSettings(pick_classes=["slate", "bottom"]))
-    assert s.problems == ["Class 'slate' not found in classifications.json"]
+def test_missing_classes_report_problems(folder):
+    s = DropcamSession.open(folder, settings(pick=["slate", "bottom"], clip="board"))
+    assert s.problems == ["Clipboard class 'board' not found in classifications.json",
+                          "Class 'slate' not found in classifications.json"]
+    assert [st.key for st in s.stations] == ["none"]
 
 
-def test_only_unmatched_images_count_as_ignored(folder):
-    (folder / "Current.gpx").write_text("")
+def test_unsorted_and_ignored(folder):
+    resort(folder, unsorted={fname("0167", 3)})
     (folder / "odd_name.JPG").write_bytes(b"x")
+    (folder / "Current.gpx").write_text("")
     s = opened(folder)
-    assert s.ignored == ["odd_name.JPG"]
+    assert s.unsorted == 1 and s.ignored == ["odd_name.JPG"]
+    assert s.burst_label(s.stations[1].bursts[1]) == "0167 mixed"

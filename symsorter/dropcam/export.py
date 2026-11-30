@@ -1,4 +1,4 @@
-"""Export Dropcam picks: one CSV row per group with a column set per pick class, and optionally
+"""Export Dropcam picks: one CSV row per station with a column set per pick class, and optionally
 copies of the picked frames."""
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ _PER_CLASS = ("status", "file", "sharpness", "capture_time")
 
 
 def csv_columns(pick_classes: list[str]) -> list[str]:
-    return ["group_index", "group", "status"] + [f"{c}_{k}" for c in pick_classes for k in _PER_CLASS]
+    return ["station_index", "clipboard_burst", "status"] + [f"{c}_{k}" for c in pick_classes for k in _PER_CLASS]
 
 
 def capture_time(path: Path) -> str:
@@ -31,7 +31,7 @@ def capture_time(path: Path) -> str:
 
 
 def _class_status(session: DropcamSession, i: int, cls: str) -> str:
-    if cls not in session.groups[i].rows:
+    if cls not in session.pick_classes_in(i):
         return "absent"
     if session.pick_of(i, cls):
         return "picked"
@@ -44,14 +44,14 @@ def export_picks(session: DropcamSession, cache: SharpnessCache, *,
                  copy_frames: bool = False) -> tuple[Path, int]:
     folder = session.folder
     classes = list(session.settings.pick_classes)
-    picked = [f for i in range(len(session.groups)) for c in classes if (f := session.pick_of(i, c))]
+    picked = [f for i in range(len(session.stations)) for c in classes if (f := session.pick_of(i, c))]
     for f in cache.missing(picked):
         cache.set(f, sharpness(folder / f))
     cache.save()
 
     rows, copies = [], []
-    for i, g in enumerate(session.groups):
-        row = {"group_index": g.index, "group": g.key, "status": session.status(i)}
+    for i, st in enumerate(session.stations):
+        row = {"station_index": st.index, "clipboard_burst": st.key, "status": session.status(i)}
         for c in classes:
             f = session.pick_of(i, c) or ""
             score = cache.scores.get(f) if f else None
@@ -59,7 +59,7 @@ def export_picks(session: DropcamSession, cache: SharpnessCache, *,
                         f"{c}_sharpness": "" if score is None else f"{score:.2f}",
                         f"{c}_capture_time": capture_time(folder / f) if f else ""})
             if copy_frames and f:
-                copies.append((f, f"G{g.key}__{c}__{f}"))
+                copies.append((f, f"S{st.index:02d}_g{st.key}__{c}__{f}"))
         rows.append(row)
 
     path = folder / CSV_FILE

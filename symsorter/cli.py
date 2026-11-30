@@ -560,10 +560,10 @@ def dropcam_export(
         typer.echo(str(e))
         raise typer.Exit(1)
     path, copied = export_picks(session, SharpnessCache.load(folder), copy_frames=copy)
-    counts = {k: sum(session.status(i) == k for i in range(len(session.groups)))
+    counts = {k: sum(session.status(i) == k for i in range(len(session.stations)))
               for k in ("done", "partial", "unreviewed")}
     typer.echo(f"Wrote {path}" + (f" and copied {copied} files to best_frames/" if copy else ""))
-    typer.echo(f"Groups: done {counts['done']}, partial {counts['partial']}, "
+    typer.echo(f"Stations: done {counts['done']}, partial {counts['partial']}, "
                f"unreviewed {counts['unreviewed']}")
 
 

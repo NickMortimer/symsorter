@@ -57,3 +57,44 @@ def test_read_frame_classes(tmp_path):
     class_names, classes = read_frame_classes(p)
     assert class_names == ["clipboard", "bottom"]
     assert classes == {"a.JPG": "clipboard", "b.JPG": "bottom"}
+
+
+def _bursts(spec):
+    """spec: list of (key, [class per frame]) -> groups and class map."""
+    files, classes = [], {}
+    for key, cl in spec:
+        for i, c in enumerate(cl, start=1):
+            f = f"DJI_20250508093908_{key}_D_{i:03d}.JPG"
+            files.append(f)
+            if c:
+                classes[f] = c
+    groups, _ = group_frames(files, DEFAULT_GROUP_REGEX)
+    return groups, classes
+
+
+def test_group_stations_starts_at_clipboard_bursts():
+    from symsorter.dropcam.grouping import group_stations
+    groups, classes = _bursts([("0001", ["clip"] * 3), ("0002", ["bottom"] * 3), ("0003", ["bottom"] * 3),
+                               ("0004", ["clip"] * 3), ("0005", ["clip"] * 3), ("0006", ["bottom"] * 3)])
+    st = group_stations(groups, classes, "clip")
+    assert [(k, [b.key for b in bs]) for k, bs in st] == [
+        ("0001", ["0001", "0002", "0003"]), ("0004", ["0004", "0005", "0006"])]
+
+
+def test_group_stations_leading_bursts_and_majority():
+    from symsorter.dropcam.grouping import group_stations
+    groups, classes = _bursts([("0001", ["bottom"] * 3), ("0002", ["clip", "bottom", "bottom"]),
+                               ("0003", ["clip"] * 3), ("0004", ["bottom"] * 3)])
+    st = group_stations(groups, classes, "clip")
+    assert [(k, [b.key for b in bs]) for k, bs in st] == [
+        ("none", ["0001", "0002"]), ("0003", ["0003", "0004"])]
+
+
+def test_group_stations_duplicate_keys_suffixed_and_missing_class():
+    from symsorter.dropcam.grouping import group_stations
+    files = [f"DJI_2025050808000{s}_0001_D_00{i}.JPG" for s in (0, 2) for i in (1, 2)] + \
+            [f"DJI_20250508080001_0002_D_00{i}.JPG" for i in (1, 2)]
+    groups, _ = group_frames(files, DEFAULT_GROUP_REGEX)
+    classes = {f: ("bottom" if "_0002_" in f else "clip") for f in files}
+    assert [k for k, _ in group_stations(groups, classes, "clip")] == ["0001", "0001-2"]
+    assert [k for k, _ in group_stations(groups, classes, "slate")] == ["none"]
