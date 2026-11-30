@@ -544,6 +544,29 @@ def remap_npz(
     )
 
 
+@app.command(name="dropcam-export")
+def dropcam_export(
+    folder: Path = typer.Argument(..., help="Drop-camera image folder (with classifications.json)"),
+    copy: bool = typer.Option(False, "--copy", help="Also copy best frames + station photos to best_frames/"),
+):
+    """Export Dropcam picks to dropcam_picks.csv (and optionally best_frames/)."""
+    from .dropcam.export import export_picks
+    from .dropcam.session import DropcamSession, NoClassifications, PicksFileError
+    from .dropcam.sharpness import SharpnessCache
+
+    try:
+        session = DropcamSession.open(folder)
+    except (NoClassifications, PicksFileError) as e:
+        typer.echo(str(e))
+        raise typer.Exit(1)
+    path, copied = export_picks(session, SharpnessCache.load(folder), copy_frames=copy)
+    counts = {s: sum(session.status(i) == s for i in range(len(session.stations)))
+              for s in ("picked", "no_usable", "unreviewed")}
+    typer.echo(f"Wrote {path}" + (f" and copied {copied} files to best_frames/" if copy else ""))
+    typer.echo(f"Stations: picked {counts['picked']}, no usable {counts['no_usable']}, "
+               f"unreviewed {counts['unreviewed']}")
+
+
 def main():
     """Main entry point for symsorter CLI"""
     app()
