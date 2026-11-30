@@ -147,6 +147,19 @@ class ClassUIMixin:
         if hasattr(self, "rebuild_model_after_filter"):
             self.rebuild_model_after_filter()
 
+    def update_model_with_categories(self):
+        """Refresh every tile's tooltip/label from image_categories (after assign or import)."""
+        model = getattr(self, "model", None)
+        if not model:
+            return
+        for row in range(model.rowCount()):
+            item = model.item(row)
+            if not item:
+                continue
+            fn = item.data(Qt.UserRole)
+            if fn:
+                self.update_item_with_classification(item, fn)
+
     def update_item_with_classification(self, item, filename):
         if item.data(FILLER_ROLE):
             item.setText("")
