@@ -134,3 +134,30 @@ attached to the pick.
 
 Exact layout proportions, colours, thumbnail size, key choices not listed above, how the sharpness
 score is shown, and the Settings dialog's look.
+
+---
+
+## Revision 2026-11-30 (evening): groups, not stations — approved by Nick
+
+After using it, Nick dropped stations. **Each regex group number is the unit** ("each group is
+the station"), and within a group he picks **one frame per class**.
+
+- The window steps through groups (time order, regex as before), one group at a time.
+- Inside a group: one row per class (pick classes first, in Settings order; other classes and
+  unsorted frames dimmed, not pickable).
+- One pick per (group, class). Click/Enter picks (replaces that row's pick); X knocks out; the
+  last un-knocked frame of a row becomes its pick (auto, only via knock-out); 0 marks the current
+  row "none usable" (second press if the row has a pick); U undoes a knock-out.
+- After a pick the cursor moves to the next unresolved row of the group.
+- Suggestion = sharpest frame of the row, outlined, never saved without a confirm.
+- Group status: done when every pick class present has a pick or is none-usable; partial; or
+  unreviewed.
+- Settings: group regex + which classes are picked (default all).
+- Picks are stored by file; their group and class are derived on load, so re-sorting moves them.
+  Two picks landing in one (group, class) → conflict (red), neither counts; a pick whose frame is
+  no longer a pick class → flagged. Nothing is silently dropped.
+- Export CSV: one row per group: `group_index, group, status`, then per pick class
+  `<class>_status, <class>_file, <class>_sharpness, <class>_capture_time`.
+  Optional `best_frames/G<group>__<class>__<frame>`.
+- Gone: stations, the clipboard class, station photo. A version-1 `dropcam_picks.json` is moved
+  aside to `dropcam_picks.v1.json` (never deleted).
