@@ -1,4 +1,4 @@
-"""Group drop-camera frames into bursts (regex group number) and stations (split at clipboard)."""
+"""Group drop-camera frames by regex group number (one group = one burst/station)."""
 from __future__ import annotations
 
 import json
@@ -49,15 +49,6 @@ class Group:
     files: tuple[str, ...]
 
 
-@dataclass(frozen=True)
-class Station:
-    index: int
-    key: str
-    clipboard_files: tuple[str, ...]
-    groups: tuple[Group, ...]
-    pickable: tuple[str, ...]
-
-
 def _stamp(name: str) -> str:
     m = _STAMP.search(name)
     return m.group(0) if m else ""
@@ -88,35 +79,3 @@ def group_frames(filenames: Iterable[str], pattern: str) -> tuple[list[Group], l
     if run:
         groups.append(Group(run_key, _stamp(run[0]), tuple(sorted(run))))
     return groups, sorted(ignored)
-
-
-def build_stations(groups: list[Group], classes: dict[str, str], clipboard_class: str,
-                   pickable_classes: set[str]) -> list[Station]:
-    """Split groups into stations; a new station starts at each clipboard group."""
-    def is_clip(g: Group) -> bool:
-        return sum(classes.get(f) == clipboard_class for f in g.files) * 2 > len(g.files)
-
-    raw: list[tuple[str, list[str], list[Group]]] = []  # key, clipboard files, groups
-    prev_clip = False
-    for g in groups:
-        if is_clip(g):
-            if prev_clip and raw:
-                raw[-1][1].extend(g.files)
-            else:
-                raw.append((g.key, list(g.files), []))
-            prev_clip = True
-        else:
-            if not raw:
-                raw.append(("none", [], []))
-            raw[-1][2].append(g)
-            prev_clip = False
-
-    seen: dict[str, int] = {}
-    stations = []
-    for i, (key, clip, gs) in enumerate(raw, start=1):
-        seen[key] = seen.get(key, 0) + 1
-        if seen[key] > 1:
-            key = f"{key}-{seen[key]}"
-        pick = tuple(f for g in gs for f in g.files if classes.get(f) in pickable_classes)
-        stations.append(Station(i, key, tuple(clip), tuple(gs), pick))
-    return stations

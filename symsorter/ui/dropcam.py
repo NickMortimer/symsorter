@@ -1,4 +1,5 @@
-"""Dropcam window: pick the best bottom frame per station (thin Qt shell over DropcamSession)."""
+"""Dropcam window: one group at a time, pick the best frame of each class (thin Qt shell over
+DropcamSession)."""
 from __future__ import annotations
 
 import getpass
@@ -6,29 +7,30 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QEvent, QObject, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+    QVBoxLayout, QWidget,
 )
 
 from symsorter.dropcam.export import export_picks
 from symsorter.dropcam.grouping import read_frame_classes, validate_group_regex
 from symsorter.dropcam.session import (
     CLASSES_FILE, DropcamSession, DropcamSettings, NoClassifications, NotPickable, PicksFileError,
-    guess_settings, load_settings,
+    load_settings,
 )
 from symsorter.dropcam.sharpness import SharpnessCache, load_thumbnail, sharpness
 
 THUMB = 140
 PREVIEW = 1600
-_CACHE = 400
-HELP = ("Click / Enter pick (on a clipboard frame: use as station photo) · X knock out · "
-        "Shift+X knock out group · U undo knock-out · 0 no usable frame · arrows move · "
-        "N / PgDn next station · P / PgUp previous · hold Space big preview · Z zoom · R reload")
 ZOOM = 4000
+_CACHE = 400
+UNSORTED = "unsorted"
+HELP = ("Click / Enter pick the best frame of its class · X knock out · U undo knock-out · "
+        "0 none usable for this class · arrows move · N / PgDn next group · P / PgUp previous · "
+        "hold Space big preview · Z zoom · R reload")
 _OPEN: dict[str, "DropcamWindow"] = {}
 
 
@@ -78,7 +80,7 @@ class FrameTile(QWidget):
         self.name = name
         self.pixmap: Optional[QPixmap] = None
         self.state = {"pick": False, "knocked": False, "dim": False, "suggest": False,
-                      "warn": False, "current": False, "photo": False}
+                      "warn": False, "current": False}
         self.setFixedSize(THUMB + 6, THUMB * 3 // 4 + 6)
         self.setToolTip(name)
 
@@ -110,7 +112,7 @@ class FrameTile(QWidget):
         if s["warn"]:
             p.setPen(QPen(QColor(230, 60, 60), 3))
             p.drawRect(r)
-        if s["pick"] or s["photo"]:
+        if s["pick"]:
             p.setPen(QPen(QColor(255, 210, 0), 4))
             p.drawRect(r)
             f = QFont()
@@ -134,18 +136,13 @@ class DropcamSettingsDialog(QDialog):
         self.error_label = QLabel("")
         self.error_label.setStyleSheet("color: #d33")
         form.addRow("", self.error_label)
-        self.clip_combo = QComboBox()
-        self.clip_combo.addItems(class_names)
-        if initial.clipboard_class in class_names:
-            self.clip_combo.setCurrentText(initial.clipboard_class)
-        form.addRow("Clipboard class (starts a station):", self.clip_combo)
         self.pick_list = QListWidget()
         for n in class_names:
             it = QListWidgetItem(n)
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-            it.setCheckState(Qt.Checked if n in initial.pickable_classes else Qt.Unchecked)
+            it.setCheckState(Qt.Checked if n in initial.pick_classes else Qt.Unchecked)
             self.pick_list.addItem(it)
-        form.addRow("Bottom class(es) (can be picked):", self.pick_list)
+        form.addRow("Pick one frame per group for:", self.pick_list)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.ok_button = buttons.button(QDialogButtonBox.Ok)
         buttons.accepted.connect(self.accept)
@@ -162,7 +159,7 @@ class DropcamSettingsDialog(QDialog):
     def settings(self) -> DropcamSettings:
         picks = [self.pick_list.item(i).text() for i in range(self.pick_list.count())
                  if self.pick_list.item(i).checkState() == Qt.Checked]
-        return DropcamSettings(self.regex_edit.text(), self.clip_combo.currentText(), picks)
+        return DropcamSettings(self.regex_edit.text(), picks)
 
 
 def ask_settings(parent, class_names: list[str], initial: DropcamSettings) -> Optional[DropcamSettings]:
@@ -176,17 +173,16 @@ class DropcamWindow(QDialog):
         self.setWindowFlag(Qt.Window, True)
         self.session, self._async = session, load_async
         self.cache = SharpnessCache.load(session.folder)
-        self.station_pos = 0
+        self.group_pos = 0
         self.current_file: Optional[str] = None
         self.zoom: Optional[QDialog] = None
-        self._user_moved = False  # current frame stops following the suggestion once the user moves
-        self._score_sync = True   # load_async=False: compute scores immediately (tests can turn off)
-        self._confirm_clear: Optional[int] = None
+        self._user_moved = False   # cursor stops following the suggestion once the user moves
+        self._score_sync = True    # load_async=False: compute scores at once (tests can switch off)
+        self._confirm_clear: Optional[tuple] = None
         self.tiles: dict[str, FrameTile] = {}
-        self._rows: list[list[str]] = []
+        self._rows: list[tuple[str, list[str]]] = []   # (class or UNSORTED, frames) in display order
         self._images: OrderedDict[str, QImage] = OrderedDict()
         self._pending: set[str] = set()
-        self._jobs: set[QRunnable] = set()
         self._signals = _Signals(self)
         self._signals.image.connect(self._on_image)
         self._signals.score.connect(self._on_score)
@@ -211,6 +207,7 @@ class DropcamWindow(QDialog):
         self.grid = QGridLayout(self.grid_host)
         self.grid.setSpacing(4)
         self.grid.setSizeConstraint(QGridLayout.SetMinimumSize)
+        self.grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         scroll = QScrollArea()
         scroll.setWidget(self.grid_host)
         scroll.setWidgetResizable(True)
@@ -229,10 +226,11 @@ class DropcamWindow(QDialog):
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
         nav = QHBoxLayout()
-        for text, slot in (("◀ Prev (P)", self.prev_station), ("Next (N) ▶", self.next_station),
-                           ("Next unreviewed", self.next_unreviewed), ("No usable frame (0)", self.no_usable),
-                           ("Clear station", self.clear_station), ("Reload (R)", self.reload),
-                           ("Settings…", self.edit_settings), ("Export…", self.export)):
+        for text, slot in (("◀ Prev (P)", self.prev_group), ("Next (N) ▶", self.next_group),
+                           ("Next unfinished", self.next_unfinished),
+                           ("None usable (0)", self.none_usable), ("Clear row", self.clear_row),
+                           ("Reload (R)", self.reload), ("Settings…", self.edit_settings),
+                           ("Export…", self.export)):
             b = QPushButton(text)
             b.setFocusPolicy(Qt.NoFocus)
             b.clicked.connect(slot)
@@ -240,36 +238,45 @@ class DropcamWindow(QDialog):
         root.addLayout(nav)
         self.setFocusPolicy(Qt.StrongFocus)
 
-    # ---- station display ---------------------------------------------------
-    def _station(self):
-        return self.session.stations[self.station_pos]
+    # ---- group display -----------------------------------------------------
+    def _class_of(self, f: str) -> str:
+        return self.session.class_of(f) or UNSORTED
 
-    def show_station(self, pos: int) -> None:
+    def _first_target(self) -> Optional[str]:
+        """Where the cursor goes: suggestion of the next unresolved row, else the first frame."""
+        s, i = self.session, self.group_pos
+        cls = s.next_unresolved(i)
+        if cls:
+            return s.suggestion(i, cls, self.cache.scores)
+        return self._rows[0][1][0] if self._rows and self._rows[0][1] else None
+
+    def show_group(self, pos: int) -> None:
         while self.grid.count():
             w = self.grid.takeAt(0).widget()
             if w is not None:
                 w.deleteLater()
-        self.tiles = {}
-        self._rows = []
+        self.tiles, self._rows = {}, []
         self._user_moved = False
         self._confirm_clear = None
-        if not self.session.stations:
-            self.station_pos = 0
+        s = self.session
+        if not s.groups:
+            self.group_pos = 0
             self.current_file = None
             self.preview.clear()
             self.header.setText("No frames matched the group regex — check Settings.")
-            self.setWindowTitle(f"Dropcam — no stations — {self.session.folder.name}")
-            self.warn_label.setText(" · ".join(self.session.problems))
+            self.setWindowTitle(f"Dropcam — no groups — {s.folder.name}")
+            self.warn_label.setText(" · ".join(s.problems))
             return
-        self.station_pos = max(0, min(pos, len(self.session.stations) - 1))
-        st = self._station()
-        rows = []
-        if st.clipboard_files:
-            rows.append(("clipboard", list(st.clipboard_files)))
-        rows += [(g.key, list(g.files)) for g in st.groups]
-        for r, (label, files) in enumerate(rows):
-            lab = QLabel(label)
-            lab.setMinimumWidth(70)
+        self.group_pos = max(0, min(pos, len(s.groups) - 1))
+        g = s.groups[self.group_pos]
+        rows = list(g.rows.items())
+        if g.unsorted:
+            rows.append((UNSORTED, list(g.unsorted)))
+        for r, (cls, files) in enumerate(rows):
+            lab = QLabel(cls)
+            lab.setMinimumWidth(90)
+            if cls not in s.settings.pick_classes:
+                lab.setStyleSheet("color: #888")
             self.grid.addWidget(lab, r, 0)
             for c, f in enumerate(files):
                 t = FrameTile(f)
@@ -277,51 +284,60 @@ class DropcamWindow(QDialog):
                 self.grid.addWidget(t, r, c + 1)
                 self.tiles[f] = t
                 self._request(f, THUMB)
-            self._rows.append(files)
+            self._rows.append((cls, list(files)))
         self._request_scores()
-        sugg = self.session.pick_of(self.station_pos) or self.session.suggestion(self.station_pos, self.cache.scores)
-        first = sugg or (self._rows[0][0] if self._rows and self._rows[0] else None)
         self.current_file = None
-        if first:
-            self.select(first)
+        target = self._first_target()
+        if target:
+            self.select(target)
         self._refresh()
 
     def _refresh(self) -> None:
-        if not self.session.stations:
+        s = self.session
+        if not s.groups:
             return
-        i, s = self.station_pos, self.session
-        st = self._station()
-        pick = s.pick_of(i)
-        sugg = s.suggestion(i, self.cache.scores)
-        photo = s.photo(i, self.cache.scores)
-        warn = set(s.conflicts(i)) | set(s.flagged(i))
-        clip = set(st.clipboard_files)
+        i = self.group_pos
+        g = s.groups[i]
+        picks = set(s.settings.pick_classes)
+        chosen, suggested, warn = set(), set(), set(s.flagged(i))
+        for cls in s.pick_classes_in(i):
+            p = s.pick_of(i, cls)
+            if p:
+                chosen.add(p)
+            elif not s.none_usable(i, cls):
+                sg = s.suggestion(i, cls, self.cache.scores)
+                if sg:
+                    suggested.add(sg)
+            warn |= set(s.conflicts(i, cls))
         for f, t in self.tiles.items():
-            t.set_state(pick=f == pick, knocked=s.knocked_out(f), suggest=f == sugg and pick is None,
-                        dim=f not in st.pickable and f not in clip, warn=f in warn,
-                        current=f == self.current_file, photo=f == photo)
-        status = {"picked": "picked ✓" + (" (auto)" if s.is_auto(i) else ""),
-                  "no_usable": "no usable frame", "unreviewed": "unreviewed"}[s.status(i)]
-        n = len(s.stations)
-        label = "no clipboard" if st.key == "none" else f"clipboard group {st.key}"
-        self.setWindowTitle(f"Dropcam — Station {st.index}/{n} ({label}) — {s.folder.name}")
-        self.header.setText(f"Station {st.index}/{n} · {label} · {status} · done {s.done_count()}/{n}")
+            t.set_state(pick=f in chosen, knocked=s.knocked_out(f), suggest=f in suggested,
+                        dim=self._class_of(f) not in picks, warn=f in warn,
+                        current=f == self.current_file)
+        n = len(s.groups)
+        parts = []
+        for cls in s.pick_classes_in(i):
+            if s.pick_of(i, cls):
+                parts.append(f"{cls} ✓" + (" (auto)" if s.is_auto(i, cls) else ""))
+            elif s.none_usable(i, cls):
+                parts.append(f"{cls}: none usable")
+            else:
+                parts.append(f"{cls}: —")
+        self.setWindowTitle(f"Dropcam — Group {g.index}/{n} ({g.key}) — {s.folder.name}")
+        self.header.setText(f"Group {g.index}/{n} · {g.key} · {s.status(i)} · "
+                            + (" · ".join(parts) or "nothing to pick") + f" · done {s.done_count()}/{n}")
         warns = list(s.problems)
         if s.unsorted:
             warns.append(f"{s.unsorted} frames not sorted yet")
         if s.ignored:
-            warns.append(f"{len(s.ignored)} files don't match the group regex")
+            warns.append(f"{len(s.ignored)} images don't match the group regex")
         if s.orphans:
-            warns.append(f"{len(s.orphans)} saved entries are lost: they no longer match a frame or "
-                         "station (hover for the list)")
-        if s.conflicts(i):
-            warns.append("This station has more than one saved pick (red) — pick one")
+            warns.append(f"{len(s.orphans)} saved picks are lost: their frame is gone (hover for the list)")
+        if any(s.conflicts(i, c) for c in s.pick_classes_in(i)):
+            warns.append("A row has more than one saved pick (red) — pick one")
         if s.flagged(i):
-            warns.append("The saved pick (red) is no longer a bottom frame — pick again")
+            warns.append("A saved pick (red) is no longer in a class picked here — pick again")
         self.warn_label.setText(" · ".join(warns))
-        self.warn_label.setToolTip("\n".join(
-            f"{o['kind']}: " + (o.get("file") or "") + (f" (station {o['station']})" if o.get("station") else "")
-            for o in s.orphans))
+        self.warn_label.setToolTip("\n".join(o.get("file", "") for o in s.orphans))
 
     # ---- selection / preview -----------------------------------------------
     def select(self, name: str, by_user: bool = False) -> None:
@@ -341,8 +357,8 @@ class DropcamWindow(QDialog):
             return
         img = self._images.get(f"{PREVIEW}:{f}") or self._images.get(f"{THUMB}:{f}")
         if img is not None and not img.isNull():
-            pm = QPixmap.fromImage(img).scaled(self.preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self.preview.setPixmap(pm)
+            self.preview.setPixmap(QPixmap.fromImage(img).scaled(
+                self.preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
         else:
             self.preview.setText(f"loading {f} …")
         self._request(f, PREVIEW)
@@ -367,8 +383,7 @@ class DropcamWindow(QDialog):
             self._on_image(key, _to_qimage(load_thumbnail(path, size)))
             return
         self._pending.add(key)
-        job = _ImageJob(key, path, size, self._signals)
-        self._pool.start(job)
+        self._pool.start(_ImageJob(key, path, size, self._signals))
 
     def _on_image(self, key: str, img: QImage) -> None:
         self._pending.discard(key)
@@ -386,109 +401,175 @@ class DropcamWindow(QDialog):
                 self.preview.setPixmap(pm.scaled(self.preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def _request_scores(self) -> None:
-        st = self._station()
-        for f in self.cache.missing(list(st.clipboard_files) + list(st.pickable)):
+        s, i = self.session, self.group_pos
+        files = [f for c in s.pick_classes_in(i) for f in s.groups[i].rows[c]]
+        for f in self.cache.missing(files):
             if f"score:{f}" in self._pending:
                 continue
             if not self._async:
                 if self._score_sync:
-                    self._on_score(f, sharpness(self.session.folder / f))
+                    self._on_score(f, sharpness(s.folder / f))
                 continue
             self._pending.add(f"score:{f}")
-            self._pool.start(_ScoreJob(f, self.session.folder / f, self._signals))
+            self._pool.start(_ScoreJob(f, s.folder / f, self._signals))
 
     def _on_score(self, name: str, score) -> None:
         self._pending.discard(f"score:{name}")
         self.cache.set(name, score)
-        if name in self.tiles and self.session.stations:
+        if name in self.tiles and self.session.groups:
             self._refresh()
-            i = self.station_pos
-            if not self._user_moved and self.session.pick_of(i) is None:
-                sugg = self.session.suggestion(i, self.cache.scores)
-                if sugg and sugg != self.current_file:
-                    self.select(sugg)
+            if not self._user_moved:
+                target = self._first_target()
+                if target and target != self.current_file:
+                    self.select(target)
         if not any(k.startswith("score:") for k in self._pending):
             try:
                 self.cache.save()
             except OSError:
-                pass  # cache only; scores are recomputed next time
+                pass  # cache only
 
     # ---- actions -----------------------------------------------------------
     def _say(self, msg: str) -> None:
         self.status_label.setText(msg)
 
-    def _guarded(self, fn) -> None:
+    def _guarded(self, fn) -> bool:
         """Run a session action: refusals go to the status line, save failures to a message."""
-        if not self.session.stations:
-            return
+        if not self.session.groups:
+            return False
+        ok = False
         try:
             fn()
+            ok = True
         except NotPickable as e:
             self._say(str(e))
         except OSError as e:
             QMessageBox.warning(self, "Dropcam", f"Could not save {self.session.folder / 'dropcam_picks.json'}:"
                                 f"\n{e}\n\nNothing was changed. Is the drive read-only or full?")
         self._refresh()
+        return ok
+
+    def _advance(self) -> None:
+        """After a pick: move to the suggestion of the next unresolved row of this group."""
+        s, i = self.session, self.group_pos
+        cls = s.next_unresolved(i)
+        if cls:
+            target = s.suggestion(i, cls, self.cache.scores)
+            if target:
+                self.select(target)
 
     def _on_tile_clicked(self, name: str) -> None:
         self.select(name, by_user=True)
         self.pick_current()
 
     def pick_current(self) -> None:
-        f, i = self.current_file, self.station_pos
+        f = self.current_file
         if f is None:
             return
 
         def act():
-            if f in self._station().clipboard_files:
-                self.session.set_photo(i, f)
-                self._say(f"Station photo set to {f}")
-            else:
-                self.session.pick(i, f)
-                self._say(f"Picked {f}")
-        self._guarded(act)
+            self.session.pick(self.group_pos, f)
+            self._say(f"Picked {f} as {self._class_of(f)}")
+        if self._guarded(act):
+            self._advance()
+            self._refresh()
 
-    def knock_current(self, group: bool = False) -> None:
-        f, i = self.current_file, self.station_pos
+    def knock_current(self) -> None:
+        f = self.current_file
         if f is None:
             return
 
         def act():
-            if group:
-                key = next((g.key for g in self._station().groups if f in g.files), "")
-                auto = self.session.knock_out_group(i, key)
-            else:
-                auto = self.session.knock_out(i, f)
-            self._say(f"Only {auto} left — picked it" if auto else f"Knocked out {'group' if group else f}")
+            auto = self.session.knock_out(self.group_pos, f)
+            self._say(f"Only {auto} left — picked it" if auto else f"Knocked out {f}")
         self._guarded(act)
 
     def unknock_current(self) -> None:
-        if self.current_file:
-            self._guarded(lambda: self.session.unknock(self.station_pos, self.current_file))
+        f = self.current_file
+        if f:
+            self._guarded(lambda: self.session.unknock(self.group_pos, f))
 
-    def _confirm_drop_pick(self, what: str) -> bool:
-        """A confirmed pick is only replaced on a second press."""
-        i = self.station_pos
-        if self.session.pick_of(i) is None or self._confirm_clear == i:
+    def _current_pick_class(self) -> Optional[str]:
+        if self.current_file is None:
+            return None
+        c = self.session.class_of(self.current_file)
+        return c if c in self.session.pick_classes_in(self.group_pos) else None
+
+    def _confirm_drop_pick(self, cls: str, what: str) -> bool:
+        key = (self.group_pos, cls)
+        if self.session.pick_of(self.group_pos, cls) is None or self._confirm_clear == key:
             self._confirm_clear = None
             return True
-        self._confirm_clear = i
-        self._say(f"This station has a pick. Press again to {what}.")
+        self._confirm_clear = key
+        self._say(f"The {cls} row has a pick. Press again to {what}.")
         return False
 
-    def no_usable(self) -> None:
-        if not self.session.stations or not self._confirm_drop_pick("mark it 'no usable frame'"):
+    def none_usable(self) -> None:
+        cls = self._current_pick_class()
+        if cls is None:
+            if self.session.groups:
+                self._say("Move to a frame in a row you pick from first.")
+            return
+        if not self._confirm_drop_pick(cls, "mark it 'none usable'"):
             return
 
         def act():
-            self.session.mark_no_usable(self.station_pos)
-            self._say("Marked: no usable frame")
-        self._guarded(act)
+            self.session.mark_none_usable(self.group_pos, cls)
+            self._say(f"{cls}: none usable")
+        if self._guarded(act):
+            self._advance()
+            self._refresh()
 
-    def clear_station(self) -> None:
-        if not self.session.stations or not self._confirm_drop_pick("clear it"):
+    def clear_row(self) -> None:
+        cls = self._current_pick_class()
+        if cls is None or not self._confirm_drop_pick(cls, "clear it"):
             return
-        self._guarded(lambda: self.session.clear(self.station_pos))
+        self._guarded(lambda: self.session.clear(self.group_pos, cls))
+
+    def next_group(self) -> None:
+        if self.session.groups and self.group_pos < len(self.session.groups) - 1:
+            self.show_group(self.group_pos + 1)
+
+    def prev_group(self) -> None:
+        if self.group_pos > 0:
+            self.show_group(self.group_pos - 1)
+
+    def next_unfinished(self) -> None:
+        n = len(self.session.groups)
+        if n == 0:
+            self._say("No groups.")
+            return
+        for k in range(1, n + 1):
+            j = (self.group_pos + k) % n
+            if self.session.status(j) != "done":
+                self.show_group(j)
+                return
+        self._say("Every group is done.")
+
+    def reload(self) -> None:
+        self.session.reload()
+        self.show_group(self.group_pos)
+        self._say("Reloaded classifications.json")
+
+    def edit_settings(self) -> None:
+        got = ask_settings(self, self.session.class_names, self.session.settings)
+        if got is not None:
+            try:
+                self.session.apply_settings(got)
+            except OSError as e:
+                QMessageBox.warning(self, "Dropcam", f"Could not save settings:\n{e}")
+            self.show_group(0)
+
+    def export(self) -> None:
+        ans = QMessageBox.question(self, "Export", "Also copy the picked frames to best_frames/?",
+                                   QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
+        if ans == QMessageBox.Cancel:
+            return
+        try:
+            path, copied = export_picks(self.session, self.cache, copy_frames=ans == QMessageBox.Yes)
+        except OSError as e:
+            QMessageBox.warning(self, "Dropcam", f"Export failed:\n{e}")
+            return
+        self._say(f"Wrote {path}" + (f"; copied {copied} files to best_frames/" if copied else ""))
 
     def open_zoom(self) -> None:
         f = self.current_file
@@ -502,87 +583,50 @@ class DropcamWindow(QDialog):
         area = QScrollArea()
         lab = QLabel()
         img = _to_qimage(load_thumbnail(self.session.folder / f, ZOOM))
-        lab.setPixmap(QPixmap.fromImage(img)) if not img.isNull() else lab.setText("Can't read this frame")
+        if img.isNull():
+            lab.setText("Can't read this frame")
+        else:
+            lab.setPixmap(QPixmap.fromImage(img))
         area.setWidget(lab)
         lay.addWidget(area)
         dlg.resize(1400, 1000)
         dlg.show()
         self.zoom = dlg
-    def next_station(self) -> None:
-        if self.session.stations and self.station_pos < len(self.session.stations) - 1:
-            self.show_station(self.station_pos + 1)
-
-    def prev_station(self) -> None:
-        if self.station_pos > 0:
-            self.show_station(self.station_pos - 1)
-
-    def next_unreviewed(self) -> None:
-        n = len(self.session.stations)
-        if n == 0:
-            self._say("No stations.")
-            return
-        for k in range(1, n + 1):
-            j = (self.station_pos + k) % n
-            if self.session.status(j) == "unreviewed":
-                self.show_station(j)
-                return
-        self._say("Every station is done.")
-
-    def reload(self) -> None:
-        self.session.reload()
-        self.show_station(self.station_pos)
-        self._say("Reloaded classifications.json")
-
-    def edit_settings(self) -> None:
-        got = ask_settings(self, self.session.class_names, self.session.settings)
-        if got is not None:
-            try:
-                self.session.apply_settings(got)
-            except OSError as e:
-                QMessageBox.warning(self, "Dropcam", f"Could not save settings:\n{e}")
-            self.show_station(0)
-
-    def export(self) -> None:
-        ans = QMessageBox.question(self, "Export", "Also copy the best frames and station photos "
-                                   "to best_frames/?", QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
-        if ans == QMessageBox.Cancel:
-            return
-        path, copied = export_picks(self.session, self.cache, copy_frames=ans == QMessageBox.Yes)
-        self._say(f"Wrote {path}" + (f"; copied {copied} files to best_frames/" if copied else ""))
 
     def _move(self, dr: int, dc: int) -> None:
         if not self._rows or self.current_file is None:
             return
-        r = next(k for k, row in enumerate(self._rows) if self.current_file in row)
-        c = self._rows[r].index(self.current_file)
+        r = next(k for k, (_, files) in enumerate(self._rows) if self.current_file in files)
+        c = self._rows[r][1].index(self.current_file)
         if dc:
-            flat = [f for row in self._rows for f in row]
+            flat = [f for _, files in self._rows for f in files]
             k = flat.index(self.current_file) + dc
             if 0 <= k < len(flat):
                 self.select(flat[k], by_user=True)
             return
         r2 = r + dr
         if 0 <= r2 < len(self._rows):
-            self.select(self._rows[r2][min(c, len(self._rows[r2]) - 1)], by_user=True)
+            files = self._rows[r2][1]
+            self.select(files[min(c, len(files) - 1)], by_user=True)
 
     # ---- keys / focus ------------------------------------------------------
     def keyPressEvent(self, e) -> None:  # noqa: N802
-        k, shift = e.key(), bool(e.modifiers() & Qt.ShiftModifier)
+        k = e.key()
         if k == Qt.Key_Space:
             if not e.isAutoRepeat():
                 self.top.hide()
             return
         actions = {
             Qt.Key_Return: self.pick_current, Qt.Key_Enter: self.pick_current,
-            Qt.Key_X: lambda: self.knock_current(group=shift), Qt.Key_U: self.unknock_current,
-            Qt.Key_0: self.no_usable, Qt.Key_N: self.next_station, Qt.Key_PageDown: self.next_station,
-            Qt.Key_P: self.prev_station, Qt.Key_PageUp: self.prev_station, Qt.Key_R: self.reload,
+            Qt.Key_X: self.knock_current, Qt.Key_U: self.unknock_current,
+            Qt.Key_0: self.none_usable, Qt.Key_N: self.next_group, Qt.Key_PageDown: self.next_group,
+            Qt.Key_P: self.prev_group, Qt.Key_PageUp: self.prev_group, Qt.Key_R: self.reload,
             Qt.Key_Left: lambda: self._move(0, -1), Qt.Key_Right: lambda: self._move(0, 1),
             Qt.Key_Up: lambda: self._move(-1, 0), Qt.Key_Down: lambda: self._move(1, 0),
             Qt.Key_Z: self.open_zoom,
         }
         fn = actions.get(k)
-        if k not in (Qt.Key_0,):
+        if k != Qt.Key_0:
             self._confirm_clear = None
         if fn is None:
             super().keyPressEvent(e)
@@ -598,9 +642,13 @@ class DropcamWindow(QDialog):
     def changeEvent(self, e) -> None:  # noqa: N802
         super().changeEvent(e)
         if e.type() == QEvent.ActivationChange and self.isActiveWindow():
-            if self.session.reload_if_changed():
-                self.show_station(self.station_pos)
-                self._say("classifications.json changed — stations reloaded")
+            try:
+                changed = self.session.reload_if_changed()
+            except (OSError, ValueError):
+                changed = False  # half-written classifications.json; next activation retries
+            if changed:
+                self.show_group(self.group_pos)
+                self._say("classifications.json changed — groups reloaded")
 
     def reject(self) -> None:
         self.close()  # Escape: really close (save cache, forget window), don't just hide
@@ -635,7 +683,7 @@ def open_dropcam_dialog(parent, folder: Optional[Path] = None, *, load_async: bo
         settings = load_settings(folder)
         if settings is None:
             names = read_frame_classes(folder / CLASSES_FILE)[0]
-            settings = ask_settings(parent, names, guess_settings(names))
+            settings = ask_settings(parent, names, DropcamSettings(pick_classes=list(names)))
             if settings is None:
                 return None
             session = DropcamSession.open(folder, settings, user=getpass.getuser())
@@ -649,6 +697,6 @@ def open_dropcam_dialog(parent, folder: Optional[Path] = None, *, load_async: bo
         return None
     win = DropcamWindow(session, parent, load_async=load_async)
     _OPEN[key] = win
-    win.show_station(0)
+    win.show_group(0)
     win.show()
     return win

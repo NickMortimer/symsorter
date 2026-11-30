@@ -377,27 +377,29 @@ rsync -av --exclude project.local.json deepthinker:/home/mor582/proj/slices/slic
 rsync -av --exclude project.local.json ./slices_r01/review.jsonl deepthinker:/home/mor582/proj/slices/slices_r01/
 ```
 
-## Dropcam (best bottom frame per station)
+## Dropcam (best frame per class, per group)
 
-For drop-camera folders: each station starts with a photo of the clipboard (station details),
-then several bursts on the bottom. The Dropcam window picks one bottom frame per station.
+For drop-camera folders. Frames are grouped by a group number taken from the filename with a
+regex (default `_(\d{4})_D_\d+\.JPG$`: `0162` in `DJI_…_0162_D_001.JPG`); each group is one
+station/drop. In each group you pick the best frame of each class (e.g. one clipboard, one bottom).
 
-1. Encode the folder and sort every frame in the main window into classes such as
-   *clipboard*, *boat*, *bottom*, *water column*; save (`classifications.json`).
-2. File › Open Dropcam Folder… (or `symsorter-gui --dropcam DIR`). On first open choose the group
-   regex (default `_(\d{4})_D_\d+\.JPG$`: `0162` in `DJI_…_0162_D_001.JPG`), the clipboard class and
-   the bottom class(es).
-3. Each station shows its clipboard frames and one row per group. Click / Enter picks a bottom
-   frame (on a clipboard frame: use it as the station photo); X knocks out a frame, Shift+X a
-   group, U undoes (knocking out down to one frame picks it); 0 = no usable frame; arrows move;
-   N/P next/previous station; hold Space for a big preview; R reloads after re-sorting.
-   The dashed frame is the sharpest bottom frame (a suggestion, not saved until you pick).
-4. Export… (or `symsorter dropcam-export DIR [--copy]`) writes `dropcam_picks.csv` and optionally
-   `best_frames/S03_g0166__<frame>` plus `S03_g0166__clipboard.JPG`.
+1. Encode the folder and sort every frame in the main window (e.g. with `dropcam_classes.yaml`:
+   1 clipboard, 2 bottom, 3 boat, 4 water). Use the **Unallocated** filter so sorted frames drop
+   out. Save (`classifications.json`).
+2. File › Open Dropcam Folder… (or `symsorter-gui --dropcam DIR`). On first open choose the regex
+   and which classes to pick (default: all).
+3. One group at a time, one row per class. Click / Enter picks the best frame of its row (the
+   cursor then moves to the next row still to pick); X knocks out a frame (the last one left in a
+   row becomes its pick); U undoes; 0 = none usable for this row; arrows move; N/P next/previous
+   group; "Next unfinished"; hold Space for a big preview; Z zooms; R reloads after re-sorting.
+   The dashed frame is the sharpest of its row — a suggestion, not saved until you pick.
+4. Export… (or `symsorter dropcam-export DIR [--copy]`) writes `dropcam_picks.csv` — one row per
+   group with `<class>_status/_file/_sharpness/_capture_time` — and optionally
+   `best_frames/G0162__bottom__<frame>`.
 
 Files written next to the images: `dropcam_picks.json` (picks, saved on every change),
 `dropcam_sharpness.json` (cache). `classifications.json` is only read. Picks follow their frame if
-you re-sort and station boundaries move.
+you re-sort.
 
 ## GUI Controls
 

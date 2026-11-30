@@ -1,4 +1,5 @@
-"""Export Dropcam picks: one CSV row per station, optionally the best frames + station photos."""
+"""Export Dropcam picks: one CSV row per group with a column set per pick class, and optionally
+copies of the picked frames."""
 from __future__ import annotations
 
 import csv
@@ -12,8 +13,11 @@ from .sharpness import SharpnessCache, sharpness
 
 CSV_FILE = "dropcam_picks.csv"
 BEST_DIR = "best_frames"
-CSV_COLUMNS = ["station_index", "clipboard_group", "clipboard_file", "status", "best_file",
-               "best_group", "sharpness", "capture_time", "station_photo"]
+_PER_CLASS = ("status", "file", "sharpness", "capture_time")
+
+
+def csv_columns(pick_classes: list[str]) -> list[str]:
+    return ["group_index", "group", "status"] + [f"{c}_{k}" for c in pick_classes for k in _PER_CLASS]
 
 
 def capture_time(path: Path) -> str:
@@ -26,39 +30,41 @@ def capture_time(path: Path) -> str:
         return ""
 
 
+def _class_status(session: DropcamSession, i: int, cls: str) -> str:
+    if cls not in session.groups[i].rows:
+        return "absent"
+    if session.pick_of(i, cls):
+        return "picked"
+    if session.none_usable(i, cls):
+        return "none_usable"
+    return "missing"
+
+
 def export_picks(session: DropcamSession, cache: SharpnessCache, *,
                  copy_frames: bool = False) -> tuple[Path, int]:
     folder = session.folder
-    need = []
-    for i, st in enumerate(session.stations):
-        need += list(st.clipboard_files)
-        if session.pick_of(i):
-            need.append(session.pick_of(i))
-    for f in cache.missing(need):
+    classes = list(session.settings.pick_classes)
+    picked = [f for i in range(len(session.groups)) for c in classes if (f := session.pick_of(i, c))]
+    for f in cache.missing(picked):
         cache.set(f, sharpness(folder / f))
     cache.save()
 
     rows, copies = [], []
-    for i, st in enumerate(session.stations):
-        best = session.pick_of(i) or ""
-        photo = session.photo(i, cache.scores) or ""
-        group = next((g.key for g in st.groups if best in g.files), "") if best else ""
-        score = cache.scores.get(best) if best else None
-        rows.append({
-            "station_index": st.index, "clipboard_group": st.key, "clipboard_file": photo,
-            "status": session.status(i), "best_file": best, "best_group": group,
-            "sharpness": "" if score is None else f"{score:.2f}",
-            "capture_time": capture_time(folder / best) if best else "", "station_photo": photo,
-        })
-        if copy_frames and best:
-            prefix = f"S{st.index:02d}_g{st.key}__"
-            copies.append((best, prefix + best))
-            if photo:
-                copies.append((photo, prefix + "clipboard" + Path(photo).suffix))
+    for i, g in enumerate(session.groups):
+        row = {"group_index": g.index, "group": g.key, "status": session.status(i)}
+        for c in classes:
+            f = session.pick_of(i, c) or ""
+            score = cache.scores.get(f) if f else None
+            row.update({f"{c}_status": _class_status(session, i, c), f"{c}_file": f,
+                        f"{c}_sharpness": "" if score is None else f"{score:.2f}",
+                        f"{c}_capture_time": capture_time(folder / f) if f else ""})
+            if copy_frames and f:
+                copies.append((f, f"G{g.key}__{c}__{f}"))
+        rows.append(row)
 
     path = folder / CSV_FILE
     with path.open("w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=CSV_COLUMNS)
+        w = csv.DictWriter(fh, fieldnames=csv_columns(classes))
         w.writeheader()
         w.writerows(rows)
     if copies:

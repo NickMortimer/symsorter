@@ -1,7 +1,7 @@
-"""Dropcam pick session: stations from the saved sorting, picks stored by filename.
+"""Dropcam pick session: one group (regex group number) at a time, one pick per class.
 
-Status is derived on every (re)load, so picks follow their frames when Nick re-sorts and moves
-station boundaries. ``classifications.json`` is only read.
+Picks are stored by filename; their group and class are derived on every (re)load from the
+saved sorting, so re-sorting moves them. ``classifications.json`` is only read.
 """
 from __future__ import annotations
 
@@ -12,11 +12,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from .grouping import DEFAULT_GROUP_REGEX, Station, build_stations, group_frames, read_frame_classes
+from .grouping import DEFAULT_GROUP_REGEX, group_frames, read_frame_classes
 
 PICKS_FILE = "dropcam_picks.json"
+V1_BACKUP = "dropcam_picks.v1.json"
 CLASSES_FILE = "classifications.json"
-_SIDECARS = (CLASSES_FILE,)
+VERSION = 2
 _SIDECAR_PREFIXES = ("dropcam_",)
 _SIDECAR_SUFFIXES = (".npz",)
 _IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".dng")
@@ -37,13 +38,16 @@ class NotPickable(Exception):
 @dataclass
 class DropcamSettings:
     group_regex: str = DEFAULT_GROUP_REGEX
-    clipboard_class: str = ""
-    pickable_classes: list[str] = field(default_factory=list)
+    pick_classes: list[str] = field(default_factory=list)
 
 
-def guess_settings(class_names: list[str]) -> DropcamSettings:
-    clip = next((n for n in class_names if "clipboard" in n.lower()), "")
-    return DropcamSettings(DEFAULT_GROUP_REGEX, clip, [n for n in class_names if "bottom" in n.lower()])
+@dataclass(frozen=True)
+class GroupView:
+    index: int                      # 1-based, for display
+    key: str                        # regex group number (rollover duplicates get -2, -3)
+    files: tuple[str, ...]
+    rows: dict                      # class -> frames, pick classes first (settings order)
+    unsorted: tuple[str, ...]
 
 
 def _read_picks(folder: Path) -> Optional[dict]:
@@ -54,9 +58,12 @@ def _read_picks(folder: Path) -> Optional[dict]:
         data = json.loads(p.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("not a JSON object")
-        return data
     except (OSError, ValueError) as e:
         raise PicksFileError(f"Can't read {p}: {e}. Fix or move it aside; it was not changed.") from e
+    if data.get("version", 1) < VERSION:
+        os.replace(p, Path(folder) / V1_BACKUP)   # old station-based picks: keep, don't use
+        return None
+    return data
 
 
 def load_settings(folder: Path) -> Optional[DropcamSettings]:
@@ -64,22 +71,21 @@ def load_settings(folder: Path) -> Optional[DropcamSettings]:
     if data is None:
         return None
     s = data.get("settings", {})
-    return DropcamSettings(s.get("group_regex", DEFAULT_GROUP_REGEX), s.get("clipboard_class", ""),
-                           list(s.get("pickable_classes", [])))
+    return DropcamSettings(s.get("group_regex", DEFAULT_GROUP_REGEX), list(s.get("pick_classes", [])))
 
 
 def _is_sidecar(name: str) -> bool:
-    return (name in _SIDECARS or name.startswith(_SIDECAR_PREFIXES) or name.endswith(_SIDECAR_SUFFIXES))
+    return name == CLASSES_FILE or name.startswith(_SIDECAR_PREFIXES) or name.endswith(_SIDECAR_SUFFIXES)
 
 
 def _transaction(method):
     """Run a mutating action; if saving fails, restore the previous state and re-raise."""
     def wrapper(self, *args, **kwargs):
-        snap = (list(self._picks), list(self._no_usable), dict(self._photos), set(self._knocked))
+        snap = (list(self._picks), list(self._none), set(self._knocked))
         try:
             return method(self, *args, **kwargs)
         except OSError:
-            self._picks, self._no_usable, self._photos, self._knocked = snap
+            self._picks, self._none, self._knocked = snap
             self._derive()
             raise
     wrapper.__name__ = method.__name__
@@ -93,8 +99,7 @@ class DropcamSession:
         self.settings = settings
         self.user = user
         self._picks: list[dict] = list(data.get("picks", []))
-        self._no_usable: list[str] = list(data.get("no_usable", []))
-        self._photos: dict[str, str] = dict(data.get("photos", {}))
+        self._none: list[list[str]] = [list(x) for x in data.get("none_usable", [])]
         self._knocked: set[str] = set(data.get("knocked_out", []))
         self.reload()
 
@@ -106,10 +111,11 @@ class DropcamSession:
             raise NoClassifications("Sort the folder and save in the main window first (no classifications.json).")
         data = _read_picks(folder)
         given = settings is not None
+        if settings is None and data is not None:
+            s = data.get("settings", {})
+            settings = DropcamSettings(s.get("group_regex", DEFAULT_GROUP_REGEX), list(s.get("pick_classes", [])))
         if settings is None:
-            settings = load_settings(folder) if data is not None else None
-        if settings is None:
-            settings = guess_settings(read_frame_classes(folder / CLASSES_FILE)[0])
+            settings = DropcamSettings(DEFAULT_GROUP_REGEX, list(read_frame_classes(folder / CLASSES_FILE)[0]))
         sess = cls(folder, settings, data or {}, user)
         if given:
             sess.save()
@@ -117,21 +123,30 @@ class DropcamSession:
 
     def reload(self) -> None:
         cpath = self.folder / CLASSES_FILE
-        self._mtime = cpath.stat().st_mtime
         self.class_names, classes = read_frame_classes(cpath)
+        self._mtime = cpath.stat().st_mtime
+        self._classes = classes
         names = sorted(p.name for p in self.folder.iterdir()
                        if p.is_file() and not p.name.startswith(".") and not _is_sidecar(p.name))
         groups, ignored = group_frames(names, self.settings.group_regex)
         self.ignored = [n for n in ignored if n.lower().endswith(_IMAGE_SUFFIXES)]
         self.unsorted = sum(1 for g in groups for f in g.files if f not in classes)
-        s = self.settings
-        self.stations: list[Station] = build_stations(groups, classes, s.clipboard_class, set(s.pickable_classes))
-        self.problems = []
-        if s.clipboard_class not in self.class_names:
-            self.problems.append(f"Clipboard class '{s.clipboard_class}' not found in classifications.json")
-        for c in s.pickable_classes:
-            if c not in self.class_names:
-                self.problems.append(f"Bottom class '{c}' not found in classifications.json")
+        picks = list(self.settings.pick_classes)
+        order = picks + [c for c in self.class_names if c not in picks]
+        seen: dict[str, int] = {}
+        self.groups: list[GroupView] = []
+        for i, g in enumerate(groups, start=1):
+            seen[g.key] = seen.get(g.key, 0) + 1
+            key = g.key if seen[g.key] == 1 else f"{g.key}-{seen[g.key]}"
+            rows = {}
+            for c in order:
+                fs = tuple(f for f in g.files if classes.get(f) == c)
+                if fs:
+                    rows[c] = fs
+            unsorted = tuple(f for f in g.files if f not in classes)
+            self.groups.append(GroupView(i, key, g.files, rows, unsorted))
+        self.problems = [f"Class '{c}' not found in classifications.json"
+                         for c in picks if c not in self.class_names]
         self._derive()
 
     def reload_if_changed(self) -> bool:
@@ -156,169 +171,148 @@ class DropcamSession:
             raise
 
     # ---- derived state -----------------------------------------------------
-    def _frames(self, st: Station) -> set[str]:
-        return set(st.clipboard_files) | {f for g in st.groups for f in g.files}
-
     def _derive(self) -> None:
-        where = {}
-        for i, st in enumerate(self.stations):
-            for f in self._frames(st):
-                where[f] = i
-        self._station_picks: list[list[dict]] = [[] for _ in self.stations]
+        where = {f: i for i, g in enumerate(self.groups) for f in g.files}
+        picks = set(self.settings.pick_classes)
+        self._bucket: dict[tuple[int, str], list[dict]] = {}
+        self._flagged: dict[int, list[str]] = {}
         self.orphans: list[dict] = []
         for p in self._picks:
             i = where.get(p["file"])
             if i is None:
-                self.orphans.append({"kind": "pick", **p})
+                self.orphans.append(dict(p))
+                continue
+            c = self._classes.get(p["file"])
+            if c in picks:
+                self._bucket.setdefault((i, c), []).append(p)
             else:
-                self._station_picks[i].append(p)
-        keys = {st.key for st in self.stations}
-        self.orphans += [{"kind": "no_usable", "station": k} for k in self._no_usable if k not in keys]
-        self.orphans += [{"kind": "photo", "station": k, "file": f} for k, f in self._photos.items() if k not in keys]
+                self._flagged.setdefault(i, []).append(p["file"])
 
-    def _valid_pick(self, i: int) -> Optional[dict]:
-        ps = self._station_picks[i]
-        if len(ps) == 1 and ps[0]["file"] in self.stations[i].pickable and ps[0]["file"] not in self._knocked:
-            return ps[0]
+    def class_of(self, file: str) -> Optional[str]:
+        return self._classes.get(file)
+
+    def pick_classes_in(self, i: int) -> list[str]:
+        picks = self.settings.pick_classes
+        return [c for c in self.groups[i].rows if c in picks]
+
+    def _valid(self, i: int, cls: str) -> Optional[dict]:
+        b = self._bucket.get((i, cls), [])
+        if len(b) == 1 and b[0]["file"] not in self._knocked:
+            return b[0]
         return None
 
-    def status(self, i: int) -> str:
-        if self._valid_pick(i):
-            return "picked"
-        if not self._station_picks[i] and self.stations[i].key in self._no_usable:
-            return "no_usable"
-        return "unreviewed"
-
-    def pick_of(self, i: int) -> Optional[str]:
-        p = self._valid_pick(i)
+    def pick_of(self, i: int, cls: str) -> Optional[str]:
+        p = self._valid(i, cls)
         return p["file"] if p else None
 
-    def is_auto(self, i: int) -> bool:
-        p = self._valid_pick(i)
+    def is_auto(self, i: int, cls: str) -> bool:
+        p = self._valid(i, cls)
         return bool(p and p.get("auto"))
 
-    def conflicts(self, i: int) -> list[str]:
-        ps = self._station_picks[i]
-        return [p["file"] for p in ps] if len(ps) > 1 else []
+    def conflicts(self, i: int, cls: str) -> list[str]:
+        b = self._bucket.get((i, cls), [])
+        return [p["file"] for p in b] if len(b) > 1 else []
 
     def flagged(self, i: int) -> list[str]:
-        ps = self._station_picks[i]
-        if len(ps) == 1 and self._valid_pick(i) is None:
-            return [ps[0]["file"]]
-        return []
+        return list(self._flagged.get(i, []))
+
+    def none_usable(self, i: int, cls: str) -> bool:
+        return [self.groups[i].key, cls] in self._none
 
     def knocked_out(self, file: str) -> bool:
         return file in self._knocked
 
+    def _resolved(self, i: int, cls: str) -> bool:
+        return self.pick_of(i, cls) is not None or self.none_usable(i, cls)
+
+    def next_unresolved(self, i: int) -> Optional[str]:
+        return next((c for c in self.pick_classes_in(i) if not self._resolved(i, c)), None)
+
+    def status(self, i: int) -> str:
+        need = self.pick_classes_in(i)
+        if not need:
+            return "unreviewed" if self.groups[i].unsorted else "done"
+        done = sum(self._resolved(i, c) for c in need)
+        return "done" if done == len(need) else ("partial" if done else "unreviewed")
+
     def done_count(self) -> int:
-        return sum(self.status(i) != "unreviewed" for i in range(len(self.stations)))
+        return sum(self.status(i) == "done" for i in range(len(self.groups)))
+
+    def suggestion(self, i: int, cls: str, scores: dict) -> Optional[str]:
+        row = [f for f in self.groups[i].rows.get(cls, ()) if f not in self._knocked]
+        return _sharpest(row, scores)
 
     # ---- actions -----------------------------------------------------------
-    def _set_pick(self, i: int, file: Optional[str], auto: bool = False) -> None:
-        st = self.stations[i]
-        frames = self._frames(st)
-        self._picks = [p for p in self._picks if p["file"] not in frames]
+    def _row_of(self, i: int, file: str) -> str:
+        c = self._classes.get(file)
+        if file not in self.groups[i].files or c not in self.settings.pick_classes:
+            what = "unsorted" if c is None else f"'{c}'"
+            raise NotPickable(f"{file} is {what}, not a class picked here")
+        return c
+
+    def _set_pick(self, i: int, cls: str, file: Optional[str], auto: bool = False) -> None:
+        row = set(self.groups[i].rows.get(cls, ()))
+        self._picks = [p for p in self._picks if p["file"] not in row]
         if file is not None:
-            self._picks.append({"file": file, "station": st.key, "auto": auto, "by": self.user,
+            self._picks.append({"file": file, "auto": auto, "by": self.user,
                                 "at": datetime.now().isoformat(timespec="seconds")})
-            if st.key in self._no_usable:
-                self._no_usable.remove(st.key)
+            key = [self.groups[i].key, cls]
+            if key in self._none:
+                self._none.remove(key)
         self._derive()
-
-    def _drop_picks(self, files: set) -> None:
-        """Remove only the picks on these files (other conflict candidates stay)."""
-        self._picks = [p for p in self._picks if p["file"] not in files]
-        self._derive()
-
-    def _check_pickable(self, i: int, file: str) -> None:
-        if file not in self.stations[i].pickable:
-            raise NotPickable(f"{file} is not a bottom frame of this station")
 
     @_transaction
     def pick(self, i: int, file: str) -> None:
-        self._check_pickable(i, file)
+        cls = self._row_of(i, file)
         if file in self._knocked:
             raise NotPickable(f"{file} is knocked out; press U to bring it back first")
-        self._set_pick(i, file)
+        self._set_pick(i, cls, file)
         self.save()
-
-    def _after_knock(self, i: int) -> Optional[str]:
-        if self.pick_of(i) is None and not self._station_picks[i]:
-            left = [f for f in self.stations[i].pickable if f not in self._knocked]
-            if len(left) == 1:
-                self._set_pick(i, left[0], auto=True)
-                return left[0]
-        return None
 
     @_transaction
     def knock_out(self, i: int, file: str) -> Optional[str]:
-        self._check_pickable(i, file)
+        cls = self._row_of(i, file)
         self._knocked.add(file)
-        self._drop_picks({file})
-        auto = self._after_knock(i)
-        self.save()
-        return auto
-
-    @_transaction
-    def knock_out_group(self, i: int, group_key: str) -> Optional[str]:
-        files = [f for g in self.stations[i].groups if g.key == group_key for f in g.files
-                 if f in self.stations[i].pickable]
-        if not files:
-            raise NotPickable(f"Group {group_key} has no bottom frames")
-        self._knocked.update(files)
-        self._drop_picks(set(files))
-        auto = self._after_knock(i)
+        self._picks = [p for p in self._picks if p["file"] != file]
+        self._derive()
+        auto = None
+        if not self._bucket.get((i, cls)):
+            left = [f for f in self.groups[i].rows[cls] if f not in self._knocked]
+            if len(left) == 1:
+                self._set_pick(i, cls, left[0], auto=True)
+                auto = left[0]
         self.save()
         return auto
 
     @_transaction
     def unknock(self, i: int, file: str) -> None:
         self._knocked.discard(file)
-        p = self._valid_pick(i)
-        if p and p.get("auto"):
-            self._set_pick(i, None)
-        self.save()
-
-    @_transaction
-    def mark_no_usable(self, i: int) -> None:
-        self._set_pick(i, None)
-        key = self.stations[i].key
-        if key not in self._no_usable:
-            self._no_usable.append(key)
-        self.save()
-
-    @_transaction
-    def clear(self, i: int) -> None:
-        self._set_pick(i, None)
-        key = self.stations[i].key
-        if key in self._no_usable:
-            self._no_usable.remove(key)
-        self.save()
-
-    @_transaction
-    def set_photo(self, i: int, file: str) -> None:
-        st = self.stations[i]
-        if file not in st.clipboard_files:
-            raise NotPickable(f"{file} is not a clipboard frame of this station")
-        self._photos[st.key] = file
+        cls = self._classes.get(file)
+        if cls and self.is_auto(i, cls):
+            self._set_pick(i, cls, None)
         self._derive()
         self.save()
 
-    def photo(self, i: int, scores: dict) -> Optional[str]:
-        st = self.stations[i]
-        chosen = self._photos.get(st.key)
-        if chosen in st.clipboard_files:
-            return chosen
-        return _sharpest(st.clipboard_files, scores)
+    @_transaction
+    def mark_none_usable(self, i: int, cls: str) -> None:
+        self._set_pick(i, cls, None)
+        key = [self.groups[i].key, cls]
+        if key not in self._none:
+            self._none.append(key)
+        self.save()
 
-    def suggestion(self, i: int, scores: dict) -> Optional[str]:
-        return _sharpest([f for f in self.stations[i].pickable if f not in self._knocked], scores)
+    @_transaction
+    def clear(self, i: int, cls: str) -> None:
+        self._set_pick(i, cls, None)
+        key = [self.groups[i].key, cls]
+        if key in self._none:
+            self._none.remove(key)
+        self.save()
 
     # ---- persistence -------------------------------------------------------
     def save(self) -> None:
-        data = {"version": 1, "settings": asdict(self.settings), "picks": self._picks,
-                "no_usable": self._no_usable, "photos": self._photos,
-                "knocked_out": sorted(self._knocked)}
+        data = {"version": VERSION, "settings": asdict(self.settings), "picks": self._picks,
+                "none_usable": self._none, "knocked_out": sorted(self._knocked)}
         path = self.folder / PICKS_FILE
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
