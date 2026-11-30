@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Run SymSorter from this checkout with the repo's own .venv, whatever shell or conda env is active.
+#
+#   scripts/symsorter                     # open the GUI
+#   scripts/symsorter gui [GUI options]   # e.g. scripts/symsorter gui --slice-project ~/slices/slices_r01
+#   scripts/symsorter <command> [...]     # any CLI command, e.g. scripts/symsorter outline-merge-drafts --help
+#
+# It always runs the code of the branch that is checked out here (PYTHONPATH = repo root), so a
+# stale non-editable install in the venv cannot hide new commands. Symlink it onto your PATH to use it
+# from anywhere:  ln -s "$PWD/scripts/symsorter" ~/bin/ss
+set -euo pipefail
+
+# Find the repo root, following a symlink to this script.
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do
+  dir="$(cd -P "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  [[ "$src" != /* ]] && src="$dir/$src"
+done
+repo="$(cd -P "$(dirname "$src")/.." && pwd)"
+
+py="$repo/.venv/bin/python"
+if [ ! -x "$py" ]; then
+  echo "symsorter: no venv at $repo/.venv" >&2
+  echo "  make one:  cd '$repo' && python3 -m venv .venv && .venv/bin/pip install -e ." >&2
+  exit 1
+fi
+
+branch="$(git -C "$repo" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
+commit="$(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo '?')"
+echo "symsorter: $repo ($branch @ $commit)" >&2
+
+# Keep conda / other envs from leaking into this Python.
+unset PYTHONHOME CONDA_PREFIX CONDA_DEFAULT_ENV VIRTUAL_ENV
+export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
+export PATH="$repo/.venv/bin:$PATH"
+
+if [ $# -eq 0 ] || [ "$1" = gui ]; then
+  [ $# -gt 0 ] && shift
+  exec "$py" -m symsorter.gui "$@"
+fi
+exec "$py" -m symsorter.cli "$@"

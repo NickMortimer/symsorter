@@ -43,6 +43,19 @@ symsorter --help
 symsorter-gui
 ```
 
+### Starting SymSorter with the right environment
+
+`scripts/symsorter` runs this checkout with its own `.venv`, whatever shell or conda env is active,
+and always uses the code of the checked-out branch (so new commands appear after `git pull` without
+reinstalling). It prints the branch and commit it is running.
+
+```bash
+scripts/symsorter                                          # GUI
+scripts/symsorter gui --slice-project ~/slices/slices_r01  # GUI with options
+scripts/symsorter outline-merge-drafts --help              # any CLI command
+ln -s "$PWD/scripts/symsorter" ~/bin/ss                    # optional: 'ss' from anywhere
+```
+
 ## Quick Start
 
 ### Workflow A: Classify a Folder of Images
