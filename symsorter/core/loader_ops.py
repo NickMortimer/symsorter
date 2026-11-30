@@ -87,7 +87,7 @@ class LoaderOpsMixin:
             print("Background loading complete - all images loaded")
 
     def clear_thumbnail_cache(self):
-        """Forget thumbnails of the previous folder (cache keys are bare filenames)."""
+        """Forget thumbnails and masters of the previous folder (keys are bare filenames)."""
         if hasattr(self, "_cache"):
             self._cache.clear()
         elif hasattr(self, "image_cache"):
@@ -124,66 +124,52 @@ class LoaderOpsMixin:
                 tip = f"File: {display_name}\nClass: Unallocated"
             item.setToolTip(tip)
 
-    def reload_images_with_new_size(self):
-        """Reload all images after a thumbnail-size change (clears old-size cache)."""
+    def _rebuild_icons_after_change(self):
+        """Size/crop/overlay changed: drop derived icons, keep masters, redraw at once.
+
+        Rows whose master is cached are re-derived immediately (a fraction of a millisecond
+        each); only rows never decoded show a placeholder and go to the workers.
+        """
         if not self.model.rowCount():
             return
         self.stop_background_loading()
-        # Purge processed-thumbnail cache (wrong size) but keep raw image cache
-        if hasattr(self, "_cache"):
-            self._cache.image_cache.clear()
-            self._cache.cache_access_order = [
-                k for k in self._cache.cache_access_order
-                if not isinstance(k, tuple)
-            ]
+        cache = getattr(self, "_cache", None)
+        if cache is not None and hasattr(cache, "clear_icons"):
+            cache.clear_icons()
+        elif cache is not None:
+            cache.image_cache.clear()
         elif hasattr(self, "image_cache"):
             self.image_cache.clear()
-        # Reset all item icons to keep placeholder in sync with new grid size
-        ph = getattr(self, "placeholder_icon", None)
-        if ph:
-            for row in range(self.model.rowCount()):
-                item = self.model.item(row)
-                if item:
-                    item.setIcon(ph)
-        # Clear loaded-index set so images get re-dispatched at new size
-        self.loaded_images.clear()
-        # Stop stale workers
         for w in self.active_workers:
             w.stop()
         self.active_workers.clear()
         self.thread_pool.clear()
-        # Restart loading
+        derive = getattr(self, "_get_icon_from_cache_or_raw", None)
+        ph = getattr(self, "placeholder_icon", None)
+        have = set()
+        for row in range(self.model.rowCount()):
+            item = self.model.item(row)
+            if not item:
+                continue
+            fn = item.data(Qt.UserRole)
+            icon = derive(fn) if derive and isinstance(fn, str) else None
+            if icon:
+                item.setIcon(icon)
+                have.add(row)
+            elif ph:
+                item.setIcon(ph)
+        self.loaded_images.clear()
+        self.loaded_images.update(have)
         self.load_visible_images()
+
+    def reload_images_with_new_size(self):
+        """Thumbnail size changed: re-derive icons from cached masters (no disk for seen frames)."""
+        self._rebuild_icons_after_change()
 
     def reload_images_with_new_crop(self):
-        """Reload all images after a crop change (clears processed-thumbnail cache)."""
-        if not self.model.rowCount():
-            return
-        self.stop_background_loading()
-        # Purge processed-thumbnail cache (wrong crop) but keep raw image cache
-        if hasattr(self, "_cache"):
-            self._cache.image_cache.clear()
-            self._cache.cache_access_order = [
-                k for k in self._cache.cache_access_order
-                if not isinstance(k, tuple)
-            ]
-        elif hasattr(self, "image_cache"):
-            self.image_cache.clear()
-        # Reset icons so new crop is shown
-        ph = getattr(self, "placeholder_icon", None)
-        if ph:
-            for row in range(self.model.rowCount()):
-                item = self.model.item(row)
-                if item:
-                    item.setIcon(ph)
-        self.loaded_images.clear()
-        for w in self.active_workers:
-            w.stop()
-        self.active_workers.clear()
-        self.thread_pool.clear()
-        self.load_visible_images()
+        """Crop changed: masters are per crop, so frames not seen at this crop are decoded."""
+        self._rebuild_icons_after_change()
 
-    # Alias used by crop handlers in view_controls
     def reload_visible_images(self):
         self.reload_images_with_new_crop()
 
