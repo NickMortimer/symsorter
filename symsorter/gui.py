@@ -7,8 +7,24 @@ from pathlib import Path
 from PySide6.QtWidgets import QApplication
 from .image_browser import ImageBrowser
 
+def _install_stack_dump():
+    """`kill -USR1 <pid>` writes every thread's Python stack to <tmp>/symsorter-stacks-<pid>.txt
+    (for diagnosing a stuck GUI; costs nothing until the signal arrives)."""
+    try:
+        import faulthandler
+        import os
+        import signal
+        import tempfile
+        path = os.path.join(tempfile.gettempdir(), f"symsorter-stacks-{os.getpid()}.txt")
+        faulthandler.register(signal.SIGUSR1, file=open(path, "w"), all_threads=True)
+        print(f"symsorter: stack dump on SIGUSR1 -> {path}")
+    except Exception:  # noqa: BLE001 - diagnostics must never stop the app
+        pass
+
+
 def main():
     """Main entry point for SymSorter GUI"""
+    _install_stack_dump()
     try:
         parser = argparse.ArgumentParser(prog="symsorter-gui", add_help=False)
         parser.add_argument("--slice-project", type=Path, default=None)
