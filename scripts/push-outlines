@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Copy thumb outline JSONs from this laptop up to the training folder on deepthinker's RAID.
+#
+#   push-outlines        # show what would be sent (dry run)
+#   push-outlines go     # send it
+#
+# The laptop is the master copy of outlines. Only *_224px.json sidecars are sent, never images.
+# -u: a file that is newer on deepthinker is left alone. Nothing is ever deleted on deepthinker.
+#
+# Settings (environment variables):
+#   SLICES_HOST      ssh host alias for deepthinker   (default: deepthinker; Nick's laptop uses 'deep')
+#   OUTLINES_SRC     training folder on this laptop   (default: /Volumes/turtle_apfs/training)
+#   OUTLINES_DEST    training folder on deepthinker   (default: the RAID symsorter training folder)
+set -euo pipefail
+
+host="${SLICES_HOST:-deepthinker}"
+src="${OUTLINES_SRC:-/Volumes/turtle_apfs/training}"
+dest="${OUTLINES_DEST:-/mnt/raid/fielddata1/Nick/turtle_stuff/symsorter/eb4bcf2a-d4f7-4a87-a71c-37c6c577e378/training}"
+
+for d in deep surface; do
+  [ -d "$src/$d" ] || { echo "push-outlines: $src/$d not found (is the drive mounted?)" >&2; exit 1; }
+done
+ssh "$host" "test -d '$dest/deep' && test -w '$dest/deep'" \
+  || { echo "push-outlines: $host:$dest/deep missing or not writable (is the RAID mounted? try 'sudo ~/.local/bin/raid-up')" >&2; exit 1; }
+
+mode="${1:-dry}"
+flags=(-azu --itemize-changes --include='*/' --include='*_224px.json' --exclude='*')
+case "$mode" in
+  dry) flags+=(--dry-run); echo "push-outlines: dry run (use 'push-outlines go' to send)" ;;
+  go) ;;
+  *) echo "usage: push-outlines [go]" >&2; exit 2 ;;
+esac
+
+out="$(rsync "${flags[@]}" "$src/deep" "$src/surface" "$host:$dest/")"
+printf '%s\n' "$out" | grep '_224px.json' || true
+echo "push-outlines: $(printf '%s\n' "$out" | grep -c '_224px.json' || true) outline files $([ "$mode" = go ] && echo sent || echo 'would be sent')"

@@ -281,12 +281,19 @@ fetches `sealed_surveys.txt` and `dropped_surveys.txt`).
 
 The training thumbs and `thumb_roi.csv` already live on deepthinker's RAID, in the training
 folder (`$T` below). The laptop is the master copy of the outlines while you work, so push them
-first; `-u` never overwrites a newer file on the RAID:
+first with `scripts/push-outlines`. It sends only the `*_224px.json` sidecars, never overwrites a
+newer file on the RAID (`-u`), never deletes anything, and is a dry run unless you add `go`:
+
+```bash
+SLICES_HOST=deep scripts/push-outlines      # show what would be sent
+SLICES_HOST=deep scripts/push-outlines go   # send it
+```
+
+`OUTLINES_SRC` (default `/Volumes/turtle_apfs/training`) and `OUTLINES_DEST` (default the RAID
+training folder, `$T` below) override the two ends.
 
 ```bash
 T=/mnt/raid/fielddata1/Nick/turtle_stuff/symsorter/eb4bcf2a-d4f7-4a87-a71c-37c6c577e378/training
-rsync -au --itemize-changes --include='*/' --include='*_224px.json' --exclude='*' \
-  /Volumes/turtle_apfs/training/deep /Volumes/turtle_apfs/training/surface deep:$T/
 ```
 
 On deepthinker (run from a folder outside the repos, e.g. `~/proj/slices/sam`, so the SAM
