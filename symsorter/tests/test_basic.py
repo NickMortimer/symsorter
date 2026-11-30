@@ -34,9 +34,9 @@ def test_load_existing_embeddings():
         np.savez_compressed(temp_path, embeddings=embeddings, filenames=filenames)
         
         # Test loading
-        loaded_embeddings = load_existing_embeddings(Path(temp_path))
+        loaded_embeddings, dimensions, metadata = load_existing_embeddings(Path(temp_path))
         
-        assert len(loaded_embeddings) == 5
+        assert len(loaded_embeddings) == 5 and dimensions == {} and metadata == {}
         assert 'img1.jpg' in loaded_embeddings
         assert loaded_embeddings['img1.jpg'].shape == (512,)
     
@@ -50,9 +50,7 @@ def test_load_nonexistent_embeddings():
     from symsorter.clip_encode import load_existing_embeddings
     
     non_existent_path = Path("/tmp/does_not_exist.npz")
-    embeddings = load_existing_embeddings(non_existent_path)
-    
-    assert embeddings == {}
+    assert load_existing_embeddings(non_existent_path) == ({}, {}, {})
 
 @pytest.mark.skipif(not os.environ.get('GUI_TESTS'), reason="GUI tests disabled")
 def test_image_browser_import():
@@ -64,3 +62,14 @@ def test_cli_import():
     """Test that CLI module can be imported"""
     from symsorter.cli import main
     assert callable(main)
+
+
+def test_symsorter_encode_entry_point_runs(monkeypatch, capsys):
+    """pyproject's symsorter-encode script points at symsorter.cli:encode_command."""
+    import sys
+    from symsorter.cli import encode_command
+    monkeypatch.setattr(sys, "argv", ["symsorter-encode", "--help"])
+    with pytest.raises(SystemExit) as exit_info:
+        encode_command()
+    assert exit_info.value.code == 0
+    assert "--model-type" in capsys.readouterr().out

@@ -128,7 +128,7 @@ def similarity(
     
     try:
         # Load embeddings
-        embeddings = load_existing_embeddings(embeddings_file)
+        embeddings, _, _ = load_existing_embeddings(embeddings_file)
         if not embeddings:
             typer.echo(f"❌ No embeddings found in {embeddings_file}")
             raise typer.Exit(1)
@@ -547,6 +547,11 @@ def remap_npz(
 def main():
     """Main entry point for symsorter CLI"""
     app()
+
+
+def encode_command():
+    """Entry point for the standalone ``symsorter-encode`` script (same as ``symsorter encode``)."""
+    typer.run(encode)
 
 if __name__ == "__main__":
     main()
