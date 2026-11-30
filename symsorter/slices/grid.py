@@ -29,7 +29,7 @@ class GridSearch:
 
     def __init__(self, size: int, tile: int = TILE_PX, overlap: int = OVERLAP_PX) -> None:
         self.tiles = grid_tiles(size, tile, overlap)
-        self.current: Optional[int] = 0
+        self.current: Optional[int] = None  # start on the whole slice; Tab -> tile 0
         self.seen: Set[int] = set()
         self._last = 0
 

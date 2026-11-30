@@ -24,6 +24,8 @@ def test_other_sizes_keep_overlap_and_end_flush():
 
 def test_step_cycles_through_tiles_then_overview():
     g = GridSearch(624)
+    assert g.current is None
+    g.step(1)
     assert g.current == 0
     for want in range(1, 9):
         g.step(1)
@@ -40,17 +42,19 @@ def test_step_cycles_through_tiles_then_overview():
 
 def test_seen_and_done():
     g = GridSearch(624)
+    g.mark_seen()  # overview marks nothing
     assert not g.done and g.count_seen == 0
     for _ in range(9):
-        g.mark_seen()
         g.step(1)
-    assert g.current is None
-    g.mark_seen()  # overview marks nothing
+        g.mark_seen()
+    assert g.current == 8
     assert g.done and g.count_seen == 9
 
 
 def test_toggle_overview_returns_to_tile():
     g = GridSearch(624)
+    g.toggle_overview()
+    assert g.current == 0
     g.step(1); g.step(1)
     g.toggle_overview()
     assert g.current is None

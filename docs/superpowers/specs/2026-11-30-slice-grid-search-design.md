@@ -6,7 +6,7 @@ slice means the same thing every time. Definition of done: every grid tile has b
 **Design (approved 2026-11-30).**
 - Each slice is covered by 224 px tiles in reading order. 624 is not a multiple of 224, so tiles
   overlap (624: 3×3 at offsets 0/200/400, 24 px overlap). Positions come from a pure function.
-- A slice opens zoomed on tile 1. Tab = next tile, Shift+Tab = previous. Tab past the last tile
+- A slice opens on the whole slice (changed at Nick's request after first try); the first Tab zooms to tile 1. Tab = next tile, Shift+Tab = previous. Tab past the last tile
   zooms out to the whole slice; G toggles whole-slice view / current tile.
 - A tile counts as seen only once it has been shown with the image loaded. Seen tiles are shaded,
   the current tile is outlined, the title shows tile k/9 and seen n/9.

@@ -374,10 +374,13 @@ def test_gui_main_passes_survey_roots(monkeypatch):
 
 
 # -- grid search ---------------------------------------------------------------
-def test_grid_opens_on_first_tile_and_marks_it_seen(qapp, session):
+def test_grid_opens_on_whole_slice_and_tab_enters_tile_1(qapp, session):
     dlg = dialog(session, grid_required=True)
     g = dlg._grid
-    assert g.current == 0 and g.seen == {0} and len(g.tiles) == 9
+    assert g.current is None and g.seen == set() and len(g.tiles) == 9
+    assert "whole slice" in dlg.windowTitle() and "seen 0/9" in dlg.windowTitle()
+    QTest.keyClick(dlg.canvas, Qt.Key_Tab)
+    assert g.current == 0 and g.seen == {0}
     # crop starts at (64, 64) in view pixels; tile 0 is its top-left 224 square
     assert dlg.canvas._grid[0] == (64, 64, 288, 288)
     assert dlg.canvas._grid[8] == (464, 464, 688, 688)
@@ -387,8 +390,8 @@ def test_grid_opens_on_first_tile_and_marks_it_seen(qapp, session):
 def test_complete_refused_until_every_tile_seen(qapp, session):
     dlg = dialog(session, grid_required=True)
     QTest.keyClick(dlg, Qt.Key_C)
-    assert session.status(0) is None and "Grid search: 1/9" in dlg.status_label.text()
-    for _ in range(7):
+    assert session.status(0) is None and "Grid search: 0/9" in dlg.status_label.text()
+    for _ in range(8):
         QTest.keyClick(dlg.canvas, Qt.Key_Tab)
     assert dlg._grid.current == 7
     QTest.keyClick(dlg, Qt.Key_C)
@@ -397,19 +400,19 @@ def test_complete_refused_until_every_tile_seen(qapp, session):
     assert dlg._grid.done
     QTest.keyClick(dlg, Qt.Key_C)
     assert session.status(0) == "complete" and session.index == 1
-    assert dlg._grid.current == 0 and dlg._grid.seen == {0}  # next slice starts fresh
+    assert dlg._grid.current is None and dlg._grid.seen == set()  # next slice starts fresh
 
 
 def test_shift_tab_goes_back_and_g_toggles_whole_slice(qapp, session):
     dlg = dialog(session, grid_required=True)
     QTest.keyClick(dlg.canvas, Qt.Key_Tab, Qt.ShiftModifier)
-    assert dlg._grid.current is None and "whole slice" in dlg.windowTitle()
-    QTest.keyClick(dlg.canvas, Qt.Key_Backtab)
     assert dlg._grid.current == 8
+    QTest.keyClick(dlg.canvas, Qt.Key_Backtab)
+    assert dlg._grid.current == 7
     QTest.keyClick(dlg, Qt.Key_G)
-    assert dlg._grid.current is None
+    assert dlg._grid.current is None and "whole slice" in dlg.windowTitle()
     QTest.keyClick(dlg, Qt.Key_G)
-    assert dlg._grid.current == 8 and dlg._grid.seen == {0, 8}
+    assert dlg._grid.current == 7 and dlg._grid.seen == {7, 8}
 
 
 def test_reject_and_skip_not_gated(qapp, session, monkeypatch):
@@ -424,12 +427,12 @@ def test_reject_and_skip_not_gated(qapp, session, monkeypatch):
 def test_recentre_resets_seen_tiles(qapp, session):
     session.set_polygons(session.polygons() + [CROSSING])
     dlg = dialog(session, grid_required=True)
-    for _ in range(8):
+    for _ in range(9):
         QTest.keyClick(dlg.canvas, Qt.Key_Tab)
     assert dlg._grid.done
     QTest.keyClick(dlg, Qt.Key_R)
     assert session.position() == (796, 1733)
-    assert dlg._grid.seen == {0} and not dlg._grid.done
+    assert dlg._grid.seen == set() and dlg._grid.current is None
 
 
 def test_leave_prompt_save_as_complete_is_gated(qapp, tmp_path, monkeypatch):
@@ -448,16 +451,19 @@ def test_leave_prompt_save_as_complete_is_gated(qapp, tmp_path, monkeypatch):
 def test_async_tile_not_seen_until_image_arrives(qapp, session):
     dlg = SliceReviewDialog(session)
     dlg.show_current()
-    assert dlg._grid.seen == set()
     QTest.keyClick(dlg.canvas, Qt.Key_Tab)  # ignored while loading
-    assert dlg._grid.current == 0
+    assert dlg._grid.current is None
     _wait_for_image(qapp, dlg)
-    assert dlg._grid.seen == {0}
+    QTest.keyClick(dlg.canvas, Qt.Key_Tab)
+    assert dlg._grid.current == 0 and dlg._grid.seen == {0}
 
 
 def test_tab_zooms_canvas_onto_tile(qapp, session):
     dlg = dialog(session, grid_required=True)
     dlg.canvas.resize(700, 700)
+    c0 = dlg.canvas
+    assert c0._img_to_widget(64, 64).x() >= 0 and c0._img_to_widget(688, 64).x() <= 700
+    QTest.keyClick(dlg.canvas, Qt.Key_Tab)
     QTest.keyClick(dlg.canvas, Qt.Key_Tab)  # tile 2: x 264..488 in view pixels
     c = dlg.canvas
     left, right = c._img_to_widget(264, 64).x(), c._img_to_widget(488, 64).x()
