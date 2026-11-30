@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from symsorter.outline.backends import load_sam_model, sam_polygon
+from symsorter.slices.grid import GridSearch
 from symsorter.slices.geometry import sam_window, to_frame, to_view, view_rect
 from symsorter.slices.session import (
     LocalSettings, ReviewSession, SaveRefused, load_local, save_local, validate_local,
@@ -25,15 +26,16 @@ from symsorter.ui.outline_dialog import OutlineCanvas
 
 _CACHE_SIZE = 4
 _KEYS = {Qt.Key_C: "_complete", Qt.Key_X: "_reject", Qt.Key_Space: "_skip",
-         Qt.Key_N: "_next", Qt.Key_P: "_prev", Qt.Key_R: "_recentre", Qt.Key_A: "_adopt",
+         Qt.Key_N: "_next", Qt.Key_P: "_prev", Qt.Key_R: "_recentre", Qt.Key_A: "_adopt", Qt.Key_G: "_toggle_overview",
          Qt.Key_Delete: "delete_selected", Qt.Key_Backspace: "delete_selected"}
 _SAVE_KEYS = (Qt.Key_C, Qt.Key_X, Qt.Key_Space)
 _TOOL_KEYS = {Qt.Key_E: "edit", Qt.Key_L: "lasso", Qt.Key_S: "point", Qt.Key_D: "delete",
               Qt.Key_H: "view"}
 _TOOLS = [("Edit", "edit"), ("Add point", "add_point"), ("Lasso (-pts)", "lasso"),
           ("Eraser", "eraser"), ("SAM +", "point"), ("Del poly", "delete"), ("Pan", "view")]
-HELP = ("C complete · X reject · Space skip · N next · P prev · R re-centre · "
-        "A adopt neighbours · E/L/S/D/H tools")
+HELP = ("Tab / Shift+Tab next / previous tile · G whole slice · C complete (after every tile) · "
+        "X reject · Space skip · N next · P prev · R re-centre · A adopt neighbours · "
+        "E/L/S/D/H tools")
 
 
 def _load_crop(path: str, rect: tuple) -> QImage:
@@ -66,8 +68,12 @@ class _Load(QRunnable):
 
 class SliceReviewDialog(QDialog):
     def __init__(self, session: ReviewSession, parent=None, *, load_async: bool = True,
-                 sam_model: str = "sam_b.pt", device: Optional[str] = None) -> None:
+                 sam_model: str = "sam_b.pt", device: Optional[str] = None,
+                 grid_required: bool = True) -> None:
         super().__init__(parent)
+        self.grid_required = grid_required
+        self._grid: Optional[GridSearch] = None
+        self._grid_key: Optional[tuple] = None
         self.session, self._load_async = session, load_async
         self.sam_model_name, self.device, self._sam = sam_model, device, None
         self._polys: list[dict[str, Any]] = []
@@ -115,6 +121,7 @@ class SliceReviewDialog(QDialog):
         nav = QHBoxLayout()
         for text, slot in (("Complete (C)", "_complete"), ("Reject (X)", "_reject"),
                            ("Skip (Space)", "_skip"), ("Prev (P)", "_prev"),
+                           ("◀ Tile", "_prev_tile"), ("Tile ▶ (Tab)", "_next_tile"),
                            ("Next (N)", "_next"), ("Re-centre (R)", "_recentre"),
                            ("Adopt (A)", "_adopt"), ("Settings…", "_edit_settings")):
             b = QPushButton(text)
@@ -159,7 +166,7 @@ class SliceReviewDialog(QDialog):
             self.session.discard_changes()
             return True
         if choice == "save":
-            if self._save_blocked():
+            if self._save_blocked() or self._grid_blocked():
                 return False
             try:
                 self.session.save("complete")
@@ -178,6 +185,9 @@ class SliceReviewDialog(QDialog):
         self._shown_key = None
         x0, y0 = s.position()
         self._view = view_rect(x0, y0, cur.size, s.project.margin_px, cur.frame_wh)
+        key_grid = (cur.slice_id, x0, y0, cur.size)
+        if key_grid != self._grid_key:  # new slice or re-centred: the tiles moved, start again
+            self._grid, self._grid_key = GridSearch(cur.size), key_grid
         self._update_title()
         self._polys = [{"label": "turtle", "points": p, "flags": {}, "shape_type": "polygon"}
                        for p in (to_view(q, self._view) for q in s.polygons())]
@@ -187,6 +197,7 @@ class SliceReviewDialog(QDialog):
             self.canvas.set_message(f"{lk.problem or 'frame missing'}: {cur.frame_stem}")
             self.canvas.set_crop_rect(None)
             self.canvas.set_overlays([])
+            self.canvas.set_grid([], None, set())
             return
         v = self._view
         self.canvas.set_crop_rect((x0 - v[0], y0 - v[1], x0 - v[0] + cur.size, y0 - v[1] + cur.size))
@@ -206,6 +217,7 @@ class SliceReviewDialog(QDialog):
             self.canvas.set_message("Loading…" if self._load_async else "frame unreadable")
             if self._load_async:
                 self._start(key, str(lk.path), v)
+        self._apply_grid(zoom=refit)
         if self._load_async:
             self._prefetch()
 
@@ -257,13 +269,73 @@ class SliceReviewDialog(QDialog):
         v = self._view
         self._push(QPixmap.fromImage(img), v[2] - v[0], v[3] - v[1], True)
         self._shown_key = key
+        self._apply_grid(zoom=True)
+
+    # -- grid search ----------------------------------------------------
+    def _image_shown(self) -> bool:
+        return self._shown_key is not None and self._shown_key == self._want
+
+    def _apply_grid(self, zoom: bool) -> None:
+        """Draw the tiles, mark the current one seen if the image is up, and zoom to it."""
+        g = self._grid
+        if g is None:
+            return
+        x0, y0 = self.session.position()
+        cx, cy = x0 - self._view[0], y0 - self._view[1]
+        tiles = [(cx + l, cy + t, cx + r, cy + b) for l, t, r, b in g.tiles]
+        if self._image_shown():
+            g.mark_seen()
+        self.canvas.set_grid(tiles, g.current, g.seen)
+        if zoom and self._image_shown():
+            size = self.session.current.size
+            rect = tiles[g.current] if g.current is not None else (cx, cy, cx + size, cy + size)
+            self.canvas.zoom_to_rect(*rect)
+        self._update_title()
+
+    def _tile_step(self, d: int) -> None:
+        if self._grid is None or not self._image_shown():
+            return
+        self._grid.step(d)
+        self._apply_grid(zoom=True)
+
+    def _next_tile(self) -> None:
+        self._tile_step(1)
+
+    def _prev_tile(self) -> None:
+        self._tile_step(-1)
+
+    def _toggle_overview(self) -> None:
+        if self._grid is None or not self._image_shown():
+            return
+        self._grid.toggle_overview()
+        self._apply_grid(zoom=True)
+
+    def focusNextPrevChild(self, next: bool) -> bool:  # noqa: N802,A002
+        """Tab / Shift+Tab step through grid tiles instead of moving keyboard focus."""
+        self._tile_step(1 if next else -1)
+        return True
+
+    def _grid_blocked(self) -> bool:
+        """True (with a status message) if completing now would skip unseen grid tiles."""
+        g = self._grid
+        if not self.grid_required or g is None or g.done:
+            return False
+        if self.session.lookup().problem is not None:
+            return False  # the session refuses with its own message
+        self._set_status(f"Grid search: {g.count_seen}/{len(g.tiles)} tiles seen. "
+                         "Tab through every tile before completing.")
+        return True
 
     def _update_title(self) -> None:
         s = self.session
         p = s.progress()
         done = p["complete"] + p["reject"] + p["skip"]
+        g = self._grid
+        grid = "" if g is None else (
+            f" · {'whole slice' if g.current is None else f'tile {g.current + 1}/{len(g.tiles)}'}"
+            f" · seen {g.count_seen}/{len(g.tiles)}")
         self.setWindowTitle(
-            f"{s.project.project_id} · slice {s.index + 1}/{p['total']} · "
+            f"{s.project.project_id} · slice {s.index + 1}/{p['total']}{grid} · "
             f"{s.status() or 'unreviewed'} · complete {p['complete']} · reject {p['reject']} · "
             f"skip {p['skip']} · unreviewed {p['unreviewed']} · missing {p['missing']}")
         self.title_label.setText(self.windowTitle())
@@ -339,6 +411,8 @@ class SliceReviewDialog(QDialog):
         self._set_status(f"Saved {status}." + ("" if moved else " No more unreviewed slices."))
 
     def _complete(self) -> None:
+        if self._save_blocked() or self._grid_blocked():
+            return
         self._save("complete")
 
     def _skip(self) -> None:

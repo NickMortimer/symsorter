@@ -130,6 +130,9 @@ class OutlineCanvas(QWidget):
         self._selected: int | None = None
         self._overlays: list[list[list[float]]] = []
         self._crop_rect: tuple[float, float, float, float] | None = None
+        self._grid: list[tuple[float, float, float, float]] = []
+        self._grid_current: int | None = None
+        self._grid_seen: set[int] = set()
         self._message: str | None = None
 
         self._zoom = 1.0
@@ -201,6 +204,26 @@ class OutlineCanvas(QWidget):
     def set_crop_rect(self, rect: tuple[float, float, float, float] | None) -> None:
         """Store a dashed crop rectangle (l, t, r, b) in image pixels and repaint."""
         self._crop_rect = rect
+        self.update()
+
+    def set_grid(self, tiles: list[tuple[float, float, float, float]],
+                 current: int | None, seen: set[int]) -> None:
+        """Grid-search tiles (l, t, r, b) in image pixels: seen ones shaded, current outlined."""
+        self._grid, self._grid_current, self._grid_seen = list(tiles), current, set(seen)
+        self.update()
+
+    def zoom_to_rect(self, left: float, top: float, right: float, bottom: float,
+                     pad: float = 12.0) -> None:
+        """Fit the image rect (plus ``pad`` image pixels) to the widget."""
+        if self.width() < 2 or self.height() < 2:
+            return
+        rect = [[left - pad, top - pad], [right + pad, top - pad],
+                [right + pad, bottom + pad], [left - pad, bottom + pad]]
+        z, ox, oy = fit_view(view_w=float(self.width()), view_h=float(self.height()),
+                             img_w=float(self._img_w), img_h=float(self._img_h),
+                             polygons=[{"points": rect}], pad_frac=0.0)
+        self._zoom, self._ox, self._oy = z, ox, oy
+        self._fit_pending = False
         self.update()
 
     def set_message(self, text: str | None) -> None:
@@ -319,6 +342,17 @@ class OutlineCanvas(QWidget):
                     self._img_to_widget(right, bottom),
                 ).normalized()
             )
+
+        for i, (left, top, right, bottom) in enumerate(self._grid):
+            r = QRectF(self._img_to_widget(left, top), self._img_to_widget(right, bottom)).normalized()
+            if i in self._grid_seen and i != self._grid_current:
+                painter.fillRect(r, QColor(80, 200, 120, 40))
+            if i == self._grid_current:
+                painter.setPen(QPen(QColor(255, 215, 0, 230), 2.5))
+            else:
+                painter.setPen(QPen(QColor(200, 200, 210, 70), 1.0))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(r)
 
         for i, shape in enumerate(self._polygons):
             pts = shape.get("points") or []
