@@ -1,3 +1,4 @@
+import bisect
 import os
 from PySide6.QtCore import Qt
 
@@ -37,6 +38,7 @@ class AssignmentOpsMixin:
 
     def hide_classified_images(self, indexes):
         hidden_count = 0
+        removed_rows = []
         current_filter = self.class_filter_combo.currentText()
         for index in sorted(indexes, key=lambda x: x.row(), reverse=True):
             filename = index.data(Qt.UserRole)
@@ -55,6 +57,7 @@ class AssignmentOpsMixin:
             if should_hide:
                 if filename in self.image_files:
                     self.image_files.remove(filename)
+                removed_rows.append(index.row())
                 self.model.removeRow(index.row())
                 hidden_count += 1
             else:
@@ -65,4 +68,9 @@ class AssignmentOpsMixin:
                     item.setToolTip(tip)
 
         if hidden_count > 0:
-            self.loaded_images = set(i for i in self.loaded_images if i < len(self.loaded_images))
+            # loaded_images holds row indices: drop removed rows and shift the rest up
+            removed = sorted(removed_rows)
+            shifted = {r - bisect.bisect_left(removed, r) for r in self.loaded_images
+                       if r not in set(removed)}
+            self.loaded_images.clear()
+            self.loaded_images.update(shifted)
