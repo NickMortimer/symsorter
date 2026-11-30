@@ -33,8 +33,20 @@ class AssignmentOpsMixin:
             self.update_window_title()
             self.start_auto_backup()
 
-        self.hide_classified_images(indexes)
+        hidden = self.hide_classified_images(indexes)
         self.update_model_with_categories()
+        self._report_assignment(assigned_count, class_name, hidden)
+
+    def _report_assignment(self, count, class_name, hidden):
+        """Say what happened: in views that keep sorted frames nothing else changes on screen."""
+        bar = self.statusBar() if hasattr(self, "statusBar") else None
+        if bar is None or not count:
+            return
+        msg = f"Assigned {count} → {class_name}"
+        if not hidden:
+            msg += (" · frames stay in this view; switch the filter to Unallocated to hide "
+                    "sorted frames, or press L to show class labels")
+        bar.showMessage(msg, 8000)
 
     def hide_classified_images(self, indexes):
         hidden_count = 0
@@ -74,3 +86,4 @@ class AssignmentOpsMixin:
                        if r not in set(removed)}
             self.loaded_images.clear()
             self.loaded_images.update(shifted)
+        return hidden_count
