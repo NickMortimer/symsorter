@@ -48,7 +48,8 @@ class LoaderOpsMixin:
         for i in to_load:
             file_path = os.path.join(self.folder, self.image_files[i])
             worker = ImageLoadWorker(i, file_path, self.icon_size, self.crop_size, cache_manager=self)
-            worker.signals.imageLoaded.connect(self.update_image)
+            worker.signals.imageLoaded.connect(
+                lambda idx, icon, fp=file_path: self.on_worker_image(idx, icon, fp))
             worker.signals.error.connect(self.handle_worker_error)
             self.active_workers.append(worker)
             self.thread_pool.start(worker)
@@ -84,6 +85,24 @@ class LoaderOpsMixin:
         else:
             self.stop_background_loading()
             print("Background loading complete - all images loaded")
+
+    def clear_thumbnail_cache(self):
+        """Forget thumbnails of the previous folder (cache keys are bare filenames)."""
+        if hasattr(self, "_cache"):
+            self._cache.clear()
+        elif hasattr(self, "image_cache"):
+            self.image_cache.clear()
+
+    def on_worker_image(self, index, icon, file_path):
+        """Apply a worker's thumbnail only if that row still shows the same file (a re-sort may
+        have moved it while the worker was decoding)."""
+        if index >= self.model.rowCount():
+            return
+        item = self.model.item(index)
+        fn = item.data(Qt.UserRole) if item else None
+        if fn is None or os.path.basename(str(fn)) != os.path.basename(str(file_path)):
+            return
+        self.update_image(index, icon)
 
     def update_image(self, index, icon):
         if index >= self.model.rowCount():
@@ -319,6 +338,7 @@ class LoaderOpsMixin:
             return
 
         # stop workers / clear pools if present
+        self.clear_thumbnail_cache()
         if hasattr(self, "model"):
             self.model.clear()
         if hasattr(self, "loaded_images"):

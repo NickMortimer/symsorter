@@ -83,7 +83,7 @@ class ViewControlsMixin:
             if not it or it.data(FILLER_ROLE):
                 continue
             fn = it.data(Qt.UserRole)
-            if not fn or fn in loaded:
+            if not fn or row in loaded:  # loaded_images holds row indices
                 continue
             it.setIcon(self.placeholder_icon)
 
@@ -93,11 +93,16 @@ class ViewControlsMixin:
         if not view:
             return
 
-        # Keep placeholder in sync with current size
-        self.update_placeholder_icon()
-        self.refresh_placeholder_icons()
-
         base_icon = int(getattr(self, "icon_size", 128))
+        # Thumbnails only need rebuilding when the size really changed; a re-sort or filter
+        # rebuild lays out again at the same size and must keep the icons it already has.
+        prev = getattr(self, "_thumbs_built_size", None)
+        self._thumbs_built_size = base_icon
+        size_changed = prev is not None and prev != base_icon
+        if size_changed or getattr(self, "placeholder_icon", None) is None:
+            self.update_placeholder_icon()
+        if size_changed:
+            self.refresh_placeholder_icons()
         show_labels = bool(getattr(self, "show_classification_labels", False))
 
         fm = QFontMetrics(view.font())
@@ -114,6 +119,8 @@ class ViewControlsMixin:
         view.setTextElideMode(Qt.ElideRight)
 
         # Reload images at the new size (clears old-size cached thumbnails)
+        if not size_changed:
+            return
         if hasattr(self, "reload_images_with_new_size") and getattr(self, "model", None) and self.model.rowCount() > 0:
             self.reload_images_with_new_size()
         elif getattr(self, "current_sort_mode", None) == "class" and hasattr(self, "rebuild_model_after_sort"):
