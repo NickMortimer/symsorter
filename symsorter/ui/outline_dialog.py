@@ -134,6 +134,7 @@ class OutlineCanvas(QWidget):
         self._grid_current: int | None = None
         self._grid_seen: set[int] = set()
         self._message: str | None = None
+        self.overlays_hidden = False  # held Space: show the bare image
 
         self._zoom = 1.0
         self._ox = 0.0
@@ -225,6 +226,12 @@ class OutlineCanvas(QWidget):
         self._zoom, self._ox, self._oy = z, ox, oy
         self._fit_pending = False
         self.update()
+
+    def set_overlays_hidden(self, hidden: bool) -> None:
+        """Hide every outline, grid and box drawn over the image (while Space is held)."""
+        if hidden != self.overlays_hidden:
+            self.overlays_hidden = hidden
+            self.update()
 
     def set_message(self, text: str | None) -> None:
         """Show this text instead of 'No image' when no pixmap is loaded."""
@@ -321,6 +328,9 @@ class OutlineCanvas(QWidget):
             self._img_h * self._zoom,
         )
         painter.drawPixmap(target, self._src, QRectF(self._src.rect()))
+        if self.overlays_hidden:
+            painter.end()
+            return
 
         # Read-only neighbour outlines: dimmed, never filled, never hit-tested.
         for pts in self._overlays:
@@ -821,6 +831,10 @@ class OutlineCanvas(QWidget):
         self.update()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_Space and event.modifiers() == Qt.NoModifier:
+            if not event.isAutoRepeat():
+                self.set_overlays_hidden(True)
+            return
         if event.key() == Qt.Key_F:
             self.fit_to_polygons()
             self.statusMessage.emit("Fit view to polygons (+10%).")
@@ -846,6 +860,17 @@ class OutlineCanvas(QWidget):
             self.update()
             return
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_Space:
+            if not event.isAutoRepeat():
+                self.set_overlays_hidden(False)
+            return
+        super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        self.set_overlays_hidden(False)  # never leave outlines hidden after a window switch
+        super().focusOutEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         """Edit: double-click vertex deletes it. Lasso: double-click finishes (≥3)."""

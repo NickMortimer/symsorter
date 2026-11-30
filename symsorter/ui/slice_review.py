@@ -28,10 +28,10 @@ from symsorter.ui.outline_dialog import OutlineCanvas
 _CACHE_SIZE = 4
 # Keys follow the Outline viewer wherever the action exists there (tools, N = save & next,
 # Left/Right = prev/next, Delete); slice-only actions use keys the viewer leaves free.
-_KEYS = {Qt.Key_C: "_complete", Qt.Key_N: "_complete", Qt.Key_X: "_reject", Qt.Key_Space: "_skip",
+_KEYS = {Qt.Key_C: "_complete", Qt.Key_N: "_complete", Qt.Key_X: "_reject",
          Qt.Key_Right: "_next", Qt.Key_Left: "_prev", Qt.Key_G: "_toggle_overview",
          Qt.Key_Delete: "delete_selected", Qt.Key_Backspace: "delete_selected"}
-_SHIFT_KEYS = {Qt.Key_R: "_recentre", Qt.Key_A: "_adopt"}
+_SHIFT_KEYS = {Qt.Key_R: "_recentre", Qt.Key_A: "_adopt", Qt.Key_Space: "_skip"}
 _SAVE_KEYS = (Qt.Key_C, Qt.Key_N, Qt.Key_X, Qt.Key_Space)
 _TOOL_KEYS = {Qt.Key_E: "edit", Qt.Key_A: "add_point", Qt.Key_L: "lasso", Qt.Key_R: "eraser",
               Qt.Key_P: "point", Qt.Key_B: "box", Qt.Key_D: "delete", Qt.Key_H: "view"}
@@ -40,7 +40,7 @@ _TOOLS = [("Edit", "edit"), ("Add point", "add_point"), ("Lasso (-pts)", "lasso"
           ("Pan", "view")]
 HELP = ("Tab / Shift+Tab next / previous tile (last tile is red; Tab on it completes if Auto is "
         "ticked) · G whole slice · C or N complete (after every tile) · "
-        "X reject · Space skip · → next · ← prev · Shift+R re-centre · Shift+A adopt neighbours · "
+        "hold Space hide outlines · X reject · Shift+Space skip · → next · ← prev · Shift+R re-centre · Shift+A adopt neighbours · "
         "tools as Outline viewer: E edit · A add point · L lasso · R eraser · P SAM point · "
         "B SAM box · D delete · H pan · F fit")
 
@@ -133,7 +133,7 @@ class SliceReviewDialog(QDialog):
         layout.addWidget(self.status_label)
         nav = QHBoxLayout()
         for text, slot in (("Complete (C)", "_complete"), ("Reject (X)", "_reject"),
-                           ("Skip (Space)", "_skip"), ("Prev (←)", "_prev"),
+                           ("Skip (⇧Space)", "_skip"), ("Prev (←)", "_prev"),
                            ("◀ Tile", "_prev_tile"), ("Tile ▶ (Tab)", "_next_tile"),
                            ("Next (→)", "_next"), ("Re-centre (⇧R)", "_recentre"),
                            ("Adopt (⇧A)", "_adopt"), ("Settings…", "_edit_settings")):
@@ -517,6 +517,10 @@ class SliceReviewDialog(QDialog):
         if not mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
             if k in _SAVE_KEYS and event.isAutoRepeat():
                 return  # holding C/N/X/Space must not chain-complete slices
+            if k == Qt.Key_Space and not mods & Qt.ShiftModifier:
+                if not event.isAutoRepeat():
+                    self.canvas.set_overlays_hidden(True)
+                return
             if mods & Qt.ShiftModifier:
                 if k in _SHIFT_KEYS:
                     getattr(self, _SHIFT_KEYS[k])()
@@ -530,6 +534,12 @@ class SliceReviewDialog(QDialog):
                 self.radios[_TOOL_KEYS[k]].setChecked(True)
                 return
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_Space and not event.isAutoRepeat():
+            self.canvas.set_overlays_hidden(False)
+            return
+        super().keyReleaseEvent(event)
 
     def reject(self) -> None:
         if self._leave_ok():

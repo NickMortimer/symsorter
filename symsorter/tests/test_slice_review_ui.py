@@ -65,7 +65,7 @@ def test_reject_asks_for_reason_and_skip_and_next(qapp, session, monkeypatch):
     monkeypatch.setattr(dlg, "_ask_reason", lambda: "blurry")
     QTest.keyClick(dlg, Qt.Key_X)
     assert session.status(0) == "reject" and session.index == 1
-    QTest.keyClick(dlg, Qt.Key_Space)
+    QTest.keyClick(dlg, Qt.Key_Space, Qt.ShiftModifier)
     assert session.status(1) == "skip"
 
 
@@ -180,7 +180,7 @@ def test_async_cannot_complete_before_image_shown(qapp, session):
     dlg.show_current()
     QTest.keyClick(dlg, Qt.Key_C)
     QTest.keyClick(dlg, Qt.Key_C)
-    QTest.keyClick(dlg, Qt.Key_Space)
+    QTest.keyClick(dlg, Qt.Key_Space, Qt.ShiftModifier)
     assert session.status(0) is None and session.status(1) is None and session.index == 0
     assert "Image not shown" in dlg.status_label.text()
     _wait_for_image(qapp, dlg)
@@ -212,8 +212,9 @@ def test_sync_decode_failure_blocks_save(qapp, session, monkeypatch):
 
 def test_auto_repeat_does_not_save(qapp, session):
     dlg = dialog(session)
-    for key in (Qt.Key_C, Qt.Key_X, Qt.Key_Space):
-        ev = QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier, "", True, 1)
+    for key, mods in ((Qt.Key_C, Qt.NoModifier), (Qt.Key_X, Qt.NoModifier),
+                      (Qt.Key_Space, Qt.ShiftModifier)):
+        ev = QKeyEvent(QEvent.KeyPress, key, mods, "", True, 1)
         dlg.keyPressEvent(ev)
     assert session.status(0) is None and session.index == 0
     ev = QKeyEvent(QEvent.KeyPress, Qt.Key_C, Qt.NoModifier, "c", False, 1)
@@ -417,7 +418,7 @@ def test_shift_tab_goes_back_and_g_toggles_whole_slice(qapp, session):
 
 def test_reject_and_skip_not_gated(qapp, session, monkeypatch):
     dlg = dialog(session, grid_required=True)
-    QTest.keyClick(dlg, Qt.Key_Space)
+    QTest.keyClick(dlg, Qt.Key_Space, Qt.ShiftModifier)
     assert session.status(0) == "skip"
     monkeypatch.setattr(dlg, "_ask_reason", lambda: "tangled")
     QTest.keyClick(dlg, Qt.Key_X)
@@ -568,3 +569,36 @@ def test_auto_still_refuses_when_a_tile_was_skipped(qapp, session):
     QTest.keyClick(dlg.canvas, Qt.Key_Tab, Qt.ShiftModifier)  # straight to the last tile
     _tab(dlg)
     assert session.status(0) is None and "Grid search: 1/9" in dlg.status_label.text()
+
+
+# -- hold Space to hide outlines -------------------------------------------------
+def test_hold_space_hides_outlines_and_never_saves(qapp, session):
+    dlg = dialog(session)
+    for target in (dlg, dlg.canvas):  # works whether the dialog or the canvas has the key
+        QTest.keyPress(target, Qt.Key_Space)
+        assert dlg.canvas.overlays_hidden
+        target.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Space, Qt.NoModifier, " ", True, 1))
+        target.keyReleaseEvent(QKeyEvent(QEvent.KeyRelease, Qt.Key_Space, Qt.NoModifier, " ", True, 1))
+        assert dlg.canvas.overlays_hidden  # auto-repeat while held keeps them hidden
+        QTest.keyRelease(target, Qt.Key_Space)
+        assert not dlg.canvas.overlays_hidden
+    assert session.status(0) is None and session.index == 0
+
+
+def test_hidden_outlines_paint_only_the_image(qapp, session):
+    dlg = dialog(session)
+    c = dlg.canvas
+    c.resize(400, 400)
+    c.set_overlays_hidden(True)
+    shown = c.grab().toImage()
+    c.set_overlays_hidden(False)
+    assert shown != c.grab().toImage()
+
+
+def test_outline_viewer_canvas_space_hides_too(qapp):
+    from symsorter.ui.outline_dialog import OutlineCanvas
+    c = OutlineCanvas()
+    QTest.keyPress(c, Qt.Key_Space)
+    assert c.overlays_hidden
+    QTest.keyRelease(c, Qt.Key_Space)
+    assert not c.overlays_hidden
