@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import getpass
+import math
 import tempfile
 from collections import OrderedDict
 from pathlib import Path
@@ -25,17 +26,22 @@ from symsorter.slices.session import (
 from symsorter.ui.outline_dialog import OutlineCanvas
 
 _CACHE_SIZE = 4
-_KEYS = {Qt.Key_C: "_complete", Qt.Key_X: "_reject", Qt.Key_Space: "_skip",
-         Qt.Key_N: "_next", Qt.Key_P: "_prev", Qt.Key_R: "_recentre", Qt.Key_A: "_adopt", Qt.Key_G: "_toggle_overview",
+# Keys follow the Outline viewer wherever the action exists there (tools, N = save & next,
+# Left/Right = prev/next, Delete); slice-only actions use keys the viewer leaves free.
+_KEYS = {Qt.Key_C: "_complete", Qt.Key_N: "_complete", Qt.Key_X: "_reject", Qt.Key_Space: "_skip",
+         Qt.Key_Right: "_next", Qt.Key_Left: "_prev", Qt.Key_G: "_toggle_overview",
          Qt.Key_Delete: "delete_selected", Qt.Key_Backspace: "delete_selected"}
-_SAVE_KEYS = (Qt.Key_C, Qt.Key_X, Qt.Key_Space)
-_TOOL_KEYS = {Qt.Key_E: "edit", Qt.Key_L: "lasso", Qt.Key_S: "point", Qt.Key_D: "delete",
-              Qt.Key_H: "view"}
+_SHIFT_KEYS = {Qt.Key_R: "_recentre", Qt.Key_A: "_adopt"}
+_SAVE_KEYS = (Qt.Key_C, Qt.Key_N, Qt.Key_X, Qt.Key_Space)
+_TOOL_KEYS = {Qt.Key_E: "edit", Qt.Key_A: "add_point", Qt.Key_L: "lasso", Qt.Key_R: "eraser",
+              Qt.Key_P: "point", Qt.Key_B: "box", Qt.Key_D: "delete", Qt.Key_H: "view"}
 _TOOLS = [("Edit", "edit"), ("Add point", "add_point"), ("Lasso (-pts)", "lasso"),
-          ("Eraser", "eraser"), ("SAM +", "point"), ("Del poly", "delete"), ("Pan", "view")]
-HELP = ("Tab / Shift+Tab next / previous tile · G whole slice · C complete (after every tile) · "
-        "X reject · Space skip · N next · P prev · R re-centre · A adopt neighbours · "
-        "E/L/S/D/H tools")
+          ("Eraser", "eraser"), ("SAM +", "point"), ("SAM box +", "box"), ("Del poly", "delete"),
+          ("Pan", "view")]
+HELP = ("Tab / Shift+Tab next / previous tile · G whole slice · C or N complete (after every tile) · "
+        "X reject · Space skip · → next · ← prev · Shift+R re-centre · Shift+A adopt neighbours · "
+        "tools as Outline viewer: E edit · A add point · L lasso · R eraser · P SAM point · "
+        "B SAM box · D delete · H pan · F fit")
 
 
 def _load_crop(path: str, rect: tuple) -> QImage:
@@ -110,6 +116,7 @@ class SliceReviewDialog(QDialog):
         self.canvas.setMinimumSize(640, 640)
         self.canvas.polygonsChanged.connect(self._on_canvas_changed)
         self.canvas.pointSeeded.connect(self._on_point_seed)
+        self.canvas.boxSeeded.connect(self._on_box_seed)
         self.canvas.statusMessage.connect(self._set_status)
         layout.addWidget(self.canvas, stretch=1)
         self.progress_bar = QProgressBar()
@@ -120,10 +127,10 @@ class SliceReviewDialog(QDialog):
         layout.addWidget(self.status_label)
         nav = QHBoxLayout()
         for text, slot in (("Complete (C)", "_complete"), ("Reject (X)", "_reject"),
-                           ("Skip (Space)", "_skip"), ("Prev (P)", "_prev"),
+                           ("Skip (Space)", "_skip"), ("Prev (←)", "_prev"),
                            ("◀ Tile", "_prev_tile"), ("Tile ▶ (Tab)", "_next_tile"),
-                           ("Next (N)", "_next"), ("Re-centre (R)", "_recentre"),
-                           ("Adopt (A)", "_adopt"), ("Settings…", "_edit_settings")):
+                           ("Next (→)", "_next"), ("Re-centre (⇧R)", "_recentre"),
+                           ("Adopt (⇧A)", "_adopt"), ("Settings…", "_edit_settings")):
             b = QPushButton(text)
             b.setFocusPolicy(Qt.NoFocus)
             b.clicked.connect(getattr(self, slot))
@@ -363,23 +370,41 @@ class SliceReviewDialog(QDialog):
             self._sam = load_sam_model(self.sam_model_name, device=self.device)
         return self._sam
 
-    def _on_point_seed(self, x: float, y: float) -> None:
+    def _sam_add(self, cx: float, cy: float, side: int, **prompt: Any) -> None:
+        """Run SAM on a ``side`` square of the frame centred on (cx, cy), frame pixels.
+
+        ``prompt`` holds ``points`` or ``bboxes`` in frame pixels; they are shifted into the window.
+        """
         s = self.session
-        fx, fy = x + self._view[0], y + self._view[1]
-        left, top, right, bottom = sam_window(fx, fy, s.current.frame_wh)
+        left, top, right, bottom = sam_window(cx, cy, s.current.frame_wh, size=side)
+        if "points" in prompt:
+            prompt = {"points": [[x - left, y - top] for x, y in prompt["points"]],
+                      "point_labels": [1] * len(prompt["points"])}
+        else:
+            x1, y1, x2, y2 = prompt["bboxes"]
+            prompt = {"bboxes": [x1 - left, y1 - top, x2 - left, y2 - top]}
         try:
             with Image.open(s.lookup().path) as im, tempfile.TemporaryDirectory() as tmp:
                 tmp_jpg = Path(tmp) / "sam_window.jpg"
                 im.convert("RGB").crop((left, top, right, bottom)).save(tmp_jpg, quality=95)
-                draft = sam_polygon(tmp_jpg, model=self._ensure_sam(),
-                                    points=[[fx - left, fy - top]], point_labels=[1], size=224,
-                                    device=self.device, sam_model=self.sam_model_name)
+                draft = sam_polygon(tmp_jpg, model=self._ensure_sam(), size=right - left,
+                                    device=self.device, sam_model=self.sam_model_name, **prompt)
             pts = [[px + left, py + top] for px, py in draft.points]
             s.set_polygons(s.polygons() + [pts])
             self.show_current(refit=False)
             self._set_status(f"Added SAM outline ({len(s.polygons())} total).")
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "SAM failed", str(exc))
+
+    def _on_point_seed(self, x: float, y: float) -> None:
+        fx, fy = x + self._view[0], y + self._view[1]
+        self._sam_add(fx, fy, 224, points=[[fx, fy]])
+
+    def _on_box_seed(self, x1: float, y1: float, x2: float, y2: float) -> None:
+        v = self._view
+        fx1, fy1, fx2, fy2 = x1 + v[0], y1 + v[1], x2 + v[0], y2 + v[1]
+        side = max(224, int(math.ceil(max(fx2 - fx1, fy2 - fy1) * 1.5)))
+        self._sam_add((fx1 + fx2) / 2, (fy1 + fy2) / 2, side, bboxes=[fx1, fy1, fx2, fy2])
 
     # -- actions ----------------------------------------------------------
     def _save_blocked(self) -> bool:
@@ -477,9 +502,16 @@ class SliceReviewDialog(QDialog):
     # -- keys / closing ---------------------------------------------------
     def keyPressEvent(self, event) -> None:  # noqa: N802
         k = event.key()
-        if not event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+        mods = event.modifiers()
+        if not mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
             if k in _SAVE_KEYS and event.isAutoRepeat():
-                return  # holding C/X/Space must not chain-complete slices
+                return  # holding C/N/X/Space must not chain-complete slices
+            if mods & Qt.ShiftModifier:
+                if k in _SHIFT_KEYS:
+                    getattr(self, _SHIFT_KEYS[k])()
+                    return
+                super().keyPressEvent(event)
+                return
             if k in _KEYS:
                 getattr(self, _KEYS[k])()
                 return

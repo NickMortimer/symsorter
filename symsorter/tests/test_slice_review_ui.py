@@ -56,8 +56,8 @@ def test_missing_frame_shows_message_not_crash(qapp, tmp_path):
     assert "frame missing" in dlg.canvas._message
     QTest.keyClick(dlg, Qt.Key_C)
     assert "Cannot save" in dlg.status_label.text()
-    QTest.keyClick(dlg, Qt.Key_N)
-    QTest.keyClick(dlg, Qt.Key_P)
+    QTest.keyClick(dlg, Qt.Key_Right)
+    QTest.keyClick(dlg, Qt.Key_Left)
 
 
 def test_reject_asks_for_reason_and_skip_and_next(qapp, session, monkeypatch):
@@ -85,7 +85,7 @@ def test_canvas_edit_pushes_frame_pixels_to_session(qapp, session):
 
 def test_adopt_neighbours_key(qapp, session):
     dlg = dialog(session)
-    QTest.keyClick(dlg, Qt.Key_A)
+    QTest.keyClick(dlg, Qt.Key_A, Qt.ShiftModifier)
     assert "dopted 0" in dlg.status_label.text()
 
 
@@ -99,7 +99,7 @@ def test_moving_with_unsaved_edits_asks(qapp, tmp_path, monkeypatch, choice, mov
                                  "points": [[10.0, 10.0], [50.0, 10.0], [50.0, 50.0]]})
     dlg.canvas.polygonsChanged.emit()
     monkeypatch.setattr(dlg, "_ask_leave", lambda: choice)
-    QTest.keyClick(dlg, Qt.Key_P)
+    QTest.keyClick(dlg, Qt.Key_Left)
     assert (s.index == 0) is moved
 
 
@@ -112,7 +112,7 @@ def test_moving_with_unsaved_edits_save_as_complete(qapp, tmp_path, monkeypatch)
                                  "points": [[200.0, 200.0], [240.0, 200.0], [240.0, 240.0]]})
     dlg.canvas.polygonsChanged.emit()
     monkeypatch.setattr(dlg, "_ask_leave", lambda: "save")
-    QTest.keyClick(dlg, Qt.Key_P)
+    QTest.keyClick(dlg, Qt.Key_Left)
     assert s.status(1) == "complete" and s.index == 0
 
 
@@ -430,7 +430,7 @@ def test_recentre_resets_seen_tiles(qapp, session):
     for _ in range(9):
         QTest.keyClick(dlg.canvas, Qt.Key_Tab)
     assert dlg._grid.done
-    QTest.keyClick(dlg, Qt.Key_R)
+    QTest.keyClick(dlg, Qt.Key_R, Qt.ShiftModifier)
     assert session.position() == (796, 1733)
     assert dlg._grid.seen == set() and dlg._grid.current is None
 
@@ -444,7 +444,7 @@ def test_leave_prompt_save_as_complete_is_gated(qapp, tmp_path, monkeypatch):
                                  "points": [[200.0, 200.0], [240.0, 200.0], [240.0, 240.0]]})
     dlg.canvas.polygonsChanged.emit()
     monkeypatch.setattr(dlg, "_ask_leave", lambda: "save")
-    QTest.keyClick(dlg, Qt.Key_P)
+    QTest.keyClick(dlg, Qt.Key_Left)
     assert s.status(1) is None and s.index == 1 and "Grid search" in dlg.status_label.text()
 
 
@@ -470,3 +470,67 @@ def test_tab_zooms_canvas_onto_tile(qapp, session):
     assert 0 <= left < 60 and 640 < right <= 700  # the tile fills the widget, with a little pad
     QTest.keyClick(dlg, Qt.Key_G)
     assert c._img_to_widget(64, 64).x() >= 0 and c._img_to_widget(688, 64).x() <= 700
+
+
+# -- SAM box and Outline-viewer keys ---------------------------------------------
+def test_sam_box_crops_window_around_box_and_shifts_back(qapp, session, monkeypatch):
+    seen = {}
+
+    class Draft:
+        points = [[10.0, 10.0], [50.0, 10.0], [50.0, 50.0]]
+        flags = {}
+
+    def stub(path, model=None, **kw):
+        seen.update(kw, size_img=__import__("PIL.Image").Image.open(path).size)
+        return Draft()
+
+    monkeypatch.setattr(sr, "sam_polygon", stub)
+    dlg = dialog(session)
+    monkeypatch.setattr(dlg, "_ensure_sam", lambda: object())
+    assert dlg.radios["box"]  # tool exists
+    # view origin (694, 1669): view box (306, 331)-(346, 371) -> frame (1000, 2000)-(1040, 2040)
+    dlg.canvas.boxSeeded.emit(306.0, 331.0, 346.0, 371.0)
+    left, top = 1020 - 112, 2020 - 112
+    assert seen["size_img"] == (224, 224) and seen["size"] == 224
+    assert seen["bboxes"] == [1000 - left, 2000 - top, 1040 - left, 2040 - top]
+    assert "points" not in seen
+    assert session.polygons()[-1][0] == [10.0 + left, 10.0 + top]
+
+
+def test_big_sam_box_gets_a_bigger_window(qapp, session, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(sr, "sam_polygon", lambda path, model=None, **kw: seen.update(kw) or
+                        type("D", (), {"points": [[0, 0], [1, 0], [1, 1]], "flags": {}})())
+    dlg = dialog(session)
+    monkeypatch.setattr(dlg, "_ensure_sam", lambda: object())
+    dlg.canvas.boxSeeded.emit(100.0, 100.0, 300.0, 260.0)  # 200 px wide -> 300 px window
+    assert seen["size"] == 300
+    x1, y1, x2, y2 = seen["bboxes"]
+    assert (x2 - x1, y2 - y1) == (200.0, 160.0) and x1 >= 0 and y1 >= 0
+
+
+@pytest.mark.parametrize("key,mode", [(Qt.Key_E, "edit"), (Qt.Key_A, "add_point"),
+                                      (Qt.Key_L, "lasso"), (Qt.Key_R, "eraser"),
+                                      (Qt.Key_P, "point"), (Qt.Key_B, "box"),
+                                      (Qt.Key_D, "delete"), (Qt.Key_H, "view")])
+def test_tool_keys_match_outline_viewer(qapp, session, key, mode):
+    dlg = dialog(session)
+    QTest.keyClick(dlg, key)
+    assert dlg.canvas.mode == mode and dlg.radios[mode].isChecked()
+
+
+def test_n_completes_and_arrows_move(qapp, session):
+    dlg = dialog(session)
+    QTest.keyClick(dlg, Qt.Key_N)
+    assert session.status(0) == "complete" and session.index == 1
+    QTest.keyClick(dlg, Qt.Key_Left)
+    assert session.index == 0
+    QTest.keyClick(dlg, Qt.Key_Right)
+    assert session.index == 1
+
+
+def test_held_n_does_not_repeat(qapp, session):
+    dlg = dialog(session)
+    ev = QKeyEvent(QEvent.KeyPress, Qt.Key_N, Qt.NoModifier, "n", True, 1)
+    dlg.keyPressEvent(ev)
+    assert session.status(0) is None
