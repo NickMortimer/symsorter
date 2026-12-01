@@ -81,19 +81,21 @@ def group_frames(filenames: Iterable[str], pattern: str) -> tuple[list[Group], l
     return groups, sorted(ignored)
 
 
+def is_clipboard_burst(g: Group, classes: dict[str, str], clipboard_class: str) -> bool:
+    """More than half the burst's frames have the clipboard class."""
+    return sum(classes.get(f) == clipboard_class for f in g.files) * 2 > len(g.files)
+
+
 def group_stations(groups: list[Group], classes: dict[str, str],
                    clipboard_class: str) -> list[tuple[str, list[Group]]]:
     """Stations as (key, bursts): a station starts at each clipboard burst (more than half its
     frames have the clipboard class) and takes the bursts after it. Back-to-back clipboard bursts
     share one start; bursts before the first clipboard form station "none". Duplicate keys
     (counter rollover) get -2, -3."""
-    def is_clip(g: Group) -> bool:
-        return sum(classes.get(f) == clipboard_class for f in g.files) * 2 > len(g.files)
-
     raw: list[tuple[str, list[Group]]] = []
     prev_clip = False
     for g in groups:
-        clip = is_clip(g)
+        clip = is_clipboard_burst(g, classes, clipboard_class)
         if clip and not prev_clip:
             raw.append((g.key, [g]))
         else:

@@ -1,5 +1,5 @@
-"""Dropcam window: one station (clipboard burst + following bursts) at a time, one row per burst,
-pick the best frame of each class (thin Qt shell over DropcamSession)."""
+"""Dropcam window: one station (clipboard burst + sample bursts) at a time, one row per burst,
+pick the best frame of each burst (thin Qt shell over DropcamSession)."""
 from __future__ import annotations
 
 import getpass
@@ -28,8 +28,8 @@ PREVIEW = 1600
 ZOOM = 4000
 _CACHE = 400
 UNSORTED = "unsorted"
-HELP = ("Click / Enter pick the best frame of its class · X knock out · Shift+X knock out burst · "
-        "U undo knock-out · 0 none usable for this class · arrows move · N / PgDn next station · "
+HELP = ("Click / Enter pick the best frame of its burst · X knock out · Shift+X knock out burst · "
+        "U undo knock-out · 0 none usable in this burst · arrows move · N / PgDn next station · "
         "P / PgUp previous · hold Space big preview · Z zoom · R reload")
 _OPEN: dict[str, "DropcamWindow"] = {}
 
@@ -147,7 +147,7 @@ class DropcamSettingsDialog(QDialog):
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if n in initial.pick_classes else Qt.Unchecked)
             self.pick_list.addItem(it)
-        form.addRow("Pick one frame per station for:", self.pick_list)
+        form.addRow("Frames that can be picked (one per burst):", self.pick_list)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.ok_button = buttons.button(QDialogButtonBox.Ok)
         buttons.accepted.connect(self.accept)
@@ -186,6 +186,7 @@ class DropcamWindow(QDialog):
         self._confirm_clear: Optional[tuple] = None
         self.tiles: dict[str, FrameTile] = {}
         self._rows: list[tuple[str, list[str]]] = []   # (burst label, frames) in display order
+        self.row_labels: list[QLabel] = []
         self._images: OrderedDict[str, QImage] = OrderedDict()
         self._pending: set[str] = set()
         self._signals = _Signals(self)
@@ -250,9 +251,9 @@ class DropcamWindow(QDialog):
     def _first_target(self) -> Optional[str]:
         """Where the cursor goes: suggestion of the next unresolved row, else the first frame."""
         s, i = self.session, self.station_pos
-        cls = s.next_unresolved(i)
-        if cls:
-            return s.suggestion(i, cls, self.cache.scores)
+        b = s.next_unresolved(i)
+        if b is not None:
+            return s.suggestion(i, b, self.cache.scores)
         return self._rows[0][1][0] if self._rows and self._rows[0][1] else None
 
     def show_station(self, pos: int) -> None:
@@ -260,7 +261,7 @@ class DropcamWindow(QDialog):
             w = self.grid.takeAt(0).widget()
             if w is not None:
                 w.deleteLater()
-        self.tiles, self._rows = {}, []
+        self.tiles, self._rows, self.row_labels = {}, [], []
         self._user_moved = False
         self._confirm_clear = None
         s = self.session
@@ -275,10 +276,11 @@ class DropcamWindow(QDialog):
         self.station_pos = max(0, min(pos, len(s.stations) - 1))
         st = s.stations[self.station_pos]
         for r, burst in enumerate(st.bursts):
-            label = s.burst_label(burst)
+            label = s.row_label(self.station_pos, r)
             lab = QLabel(label)
-            lab.setMinimumWidth(120)
+            lab.setMinimumWidth(170)
             self.grid.addWidget(lab, r, 0)
+            self.row_labels.append(lab)
             for c, f in enumerate(burst.files):
                 t = FrameTile(f)
                 t.clicked.connect(self._on_tile_clicked)
@@ -302,28 +304,29 @@ class DropcamWindow(QDialog):
         st = s.stations[i]
         picks = set(s.settings.pick_classes)
         chosen, suggested, warn = set(), set(), set(s.flagged(i))
-        for cls in s.pick_classes_in(i):
-            p = s.pick_of(i, cls)
+        need = s.needed(i)
+        parts = []
+        for b in range(len(st.bursts)):
+            mark = ""
+            p = s.pick_of(i, b)
             if p:
                 chosen.add(p)
-            elif not s.none_usable(i, cls):
-                sg = s.suggestion(i, cls, self.cache.scores)
+                mark = " ✓" + (" (auto)" if s.is_auto(i, b) else "")
+            elif b in need and s.none_usable(i, b):
+                mark = " — none usable"
+            elif b in need:
+                sg = s.suggestion(i, b, self.cache.scores)
                 if sg:
                     suggested.add(sg)
-            warn |= set(s.conflicts(i, cls))
+            if b < len(self.row_labels):
+                self.row_labels[b].setText(s.row_label(i, b) + mark)
+            if b in need:
+                parts.append(s.role(i, b) + (mark or ": —"))
         for f, t in self.tiles.items():
             t.set_state(pick=f in chosen, knocked=s.knocked_out(f), suggest=f in suggested,
                         dim=self._class_of(f) not in picks, warn=f in warn,
                         current=f == self.current_file)
         n = len(s.stations)
-        parts = []
-        for cls in s.pick_classes_in(i):
-            if s.pick_of(i, cls):
-                parts.append(f"{cls} ✓" + (" (auto)" if s.is_auto(i, cls) else ""))
-            elif s.none_usable(i, cls):
-                parts.append(f"{cls}: none usable")
-            else:
-                parts.append(f"{cls}: —")
         label = "no clipboard" if st.key == "none" else f"clipboard burst {st.key}"
         self.setWindowTitle(f"Dropcam — Station {st.index}/{n} ({label}) — {s.folder.name}")
         self.header.setText(f"Station {st.index}/{n} · {label} · {s.status(i)} · "
@@ -335,8 +338,6 @@ class DropcamWindow(QDialog):
             warns.append(f"{len(s.ignored)} images don't match the group regex")
         if s.orphans:
             warns.append(f"{len(s.orphans)} saved picks are lost: their frame is gone (hover for the list)")
-        if any(s.conflicts(i, c) for c in s.pick_classes_in(i)):
-            warns.append("A row has more than one saved pick (red) — pick one")
         if s.flagged(i):
             warns.append("A saved pick (red) is no longer in a class picked here — pick again")
         self.warn_label.setText(" · ".join(warns))
@@ -405,7 +406,7 @@ class DropcamWindow(QDialog):
 
     def _request_scores(self) -> None:
         s, i = self.session, self.station_pos
-        files = [f for c in s.pick_classes_in(i) for f in s.class_files(i, c)]
+        files = [f for b in s.needed(i) for f in s.sample_files(i, b)]
         for f in self.cache.missing(files):
             if f"score:{f}" in self._pending:
                 continue
@@ -452,11 +453,11 @@ class DropcamWindow(QDialog):
         return ok
 
     def _advance(self) -> None:
-        """After a pick: move to the suggestion of the next unresolved row of this group."""
+        """After a pick: move to the suggestion of the next unresolved burst of this station."""
         s, i = self.session, self.station_pos
-        cls = s.next_unresolved(i)
-        if cls:
-            target = s.suggestion(i, cls, self.cache.scores)
+        b = s.next_unresolved(i)
+        if b is not None:
+            target = s.suggestion(i, b, self.cache.scores)
             if target:
                 self.select(target)
 
@@ -471,7 +472,8 @@ class DropcamWindow(QDialog):
 
         def act():
             self.session.pick(self.station_pos, f)
-            self._say(f"Picked {f} as {self._class_of(f)}")
+            b = self.session.burst_of(self.station_pos, f)
+            self._say(f"Picked {f} for {self.session.role(self.station_pos, b)}")
         if self._guarded(act):
             self._advance()
             self._refresh()
@@ -483,8 +485,7 @@ class DropcamWindow(QDialog):
 
         def act():
             if burst:
-                key = next((b.key for b in self.session.stations[self.station_pos].bursts if f in b.files), "")
-                auto = self.session.knock_out_burst(self.station_pos, key)
+                auto = self.session.knock_out_burst(self.station_pos, self.session.burst_of(self.station_pos, f))
             else:
                 auto = self.session.knock_out(self.station_pos, f)
             self._say(f"Only {auto} left — picked it" if auto else f"Knocked out {'burst' if burst else f}")
@@ -495,42 +496,42 @@ class DropcamWindow(QDialog):
         if f:
             self._guarded(lambda: self.session.unknock(self.station_pos, f))
 
-    def _current_pick_class(self) -> Optional[str]:
-        if self.current_file is None:
+    def _current_burst(self) -> Optional[int]:
+        if self.current_file is None or not self.session.stations:
             return None
-        c = self.session.class_of(self.current_file)
-        return c if c in self.session.pick_classes_in(self.station_pos) else None
+        b = self.session.burst_of(self.station_pos, self.current_file)
+        return b if b in self.session.needed(self.station_pos) else None
 
-    def _confirm_drop_pick(self, cls: str, what: str) -> bool:
-        key = (self.station_pos, cls)
-        if self.session.pick_of(self.station_pos, cls) is None or self._confirm_clear == key:
+    def _confirm_drop_pick(self, b: int, what: str) -> bool:
+        key = (self.station_pos, b)
+        if self.session.pick_of(self.station_pos, b) is None or self._confirm_clear == key:
             self._confirm_clear = None
             return True
         self._confirm_clear = key
-        self._say(f"This station has a {cls} pick. Press again to {what}.")
+        self._say(f"This burst has a pick. Press again to {what}.")
         return False
 
     def none_usable(self) -> None:
-        cls = self._current_pick_class()
-        if cls is None:
+        b = self._current_burst()
+        if b is None:
             if self.session.stations:
-                self._say("Move to a frame of a class you pick first.")
+                self._say("Move to a frame in a burst you pick from first.")
             return
-        if not self._confirm_drop_pick(cls, "mark it 'none usable'"):
+        if not self._confirm_drop_pick(b, "mark it 'none usable'"):
             return
 
         def act():
-            self.session.mark_none_usable(self.station_pos, cls)
-            self._say(f"{cls}: none usable")
+            self.session.mark_none_usable(self.station_pos, b)
+            self._say(f"{self.session.role(self.station_pos, b)}: none usable")
         if self._guarded(act):
             self._advance()
             self._refresh()
 
     def clear_row(self) -> None:
-        cls = self._current_pick_class()
-        if cls is None or not self._confirm_drop_pick(cls, "clear it"):
+        b = self._current_burst()
+        if b is None or not self._confirm_drop_pick(b, "clear it"):
             return
-        self._guarded(lambda: self.session.clear(self.station_pos, cls))
+        self._guarded(lambda: self.session.clear(self.station_pos, b))
 
     def next_station(self) -> None:
         if self.session.stations and self.station_pos < len(self.session.stations) - 1:

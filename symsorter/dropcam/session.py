@@ -1,4 +1,4 @@
-"""Dropcam pick session: stations (a clipboard burst + the bursts after it), one pick per class.
+"""Dropcam pick session: stations (a clipboard burst + the sample bursts after it), one pick per burst.
 
 Picks are stored by filename; their group and class are derived on every (re)load from the
 saved sorting, so re-sorting moves them. ``classifications.json`` is only read.
@@ -12,11 +12,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from .grouping import DEFAULT_GROUP_REGEX, Group, group_frames, group_stations, read_frame_classes
+from .grouping import (
+    DEFAULT_GROUP_REGEX, Group, group_frames, group_stations, is_clipboard_burst, read_frame_classes,
+)
 
 PICKS_FILE = "dropcam_picks.json"
 CLASSES_FILE = "classifications.json"
-VERSION = 3
+VERSION = 4
 _SIDECAR_PREFIXES = ("dropcam_",)
 _SIDECAR_SUFFIXES = (".npz",)
 _IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".dng")
@@ -104,7 +106,7 @@ class DropcamSession:
         self.settings = settings
         self.user = user
         self._picks: list[dict] = list(data.get("picks", []))
-        self._none: list[list[str]] = [list(x) for x in data.get("none_usable", [])]
+        self._none: list[str] = [x for x in data.get("none_usable", []) if isinstance(x, str)]  # burst ids
         self._knocked: set[str] = set(data.get("knocked_out", []))
         self.reload()
 
@@ -171,21 +173,20 @@ class DropcamSession:
 
     # ---- derived state -----------------------------------------------------
     def _derive(self) -> None:
-        where = {f: i for i, st in enumerate(self.stations) for f in st.files}
+        self._where = {f: (i, b) for i, st in enumerate(self.stations)
+                       for b, burst in enumerate(st.bursts) for f in burst.files}
         picks = set(self.settings.pick_classes)
-        self._bucket: dict[tuple[int, str], list[dict]] = {}
+        self._pick: dict[tuple[int, int], dict] = {}
         self._flagged: dict[int, list[str]] = {}
         self.orphans: list[dict] = []
         for p in self._picks:
-            i = where.get(p["file"])
-            if i is None:
+            loc = self._where.get(p["file"])
+            if loc is None:
                 self.orphans.append(dict(p))
-                continue
-            c = self._classes.get(p["file"])
-            if c in picks:
-                self._bucket.setdefault((i, c), []).append(p)
+            elif self._classes.get(p["file"]) in picks:
+                self._pick[loc] = p          # one per burst; a later entry wins
             else:
-                self._flagged.setdefault(i, []).append(p["file"])
+                self._flagged.setdefault(loc[0], []).append(p["file"])
 
     def class_of(self, file: str) -> Optional[str]:
         return self._classes.get(file)
@@ -194,84 +195,105 @@ class DropcamSession:
         kinds = {self._classes.get(f, "unsorted") for f in burst.files}
         return f"{burst.key} {kinds.pop() if len(kinds) == 1 else 'mixed'}"
 
-    def class_files(self, i: int, cls: str) -> tuple[str, ...]:
-        return tuple(f for f in self.stations[i].files if self._classes.get(f) == cls)
+    def _burst(self, i: int, b: int) -> Group:
+        return self.stations[i].bursts[b]
 
-    def pick_classes_in(self, i: int) -> list[str]:
-        present = {self._classes.get(f) for f in self.stations[i].files}
-        return [c for c in self.settings.pick_classes if c in present]
+    def _burst_id(self, i: int, b: int) -> str:
+        return self._burst(i, b).files[0]
 
-    def _valid(self, i: int, cls: str) -> Optional[dict]:
-        b = self._bucket.get((i, cls), [])
-        if len(b) == 1 and b[0]["file"] not in self._knocked:
-            return b[0]
-        return None
+    def _is_clip(self, i: int, b: int) -> bool:
+        return is_clipboard_burst(self._burst(i, b), self._classes, self.settings.clipboard_class)
 
-    def pick_of(self, i: int, cls: str) -> Optional[str]:
-        p = self._valid(i, cls)
+    def role(self, i: int, b: int) -> str:
+        """'clipboard' for a clipboard burst, else 'sample N' (N counts the station's other bursts)."""
+        if self._is_clip(i, b):
+            return "clipboard"
+        return f"sample {sum(not self._is_clip(i, k) for k in range(b + 1))}"
+
+    def row_label(self, i: int, b: int) -> str:
+        role = self.role(i, b)
+        label = self.burst_label(self._burst(i, b))
+        return label if role == "clipboard" else f"{label} · {role}"
+
+    def burst_of(self, i: int, file: str) -> Optional[int]:
+        loc = self._where.get(file)
+        return loc[1] if loc and loc[0] == i else None
+
+    def sample_files(self, i: int, b: int) -> tuple[str, ...]:
+        """Frames of burst b that can be picked (their class is a pick class)."""
+        picks = set(self.settings.pick_classes)
+        return tuple(f for f in self._burst(i, b).files if self._classes.get(f) in picks)
+
+    def needed(self, i: int) -> list[int]:
+        return [b for b in range(len(self.stations[i].bursts)) if self.sample_files(i, b)]
+
+    def _valid(self, i: int, b: int) -> Optional[dict]:
+        p = self._pick.get((i, b))
+        return p if p and p["file"] not in self._knocked else None
+
+    def pick_of(self, i: int, b: int) -> Optional[str]:
+        p = self._valid(i, b)
         return p["file"] if p else None
 
-    def is_auto(self, i: int, cls: str) -> bool:
-        p = self._valid(i, cls)
+    def is_auto(self, i: int, b: int) -> bool:
+        p = self._valid(i, b)
         return bool(p and p.get("auto"))
-
-    def conflicts(self, i: int, cls: str) -> list[str]:
-        b = self._bucket.get((i, cls), [])
-        return [p["file"] for p in b] if len(b) > 1 else []
 
     def flagged(self, i: int) -> list[str]:
         return list(self._flagged.get(i, []))
 
-    def none_usable(self, i: int, cls: str) -> bool:
-        return [self.stations[i].key, cls] in self._none
+    def none_usable(self, i: int, b: int) -> bool:
+        return self._burst_id(i, b) in self._none
 
     def knocked_out(self, file: str) -> bool:
         return file in self._knocked
 
-    def _resolved(self, i: int, cls: str) -> bool:
-        return self.pick_of(i, cls) is not None or self.none_usable(i, cls)
+    def _resolved(self, i: int, b: int) -> bool:
+        return self.pick_of(i, b) is not None or self.none_usable(i, b)
 
-    def next_unresolved(self, i: int) -> Optional[str]:
-        return next((c for c in self.pick_classes_in(i) if not self._resolved(i, c)), None)
+    def next_unresolved(self, i: int) -> Optional[int]:
+        return next((b for b in self.needed(i) if not self._resolved(i, b)), None)
 
     def status(self, i: int) -> str:
-        need = self.pick_classes_in(i)
+        need = self.needed(i)
         if not need:
             return "unreviewed" if any(f not in self._classes for f in self.stations[i].files) else "done"
-        done = sum(self._resolved(i, c) for c in need)
+        done = sum(self._resolved(i, b) for b in need)
         return "done" if done == len(need) else ("partial" if done else "unreviewed")
 
     def done_count(self) -> int:
         return sum(self.status(i) == "done" for i in range(len(self.stations)))
 
-    def suggestion(self, i: int, cls: str, scores: dict) -> Optional[str]:
-        return _sharpest([f for f in self.class_files(i, cls) if f not in self._knocked], scores)
+    def suggestion(self, i: int, b: int, scores: dict) -> Optional[str]:
+        return _sharpest([f for f in self.sample_files(i, b) if f not in self._knocked], scores)
 
     # ---- actions -----------------------------------------------------------
-    def _row_of(self, i: int, file: str) -> str:
+    def _burst_for_pick(self, i: int, file: str) -> int:
+        b = self.burst_of(i, file)
         c = self._classes.get(file)
-        if file not in self.stations[i].files or c not in self.settings.pick_classes:
+        if b is None or c not in self.settings.pick_classes:
             what = "unsorted" if c is None else f"'{c}'"
-            raise NotPickable(f"{file} is {what}, not a class picked here")
-        return c
+            where = "" if b is not None else " in this station"
+            raise NotPickable(f"{file} is {what}{where}, not a frame picked here")
+        return b
 
-    def _set_pick(self, i: int, cls: str, file: Optional[str], auto: bool = False) -> None:
-        row = set(self.class_files(i, cls))
-        self._picks = [p for p in self._picks if p["file"] not in row]
+    def _set_pick(self, i: int, b: int, file: Optional[str], auto: bool = False) -> None:
+        burst = set(self._burst(i, b).files)
+        self._picks = [p for p in self._picks if p["file"] not in burst]
         if file is not None:
             self._picks.append({"file": file, "auto": auto, "by": self.user,
                                 "at": datetime.now().isoformat(timespec="seconds")})
-            key = [self.stations[i].key, cls]
-            if key in self._none:
-                self._none.remove(key)
+            bid = self._burst_id(i, b)
+            if bid in self._none:
+                self._none.remove(bid)
         self._derive()
 
     @_transaction
     def pick(self, i: int, file: str) -> None:
-        cls = self._row_of(i, file)
+        b = self._burst_for_pick(i, file)
         if file in self._knocked:
             raise NotPickable(f"{file} is knocked out; press U to bring it back first")
-        self._set_pick(i, cls, file)
+        self._set_pick(i, b, file)
         self.save()
 
     def _knock(self, i: int, files: list[str]) -> Optional[str]:
@@ -279,52 +301,50 @@ class DropcamSession:
         self._picks = [p for p in self._picks if p["file"] not in set(files)]
         self._derive()
         auto = None
-        for cls in {self._classes[f] for f in files}:
-            if not self._bucket.get((i, cls)):
-                left = [f for f in self.class_files(i, cls) if f not in self._knocked]
+        for b in sorted({self.burst_of(i, f) for f in files}):
+            if (i, b) not in self._pick:
+                left = [f for f in self.sample_files(i, b) if f not in self._knocked]
                 if len(left) == 1:
-                    self._set_pick(i, cls, left[0], auto=True)
+                    self._set_pick(i, b, left[0], auto=True)
                     auto = left[0]
         self.save()
         return auto
 
     @_transaction
     def knock_out(self, i: int, file: str) -> Optional[str]:
-        self._row_of(i, file)
+        self._burst_for_pick(i, file)
         return self._knock(i, [file])
 
     @_transaction
-    def knock_out_burst(self, i: int, burst_key: str) -> Optional[str]:
-        picks = set(self.settings.pick_classes)
-        files = [f for b in self.stations[i].bursts if b.key == burst_key for f in b.files
-                 if self._classes.get(f) in picks]
+    def knock_out_burst(self, i: int, b: int) -> Optional[str]:
+        files = list(self.sample_files(i, b))
         if not files:
-            raise NotPickable(f"Burst {burst_key} has no frames of a class picked here")
+            raise NotPickable(f"Burst {self._burst(i, b).key} has no frames of a class picked here")
         return self._knock(i, files)
 
     @_transaction
     def unknock(self, i: int, file: str) -> None:
         self._knocked.discard(file)
-        cls = self._classes.get(file)
-        if cls and self.is_auto(i, cls):
-            self._set_pick(i, cls, None)
+        b = self.burst_of(i, file)
+        if b is not None and self.is_auto(i, b):
+            self._set_pick(i, b, None)
         self._derive()
         self.save()
 
     @_transaction
-    def mark_none_usable(self, i: int, cls: str) -> None:
-        self._set_pick(i, cls, None)
-        key = [self.stations[i].key, cls]
-        if key not in self._none:
-            self._none.append(key)
+    def mark_none_usable(self, i: int, b: int) -> None:
+        self._set_pick(i, b, None)
+        bid = self._burst_id(i, b)
+        if bid not in self._none:
+            self._none.append(bid)
         self.save()
 
     @_transaction
-    def clear(self, i: int, cls: str) -> None:
-        self._set_pick(i, cls, None)
-        key = [self.stations[i].key, cls]
-        if key in self._none:
-            self._none.remove(key)
+    def clear(self, i: int, b: int) -> None:
+        self._set_pick(i, b, None)
+        bid = self._burst_id(i, b)
+        if bid in self._none:
+            self._none.remove(bid)
         self.save()
 
     # ---- persistence -------------------------------------------------------

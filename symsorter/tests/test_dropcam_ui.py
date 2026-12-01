@@ -43,33 +43,37 @@ def win(qapp, folder, no_dialogs):
 def test_window_shows_first_station_with_a_row_per_burst(win):
     assert "Station 1/2" in win.windowTitle() and "0162" in win.windowTitle()
     assert len(win.tiles) == 9
-    assert [label for label, _ in win._rows] == ["0162 clipboard", "0163 bottom", "0164 mixed"]
-    assert win.current_file in win.session.class_files(0, "clipboard")
+    assert [label for label, _ in win._rows] == ["0162 clipboard", "0163 bottom · sample 1",
+                                                 "0164 mixed · sample 2"]
+    assert win.current_file in win.session.sample_files(0, 0)
 
 
 def test_enter_picks_and_moves_to_next_unresolved_row(win, folder):
     win.select(fname("0162", 2))
     QTest.keyClick(win, Qt.Key_Return)
-    assert win.session.pick_of(0, "clipboard") == fname("0162", 2)
-    assert win.current_file in win.session.class_files(0, "bottom")
-    assert DropcamSession.open(folder).pick_of(0, "clipboard") == fname("0162", 2)
+    assert win.session.pick_of(0, 0) == fname("0162", 2)
+    assert win.current_file in win.session.sample_files(0, 1)
+    assert "✓" in win.row_labels[0].text() and "✓" not in win.row_labels[1].text()
+    assert DropcamSession.open(folder).pick_of(0, 0) == fname("0162", 2)
+    QTest.keyClick(win, Qt.Key_Return)
+    assert win.current_file in win.session.sample_files(0, 2)
 
 
 def test_click_on_tile_picks(win):
     QTest.mouseClick(win.tiles[fname("0164", 2)], Qt.LeftButton)
-    assert win.session.pick_of(0, "bottom") == fname("0164", 2)
+    assert win.session.pick_of(0, 2) == fname("0164", 2)
 
 
 def test_x_knocks_out_and_last_one_autopicks(win):
     win.show_station(1)
-    row = win.session.class_files(1, "bottom")
+    row = win.session.sample_files(1, 1)
     for f in row[:2]:
         win.select(f)
         QTest.keyClick(win, Qt.Key_X)
-    assert win.session.pick_of(1, "bottom") == row[2] and win.session.is_auto(1, "bottom")
+    assert win.session.pick_of(1, 1) == row[2] and win.session.is_auto(1, 1)
     win.select(row[0])
     QTest.keyClick(win, Qt.Key_U)
-    assert win.session.pick_of(1, "bottom") is None
+    assert win.session.pick_of(1, 1) is None
 
 
 def test_shift_x_knocks_out_burst(win):
@@ -81,7 +85,7 @@ def test_shift_x_knocks_out_burst(win):
 def test_pick_on_non_pick_class_shows_status_not_dialog(win):
     win.select(fname("0164", 3))
     QTest.keyClick(win, Qt.Key_Return)
-    assert "not a class picked here" in win.status_label.text()
+    assert "not a frame picked here" in win.status_label.text()
 
 
 def test_n_and_p_move_between_stations(win):
@@ -96,14 +100,14 @@ def test_n_and_p_move_between_stations(win):
 def test_zero_marks_current_row_none_usable_and_confirms_over_a_pick(win):
     win.select(fname("0162", 1))
     QTest.keyClick(win, Qt.Key_0)
-    assert win.session.none_usable(0, "clipboard")
+    assert win.session.none_usable(0, 0)
     win.select(fname("0163", 1))
     QTest.keyClick(win, Qt.Key_Return)
     win.select(fname("0163", 1))
     QTest.keyClick(win, Qt.Key_0)
-    assert win.session.pick_of(0, "bottom") == fname("0163", 1) and "again" in win.status_label.text()
+    assert win.session.pick_of(0, 1) == fname("0163", 1) and "again" in win.status_label.text()
     QTest.keyClick(win, Qt.Key_0)
-    assert win.session.none_usable(0, "bottom")
+    assert win.session.none_usable(0, 1)
 
 
 def test_arrow_keys_move_current(win):
@@ -121,6 +125,7 @@ def test_arrow_keys_move_current(win):
 def test_next_unfinished_skips_done_stations(win):
     win.session.pick(0, fname("0162", 1))
     win.session.pick(0, fname("0163", 1))
+    win.session.pick(0, fname("0164", 1))
     win.show_station(0)
     win.next_unfinished()
     assert win.station_pos == 1
@@ -132,7 +137,7 @@ def test_current_follows_suggestion_until_user_moves(qapp, folder, no_dialogs):
     w.cache.scores.clear()
     w._score_sync = False
     w.show_station(0)
-    row = sess.class_files(0, "clipboard")
+    row = sess.sample_files(0, 0)
     assert w.current_file == row[0]
     w._on_score(row[2], 99.0)
     assert w.current_file == row[2]
@@ -155,7 +160,7 @@ def test_save_error_shows_message_and_no_pick(qapp, folder, monkeypatch):
     finally:
         os.chmod(folder, 0o755)
     assert seen and "save" in seen[0].lower()
-    assert sess.pick_of(0, "bottom") is None
+    assert sess.pick_of(0, 1) is None
     w.close()
 
 

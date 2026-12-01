@@ -1,4 +1,4 @@
-"""Export Dropcam picks: one CSV row per station with a column set per pick class, and optionally
+"""Export Dropcam picks: one CSV row per burst (clipboard burst and samples), and optionally
 copies of the picked frames."""
 from __future__ import annotations
 
@@ -13,11 +13,12 @@ from .sharpness import SharpnessCache, sharpness
 
 CSV_FILE = "dropcam_picks.csv"
 BEST_DIR = "best_frames"
-_PER_CLASS = ("status", "file", "sharpness", "capture_time")
+COLUMNS = ["station_index", "clipboard_burst", "burst", "role", "status", "class", "file", "sharpness",
+           "capture_time"]
 
 
-def csv_columns(pick_classes: list[str]) -> list[str]:
-    return ["station_index", "clipboard_burst", "status"] + [f"{c}_{k}" for c in pick_classes for k in _PER_CLASS]
+def csv_columns() -> list[str]:
+    return list(COLUMNS)
 
 
 def capture_time(path: Path) -> str:
@@ -30,12 +31,12 @@ def capture_time(path: Path) -> str:
         return ""
 
 
-def _class_status(session: DropcamSession, i: int, cls: str) -> str:
-    if cls not in session.pick_classes_in(i):
-        return "absent"
-    if session.pick_of(i, cls):
+def _burst_status(session: DropcamSession, i: int, b: int) -> str:
+    if b not in session.needed(i):
+        return "nothing_to_pick"
+    if session.pick_of(i, b):
         return "picked"
-    if session.none_usable(i, cls):
+    if session.none_usable(i, b):
         return "none_usable"
     return "missing"
 
@@ -43,28 +44,29 @@ def _class_status(session: DropcamSession, i: int, cls: str) -> str:
 def export_picks(session: DropcamSession, cache: SharpnessCache, *,
                  copy_frames: bool = False) -> tuple[Path, int]:
     folder = session.folder
-    classes = list(session.settings.pick_classes)
-    picked = [f for i in range(len(session.stations)) for c in classes if (f := session.pick_of(i, c))]
+    picked = [f for i, st in enumerate(session.stations) for b in range(len(st.bursts))
+              if (f := session.pick_of(i, b))]
     for f in cache.missing(picked):
         cache.set(f, sharpness(folder / f))
     cache.save()
 
     rows, copies = [], []
     for i, st in enumerate(session.stations):
-        row = {"station_index": st.index, "clipboard_burst": st.key, "status": session.status(i)}
-        for c in classes:
-            f = session.pick_of(i, c) or ""
+        for b, burst in enumerate(st.bursts):
+            f = session.pick_of(i, b) or ""
+            role = session.role(i, b)
             score = cache.scores.get(f) if f else None
-            row.update({f"{c}_status": _class_status(session, i, c), f"{c}_file": f,
-                        f"{c}_sharpness": "" if score is None else f"{score:.2f}",
-                        f"{c}_capture_time": capture_time(folder / f) if f else ""})
+            rows.append({"station_index": st.index, "clipboard_burst": st.key, "burst": burst.key,
+                         "role": role, "status": _burst_status(session, i, b),
+                         "class": session.class_of(f) if f else "", "file": f,
+                         "sharpness": "" if score is None else f"{score:.2f}",
+                         "capture_time": capture_time(folder / f) if f else ""})
             if copy_frames and f:
-                copies.append((f, f"S{st.index:02d}_g{st.key}__{c}__{f}"))
-        rows.append(row)
+                copies.append((f, f"S{st.index:02d}_{burst.key}_{role.replace(' ', '')}__{f}"))
 
     path = folder / CSV_FILE
     with path.open("w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=csv_columns(classes))
+        w = csv.DictWriter(fh, fieldnames=COLUMNS)
         w.writeheader()
         w.writerows(rows)
     if copies:
