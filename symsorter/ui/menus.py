@@ -75,6 +75,11 @@ def build_menus(window):
     slice_action.triggered.connect(lambda: window.open_slice_project())
     file_menu.addAction(slice_action)
 
+    dropcam_action = QAction('Open &Dropcam Folder…', window)
+    dropcam_action.setStatusTip('Pick the best bottom frame per station in a drop-camera folder')
+    dropcam_action.triggered.connect(lambda: window.open_dropcam())
+    file_menu.addAction(dropcam_action)
+
     # Classes
     classes_menu = menubar.addMenu('&Classes')
     window.classes_menu = classes_menu

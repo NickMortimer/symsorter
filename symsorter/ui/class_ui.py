@@ -14,21 +14,23 @@ class ClassUIMixin:
             return
         size_name = getattr(self, "current_size_name", "Medium")
         crop_name = getattr(self, "current_crop_name", "none")
-        cache_len = len(getattr(self, "image_cache", {})) if hasattr(self, "image_cache") else 0
-        raw_len = len(getattr(self, "raw_image_cache", {})) if hasattr(self, "raw_image_cache") else 0
+        cache = getattr(self, "_cache", None)
+        cache_len = len(cache.image_cache) if cache is not None else 0
+        master_len = len(getattr(cache, "master_cache", {})) if cache is not None else 0
+        cache_mb = getattr(cache, "bytes_used", 0) / 1e6 if cache is not None else 0
         if getattr(self, "classes", []):
             label.setText(
                 f"Classes loaded: {len(self.classes)}\n"
                 f"Thumbnail size: {size_name} (Ctrl+/-) | "
                 f"Crop: {crop_name} (Shift+Ctrl+/-) | "
-                f"Cache: {cache_len} thumbs, {raw_len} raw"
+                f"Cache: {cache_len} thumbs, {master_len} masters ({cache_mb:.0f} MB)"
             )
         else:
             label.setText(
                 f"No classes loaded\n"
                 f"Thumbnail size: {size_name} (Ctrl+/-) | "
                 f"Crop: {crop_name} (Shift+Ctrl+/-) | "
-                f"Cache: {cache_len} thumbs, {raw_len} raw"
+                f"Cache: {cache_len} thumbs, {master_len} masters ({cache_mb:.0f} MB)"
             )
 
     def update_classes_menu(self):
@@ -144,6 +146,19 @@ class ClassUIMixin:
         self.original_order = list(self.image_files)
         if hasattr(self, "rebuild_model_after_filter"):
             self.rebuild_model_after_filter()
+
+    def update_model_with_categories(self):
+        """Refresh every tile's tooltip/label from image_categories (after assign or import)."""
+        model = getattr(self, "model", None)
+        if not model:
+            return
+        for row in range(model.rowCount()):
+            item = model.item(row)
+            if not item:
+                continue
+            fn = item.data(Qt.UserRole)
+            if fn:
+                self.update_item_with_classification(item, fn)
 
     def update_item_with_classification(self, item, filename):
         if item.data(FILLER_ROLE):

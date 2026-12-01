@@ -1,3 +1,4 @@
+import bisect
 import os
 from PySide6.QtCore import Qt
 
@@ -32,11 +33,24 @@ class AssignmentOpsMixin:
             self.update_window_title()
             self.start_auto_backup()
 
-        self.hide_classified_images(indexes)
+        hidden = self.hide_classified_images(indexes)
         self.update_model_with_categories()
+        self._report_assignment(assigned_count, class_name, hidden)
+
+    def _report_assignment(self, count, class_name, hidden):
+        """Say what happened: in views that keep sorted frames nothing else changes on screen."""
+        bar = self.statusBar() if hasattr(self, "statusBar") else None
+        if bar is None or not count:
+            return
+        msg = f"Assigned {count} → {class_name}"
+        if not hidden:
+            msg += (" · frames stay in this view; switch the filter to Unallocated to hide "
+                    "sorted frames, or press L to show class labels")
+        bar.showMessage(msg, 8000)
 
     def hide_classified_images(self, indexes):
         hidden_count = 0
+        removed_rows = []
         current_filter = self.class_filter_combo.currentText()
         for index in sorted(indexes, key=lambda x: x.row(), reverse=True):
             filename = index.data(Qt.UserRole)
@@ -55,6 +69,7 @@ class AssignmentOpsMixin:
             if should_hide:
                 if filename in self.image_files:
                     self.image_files.remove(filename)
+                removed_rows.append(index.row())
                 self.model.removeRow(index.row())
                 hidden_count += 1
             else:
@@ -65,4 +80,10 @@ class AssignmentOpsMixin:
                     item.setToolTip(tip)
 
         if hidden_count > 0:
-            self.loaded_images = set(i for i in self.loaded_images if i < len(self.loaded_images))
+            # loaded_images holds row indices: drop removed rows and shift the rest up
+            removed = sorted(removed_rows)
+            shifted = {r - bisect.bisect_left(removed, r) for r in self.loaded_images
+                       if r not in set(removed)}
+            self.loaded_images.clear()
+            self.loaded_images.update(shifted)
+        return hidden_count

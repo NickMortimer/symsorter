@@ -377,6 +377,35 @@ rsync -av --exclude project.local.json deepthinker:/home/mor582/proj/slices/slic
 rsync -av --exclude project.local.json ./slices_r01/review.jsonl deepthinker:/home/mor582/proj/slices/slices_r01/
 ```
 
+## Dropcam (best frame per burst, per station)
+
+For drop-camera folders. A **burst** is the frames sharing a group number in the filename (regex,
+default `_(\d{4})_D_\d+\.JPG$`: `0162` in `DJI_…_0162_D_001.JPG`). A **station** starts at a
+clipboard burst and takes the bursts after it until the next clipboard burst: clipboard, sample 1,
+sample 2, sample 3 … You pick one frame from each burst: the best clipboard frame, and the best
+frame of each sample.
+
+1. Encode the folder and sort every frame in the main window (e.g. with `dropcam_classes.yaml`:
+   1 clipboard, 2 bottom, 3 boat, 4 water). Use the **Unallocated** filter so sorted frames drop
+   out. Save (`classifications.json`).
+2. File › Open Dropcam Folder… (or `symsorter-gui --dropcam DIR`). On first open choose the regex,
+   the clipboard class and which classes can be picked (default: all; untick e.g. boat, water —
+   a burst with no frames of a picked class is skipped).
+3. One station at a time, one row per burst (e.g. "0163 bottom · sample 1"; "mixed" if it holds
+   more than one class). Click / Enter picks the best frame of its burst (the cursor then moves to
+   the next burst still to pick); X knocks out a frame, Shift+X a whole burst (the last frame left
+   in a burst becomes its pick); U undoes; 0 = none usable in this burst; arrows move; N/P
+   next/previous station; "Next unfinished"; hold Space for a big preview; Z zooms; R reloads.
+   The dashed frame is the sharpest in a burst — a suggestion, not saved until you pick.
+4. Export… (or `symsorter dropcam-export DIR [--copy]`) writes `dropcam_picks.csv` — one row per
+   burst: `station_index, clipboard_burst, burst, role, status, class, file, sharpness,
+   capture_time` (status: picked / none_usable / missing / nothing_to_pick) — and optionally
+   `best_frames/S03_0167_sample1__<frame>`.
+
+Files written next to the images: `dropcam_picks.json` (picks, saved on every change),
+`dropcam_sharpness.json` (cache). `classifications.json` is only read. Picks follow their frame if
+you re-sort.
+
 ## GUI Controls
 
 Common shortcuts:
