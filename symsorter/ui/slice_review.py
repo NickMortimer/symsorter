@@ -378,7 +378,7 @@ class SliceReviewDialog(QDialog):
         if self._sam is None:
             self._set_status(f"Loading SAM ({self.sam_model_name})…")
             self.repaint()
-            self._sam = load_sam_model(self.sam_model_name, device=self.device)
+            self._sam = load_sam_model(self.sam_model_name, device=self.device, allow_download=False)
         return self._sam
 
     def _sam_add(self, cx: float, cy: float, side: int, **prompt: Any) -> None:

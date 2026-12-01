@@ -118,6 +118,7 @@ class GridOutlinePromptFilter(QObject):
                 self._sam = load_sam_model(
                     getattr(self.browser, "outline_sam_model", "sam_b.pt"),
                     device=getattr(self.browser, "outline_sam_device", None),
+                    allow_download=False,
                 )
             finally:
                 QApplication.restoreOverrideCursor()

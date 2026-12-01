@@ -7,6 +7,8 @@ the thumb and take ``masks.xy`` as the draft polygon.
 
 from __future__ import annotations
 
+import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -198,8 +200,45 @@ def threshold_polygon(image_path: Path, size: int = DEFAULT_THUMB_SIZE) -> Draft
     )
 
 
-def load_sam_model(sam_model: str = DEFAULT_SAM_MODEL, device: str | None = None) -> Any:
-    """Load Ultralytics SAM once for a batch. Requires ``pip install ultralytics``."""
+def default_weight_dirs() -> list[Path]:
+    """Folders searched for a bare weights name: $SYMSORTER_WEIGHTS_DIR, the current folder, the
+    SymSorter checkout, and Ultralytics' weights folder."""
+    dirs = []
+    env = os.environ.get("SYMSORTER_WEIGHTS_DIR")
+    if env:
+        dirs.append(Path(env).expanduser())
+    dirs += [Path.cwd(), Path(__file__).resolve().parents[2]]
+    try:
+        from ultralytics.utils import SETTINGS
+        dirs.append(Path(SETTINGS["weights_dir"]))
+    except Exception:  # noqa: BLE001 - optional
+        pass
+    return dirs
+
+
+def resolve_sam_weights(sam_model: str, search_dirs: Iterable[Path] | None = None) -> Path | None:
+    """Local weights file for ``sam_model``: the path itself if it exists, else (bare names only)
+    the first match in ``search_dirs`` (default :func:`default_weight_dirs`). None if not found."""
+    p = Path(sam_model).expanduser()
+    if p.is_file():
+        return p.resolve()
+    if p.parent != Path("."):
+        return None
+    for d in default_weight_dirs() if search_dirs is None else search_dirs:
+        cand = Path(d) / p.name
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
+def load_sam_model(sam_model: str = DEFAULT_SAM_MODEL, device: str | None = None, *,
+                   allow_download: bool = True) -> Any:
+    """Load Ultralytics SAM once for a batch. Requires ``pip install ultralytics``.
+
+    Weights are looked up with :func:`resolve_sam_weights`, so it doesn't matter which folder the
+    app was started from. With ``allow_download=False`` (the GUI) a missing file raises
+    FileNotFoundError instead of Ultralytics downloading it on the UI thread.
+    """
     try:
         from ultralytics import SAM
     except ImportError as exc:
@@ -207,7 +246,14 @@ def load_sam_model(sam_model: str = DEFAULT_SAM_MODEL, device: str | None = None
             "SAM backend requires ultralytics. Install with: "
             "pip install 'symsorter[sam]'  (or: pip install ultralytics)"
         ) from exc
-    model = SAM(sam_model)
+    local = resolve_sam_weights(sam_model)
+    if local is None and not allow_download:
+        where = "\n".join(f"  {d}" for d in default_weight_dirs())
+        raise FileNotFoundError(
+            f"SAM weights '{sam_model}' not found. Looked in:\n{where}\n"
+            f"Copy {Path(sam_model).name} into one of these folders "
+            "(or set SYMSORTER_WEIGHTS_DIR).")
+    model = SAM(str(local) if local is not None else sam_model)
     # Stash preferred device for predict calls (None → ultralytics default).
     model._symsorter_device = device
     return model

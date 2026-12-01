@@ -1187,7 +1187,7 @@ class OutlineViewerDialog(QDialog):
         if self._sam is None:
             self.status_label.setText(f"Loading SAM ({self.sam_model_name})…")
             self.repaint()
-            self._sam = load_sam_model(self.sam_model_name, device=self.device)
+            self._sam = load_sam_model(self.sam_model_name, device=self.device, allow_download=False)
         return self._sam
 
     def _current_paths(self) -> tuple[Path, str]:
