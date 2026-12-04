@@ -2,7 +2,7 @@ import gc
 import json
 
 import pytest
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QSize, Qt, QThreadPool
 from PySide6.QtTest import QTest
 
 from symsorter.review.contract import load_decisions
@@ -13,18 +13,35 @@ from symsorter.ui import review_window as rw
 from symsorter.ui.review_window import ReviewWindow, fits, grid_for
 
 
+_MADE: list = []
+
+
+def make_window(session, load_async=False):
+    """Every window built here is closed and deleted when its test ends."""
+    w = ReviewWindow(session, load_async=load_async)
+    _MADE.append(w)
+    return w
+
+
 @pytest.fixture(autouse=True)
-def _collect_widgets():
-    # Windows built here are never closed; collect them at a known point so an unrelated
-    # allocation-triggered GC (e.g. during test_review_simulate) cannot destroy Qt objects mid-test.
+def _close_windows(qapp):
     yield
+    QThreadPool.globalInstance().waitForDone(5000)
+    while _MADE:
+        w = _MADE.pop()
+        w.close()
+        w.deleteLater()
+    rw._OPEN.clear()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    # then collect at a known point so an unrelated allocation-triggered GC (e.g. during
+    # test_review_simulate) cannot destroy Qt objects mid-test
     gc.collect()
 
 
 def build(tmp_path, n=30, grid=(4, 2), with_frames=True, **kw):
     fd, gd = make_flight(tmp_path, n, frames_root=(tmp_path if with_frames else None), **kw)
     s = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"), tiles_for=lambda: grid)
-    w = ReviewWindow(s, load_async=False)
+    w = make_window(s)
     return fd, gd, s, w
 
 
@@ -126,7 +143,7 @@ def test_resume_on_too_small_display_blocks_keys(qapp, tmp_path):
     w.show_screen()
     QTest.keyClick(w, Qt.Key_R)
     s2 = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"))
-    w2 = ReviewWindow(s2, load_async=False)
+    w2 = make_window(s2)
     w2.grid_area_size = lambda: QSize(300, 200)  # 75 px tiles for a 4x2 grid
     w2.show_screen()
     assert "too small" in w2.message.text() and "4×2" in w2.message.text()
@@ -140,7 +157,7 @@ def test_resume_when_display_fits_continues(qapp, tmp_path):
     w.show_screen()
     QTest.keyClick(w, Qt.Key_R)
     s2 = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"))
-    w2 = ReviewWindow(s2, load_async=False)
+    w2 = make_window(s2)
     w2.grid_area_size = lambda: QSize(800, 400)
     w2.show_screen()
     QTest.keyClick(w2, Qt.Key_R)
@@ -166,7 +183,7 @@ def test_blocked_window_unlocks_after_resize(qapp, tmp_path):
     w.show_screen()
     QTest.keyClick(w, Qt.Key_R)
     s2 = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"))
-    w2 = ReviewWindow(s2, load_async=False)
+    w2 = make_window(s2)
     w2.grid_area_size = lambda: QSize(300, 200)
     w2.show()
     w2.show_screen()
@@ -193,7 +210,7 @@ def test_finished_session_on_small_display_shows_summary(qapp, tmp_path):
     QTest.keyClick(w, Qt.Key_R)
     assert s.done
     s2 = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"))
-    w2 = ReviewWindow(s2, load_async=False)
+    w2 = make_window(s2)
     w2.grid_area_size = lambda: QSize(100, 100)
     w2.show_screen()
     assert "screens" in w2.message.text() and not w2._blocked
@@ -263,12 +280,8 @@ def test_reopen_uses_the_golden_version_the_log_started_on(qapp, tmp_path, monke
     warned = []
     monkeypatch.setattr(rw.QMessageBox, "warning", lambda *a: warned.append(a[2]))
     w = rw.open_review_session_dialog(None, fd)
-    try:
-        assert not warned and w is not None and w.session.golden.version == "v1"
-    finally:
-        rw._OPEN.clear()
-        w.close()
-        w.deleteLater()
+    _MADE.append(w)
+    assert not warned and w is not None and w.session.golden.version == "v1"
     # a new flight (no log) takes the newest version
     (fd / "turtle" / "decisions.jsonl").unlink()
     assert rw._golden_for(fd, "turtle") == groot / "v2"
@@ -311,25 +324,21 @@ def test_async_load_blocks_keys_until_tiles_arrive(qapp, tmp_path):
     gate = threading.Event()
     real = s.frame_path
     s.frame_path = lambda c: (gate.wait(5), real(c))[1]  # decoding held until the gate opens
-    w = ReviewWindow(s, load_async=True)
+    w = make_window(s, load_async=True)
     try:
         w.show_screen()
         assert w.loading()
         QTest.keyClick(w, Qt.Key_R)
         assert rows(fd) == []
-        gate.set()
-        deadline = time.monotonic() + 5
-        while w.loading() and time.monotonic() < deadline:
-            qapp.processEvents()
-            time.sleep(0.01)
-        assert not w.loading()
-        QTest.keyClick(w, Qt.Key_R)
-        assert len(rows(fd)) == 1
     finally:
         gate.set()
-        rw.QThreadPool.globalInstance().waitForDone(5000)
-        w.close()
-        w.deleteLater()
+    deadline = time.monotonic() + 5
+    while w.loading() and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert not w.loading()
+    QTest.keyClick(w, Qt.Key_R)
+    assert len(rows(fd)) == 1
 
 
 def test_grid_follows_resize_until_first_screen_is_decided(qapp, tmp_path):
@@ -340,21 +349,17 @@ def test_grid_follows_resize_until_first_screen_is_decided(qapp, tmp_path):
                       tiles_for=lambda: grid_for(holder["w"].grid_area_size().width(),
                                                  holder["w"].grid_area_size().height())
                       if "w" in holder else (1, 1))
-    w = ReviewWindow(s, load_async=False)
+    w = make_window(s)
     holder["w"] = w
     w.grid_area_size = lambda: area[0]
-    try:
-        w.show()
-        w.show_screen()
-        assert len(s.current_screen()) == 8 and w._grid_cells == (4, 2)
-        area[0] = QSize(1280, 640)  # maximised before the first key
-        w.resize(w.width() + 10, w.height() + 10)
-        assert w._grid_cells == (8, 4) and len(w._screen) == 32
-        QTest.keyClick(w, Qt.Key_R)
-        assert rows(fd)[0].grid == (8, 4) and len(rows(fd)[0].shown) == 32
-        area[0] = QSize(640, 320)  # after the first decision the grid is fixed
-        w.resize(w.width() + 10, w.height() + 10)
-        assert w._grid_cells == (8, 4) and len(w._screen) == 32
-    finally:
-        w.close()
-        w.deleteLater()
+    w.show()
+    w.show_screen()
+    assert len(s.current_screen()) == 8 and w._grid_cells == (4, 2)
+    area[0] = QSize(1280, 640)  # maximised before the first key
+    w.resize(w.width() + 10, w.height() + 10)
+    assert w._grid_cells == (8, 4) and len(w._screen) == 32
+    QTest.keyClick(w, Qt.Key_R)
+    assert rows(fd)[0].grid == (8, 4) and len(rows(fd)[0].shown) == 32
+    area[0] = QSize(640, 320)  # after the first decision the grid is fixed
+    w.resize(w.width() + 10, w.height() + 10)
+    assert w._grid_cells == (8, 4) and len(w._screen) == 32
