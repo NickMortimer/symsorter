@@ -83,3 +83,16 @@ def ref_specs(refs: List[Reference], emb: np.ndarray, scores: np.ndarray) -> Lis
     """Engine reference specs for these candidates (score ranges resolved against them)."""
     return [RefSpec(r.id, r.label, r.emb, resolve_range(r, emb, scores), r.score_weight)
             for r in refs]
+
+
+def check_encoders(candidates_encoder: str, emb_encoder: str, golden_root: Path,
+                   versions: Dict[str, str]) -> None:
+    """ValueError unless embeddings and every used golden class match the candidates' encoder."""
+    if emb_encoder != candidates_encoder:
+        raise ValueError(f"encoder mismatch: candidates {candidates_encoder!r}, "
+                         f"embeddings {emb_encoder!r}")
+    for cls, v in versions.items():
+        g = load_golden(Path(golden_root) / cls / v)
+        if g.encoder != candidates_encoder:
+            raise ValueError(f"encoder mismatch: candidates {candidates_encoder!r}, "
+                             f"golden {cls}/{v} {g.encoder!r}")

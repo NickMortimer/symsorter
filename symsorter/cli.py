@@ -574,17 +574,19 @@ def review_simulate(
     import numpy as np
     from .review.contract import combined, load_candidates, load_embeddings
     from .review.engine import ReviewEngine
-    from .review.references import load_references, ref_specs
+    from .review.references import check_encoders, load_references, ref_specs
     from .review.simulate import simulate
     c = load_candidates(flight_dir / "candidates.json")
     ids, tight, context, enc = load_embeddings(flight_dir / "embeddings.npz")
     if ids != [i.id for i in c.items]:
         raise typer.BadParameter("embeddings.npz ids do not match candidates.json")
-    refs, _ = load_references(golden_root)
+    refs, used = load_references(golden_root)
     if not refs:
         raise typer.BadParameter(f"no golden references under {golden_root}")
-    if enc != c.encoder:
-        raise typer.BadParameter(f"encoder mismatch: candidates {c.encoder!r}, embeddings {enc!r}")
+    try:
+        check_encoders(c.encoder, enc, golden_root, used)
+    except ValueError as e:
+        raise typer.BadParameter(str(e))
     renames = {}
     for m in label_map:
         k, sep, v = m.partition("=")
@@ -592,6 +594,10 @@ def review_simulate(
             raise typer.BadParameter(f"--map expects TRUTH=LABEL, got {m!r}")
         renames[k] = v
     t = {i: renames.get(lb, lb) for i, lb in json.loads(Path(truth).read_text(encoding="utf-8")).items()}
+    known = {r.label for r in refs}
+    for lb in sorted({lb for lb in t.values() if lb.startswith("turtle")} - known):
+        typer.echo(f"warning: truth label {lb!r} has no reference; its tiles are never stamped",
+                   err=True)
     emb = combined(tight, context)
     scores = np.array([np.nan if i.score is None else i.score for i in c.items])
     specs = ref_specs(refs, emb, scores)

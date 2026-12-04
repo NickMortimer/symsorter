@@ -17,7 +17,7 @@ from symsorter.review.contract import (
 )
 from symsorter.review.engine import ReviewEngine
 from symsorter.review.golden import load_golden
-from symsorter.review.references import Reference, load_references, ref_specs
+from symsorter.review.references import Reference, check_encoders, load_references, ref_specs
 from symsorter.slices.session import LocalSettings, load_local, save_local
 
 REVIEW_LOCAL = "review.local.json"
@@ -75,7 +75,7 @@ class ReviewSession:
                                     if c in first.golden_versions}
             if self.golden_versions != first.golden_versions:
                 raise ContractError("golden library changed since this session started")
-        self._check_encoders(enc)
+        check_encoders(self.candidates.encoder, enc, self.golden_root, self.golden_versions)
         self._by_ref = {r.id: r for r in self.refs}
         scores = np.array([np.nan if c.score is None else c.score for c in self.candidates.items])
         self._specs = ref_specs(self.refs, self._emb, scores)
@@ -96,16 +96,6 @@ class ReviewSession:
             self.zoom = screens[-1].zoom if screens else None
         elif tiles_for is not None:
             self._provisional()
-
-    def _check_encoders(self, emb_encoder: str) -> None:
-        if emb_encoder != self.candidates.encoder:
-            raise ValueError(f"encoder mismatch: candidates {self.candidates.encoder!r}, "
-                             f"embeddings {emb_encoder!r}")
-        for cls, v in self.golden_versions.items():
-            g = load_golden(self.golden_root / cls / v)
-            if g.encoder != self.candidates.encoder:
-                raise ValueError(f"encoder mismatch: candidates {self.candidates.encoder!r}, "
-                                 f"golden {cls}/{v} {g.encoder!r}")
 
     # --- grid / engine ----------------------------------------------------------------------
 

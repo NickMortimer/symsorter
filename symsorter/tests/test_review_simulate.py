@@ -81,3 +81,37 @@ def test_no_turtle_in_truth_raises():
 def test_unknown_truth_id_raises():
     with pytest.raises(ValueError):
         simulate(_eng(), {"nope": "turtle"}, MAP)
+
+
+def _cli(tmp_path, golden_encoder="dinov3:dinov2-base", truth=None):
+    import json
+
+    from typer.testing import CliRunner
+
+    from symsorter.cli import app
+    from symsorter.tests.test_review_session import make_flight
+    fd, _ = make_flight(tmp_path / "a", 12)
+    _, gd = make_flight(tmp_path / "b", 12, encoder=golden_encoder)
+    t = tmp_path / "truth.json"
+    t.write_text(json.dumps(truth or {"img000#0": "turtle", "img001#1": "turtle"}))
+    return CliRunner().invoke(
+        app, ["review-simulate", str(fd), "--golden-root", str(gd), "--truth", str(t),
+              "--tiles", "4"])
+
+
+def test_cli_runs(tmp_path):
+    r = _cli(tmp_path)
+    assert r.exit_code == 0, r.output
+    assert "screens" in r.stdout
+
+
+def test_cli_golden_encoder_mismatch_fails(tmp_path):
+    r = _cli(tmp_path, golden_encoder="other:enc")
+    assert r.exit_code != 0
+    assert "encoder mismatch" in (r.stdout + r.stderr)
+
+
+def test_cli_warns_on_turtle_label_without_reference(tmp_path):
+    r = _cli(tmp_path, truth={"img000#0": "turtle", "img001#1": "turtle-deep"})
+    assert r.exit_code == 0, r.output
+    assert "turtle-deep" in r.stderr
