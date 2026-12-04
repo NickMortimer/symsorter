@@ -158,6 +158,21 @@ def test_resume_replays_to_same_screen(tmp_path):
     assert ids(b.current_screen()) == ids(a.current_screen())
     assert b.active_ref().id == a.active_ref().id and b.zoom == 128 and b.grid == (2, 2)
     assert b.seed_candidates() == a.seed_candidates()
+
+
+def test_set_active_now_reranks_and_resume_replays_it(tmp_path):
+    fd, gd = _grouped_flight(tmp_path)
+    a = open_session(tmp_path, fd, gd)
+    first = ids(a.current_screen())
+    rock = next(r for r in a.refs if r.cls == "rock")
+    a.set_active(rock.id, now=True)  # no row: nothing was decided
+    scr = ids(a.current_screen())
+    assert scr != first and not a.log_path.exists()
+    row = a.commit({scr[0]: "rock"})
+    assert row.active_ref == rock.id and list(row.shown) == scr
+    b = reopen(tmp_path, fd, gd)
+    assert ids(b.current_screen()) == ids(a.current_screen())
+    assert b.active_ref().id == rock.id and b.seed_candidates() == a.seed_candidates()
     before = ids(b.current_screen())
     assert b.undo() is True
     assert ids(b.current_screen()) != before

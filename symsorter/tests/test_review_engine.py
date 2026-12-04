@@ -328,3 +328,16 @@ def test_is_decided():
     assert e.is_decided("c0") and not e.is_decided("c1")
     with pytest.raises(ValueError):
         e.is_decided("nope")
+
+
+def test_rerank_ranks_the_screen_on_view_by_the_active_reference():
+    e = engine(scores=[0.9, 0.25, 0.2], refs=[ref("t", "turtle", None), ref("w", "waves", (0.1, 0.3))],
+               tiles=1, active="t")
+    first = e.current_screen()
+    e.set_active("w")
+    assert e.current_screen() == first
+    e.rerank()
+    now = e.current_screen()
+    assert now != first and now[0] in {"c1", "c2"}
+    r = e.commit({})
+    assert r.active_ref == "w" and r.shown == tuple(now)

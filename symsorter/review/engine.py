@@ -155,6 +155,11 @@ class ReviewEngine:
             raise ValueError(f"unknown reference {ref_id!r}")
         self._active = ref_id
 
+    def rerank(self) -> None:
+        """Drop the screen on view so current_screen() ranks it again by the active reference.
+        Only for a screen nothing has been decided on; it leaves no trace in the history."""
+        self._cache = None
+
     def is_decided(self, cid: str) -> bool:
         if cid not in self._index:
             raise ValueError(f"unknown candidate {cid!r}")

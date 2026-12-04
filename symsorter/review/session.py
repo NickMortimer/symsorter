@@ -141,12 +141,15 @@ class ReviewSession:
     def active_ref(self) -> Reference:
         return self._by_ref[self.engine.active if self.engine is not None else self._active_id]
 
-    def set_active(self, ref_id: str) -> None:
-        """Rank the next screen by this reference; the screen on view stays."""
+    def set_active(self, ref_id: str, now: bool = False) -> None:
+        """Rank the next screen by this reference; the screen on view stays. With ``now`` the
+        screen on view is ranked again by it (for a screen with no marks: nothing is logged)."""
         if ref_id not in self._by_ref:
             raise ValueError(f"unknown reference {ref_id!r}")
         if self.engine is not None:
             self.engine.set_active(ref_id)
+            if now:
+                self.engine.rerank()
         self._active_id = ref_id
 
     def current_screen(self) -> List[Candidate]:
@@ -161,6 +164,9 @@ class ReviewSession:
 
     def is_decided(self, cid: str) -> bool:
         return self._need_engine().is_decided(cid)
+
+    def candidate(self, cid: str) -> Candidate:
+        return self._by_id[cid]
 
     def seed_candidates(self) -> Dict[str, List[Candidate]]:
         return {label: [self._by_id[i] for i in ids]
