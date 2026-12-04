@@ -155,5 +155,5 @@ def test_decision_row_v2_round_trip(tmp_path):
 
 def test_v1_log_is_refused(tmp_path):
     (tmp_path / "d.jsonl").write_text(json.dumps({"schema": "symsorter.review_decisions/1"}) + "\n")
-    with pytest.raises(ContractError, match="v1 review log"):
+    with pytest.raises(ContractError, match="v1 review log.*aside"):
         load_decisions(tmp_path / "d.jsonl")

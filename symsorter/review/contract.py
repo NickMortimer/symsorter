@@ -18,6 +18,7 @@ import numpy as np
 
 CANDIDATES_SCHEMA = "symsorter.review_candidates/1"
 DECISIONS_SCHEMA = "symsorter.review_decisions/2"
+DECISIONS_SCHEMA_V1 = "symsorter.review_decisions/1"
 GOLDEN_SCHEMA = "symsorter.review_golden/1"
 
 Box = Tuple[float, float, float, float]
@@ -200,8 +201,9 @@ class DecisionRow:
     @staticmethod
     def from_dict(d: Dict[str, Any]) -> "DecisionRow":
         schema = d.get("schema")
-        if schema == "symsorter.review_decisions/1":
-            raise ContractError("v1 review log: not readable by the v2 session")
+        if schema == DECISIONS_SCHEMA_V1:
+            raise ContractError("v1 review log: not readable by the v2 session; "
+                                "move the old <class>/ folders aside and start again")
         if schema != DECISIONS_SCHEMA:
             raise ContractError(f"unknown schema {schema!r}, expected {DECISIONS_SCHEMA!r}")
         try:
