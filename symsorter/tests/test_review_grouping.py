@@ -61,3 +61,91 @@ def test_gate_and_unknown_photo():
     looks = [Look("1", "a", 0, 0, 1.0), Look("2", "b", 10, 0, 1.0), Look("3", "zz", 0, 0, 1.0)]
     g = group_looks(looks, lines)
     assert g["1"] != g["2"] and g["3"].startswith("none/")
+
+
+# --- flight lines: axis, hover, breaks ---------------------------------------------------------
+
+import numpy as np
+
+
+def _pose(stem, e, n, t):
+    return Pose(stem, e, n, 50.0, 0.0, 0.0, 0.0, 1000.0, 1000.0, 500.0, 400.0, 0, 0, 0, t)
+
+
+def _serpentine(north_south: bool, n_lines=4, n_photos=10, jitter=0.5, seed=0):
+    """Lines 30 m apart, photos 14 m apart and 2 s apart throughout (turns included), so only the
+    geometry can split lines. Positions jittered by up to +-jitter m."""
+    rng = np.random.default_rng(seed)
+    poses, t = {}, 0.0
+    for k in range(n_lines):
+        for i in range(n_photos):
+            along = i * 14.0 if k % 2 == 0 else (n_photos - 1 - i) * 14.0
+            across = k * 30.0
+            de, dn = rng.uniform(-jitter, jitter, 2)
+            e, n = (across, along) if north_south else (along, across)
+            s = f"L{k}_{i}"
+            poses[s] = _pose(s, e + de, n + dn, t)
+            t += 2.0
+    return poses
+
+
+@pytest.mark.parametrize("north_south", [True, False])
+@pytest.mark.parametrize("seed", range(10))
+def test_serpentine_lines_found_for_any_axis(north_south, seed):
+    fl = flight_lines(_serpentine(north_south, seed=seed))
+    lines = {}
+    for s, (f, ln, _) in fl.items():
+        lines.setdefault(ln, set()).add(s.split("_")[0])
+    assert len(lines) == 4 and all(len(v) == 1 for v in lines.values())
+    assert len({f for f, _, _ in fl.values()}) == 1
+
+
+def test_hover_is_not_a_reversal():
+    ns = [0.0, 14.0, 28.0, 28.0, 28.0, 42.0, 56.0]   # two photos taken without moving
+    poses = {f"h{i}": _pose(f"h{i}", 0.0, n, 2.0 * i) for i, n in enumerate(ns)}
+    fl = flight_lines(poses)
+    assert len({ln for _, ln, _ in fl.values()}) == 1
+
+
+def test_reversal_without_time_gap_starts_a_new_line():
+    ns = [0.0, 14.0, 28.0, 42.0, 28.0, 14.0, 0.0]    # back down the same track, 2 s steps
+    poses = {f"r{i}": _pose(f"r{i}", 0.0, n, 2.0 * i) for i, n in enumerate(ns)}
+    fl = flight_lines(poses)
+    assert fl["r0"][1] == fl["r3"][1] != fl["r4"][1] == fl["r6"][1]
+
+
+def test_sideways_step_starts_a_new_line():
+    pts = [(0, 0), (0, 14), (0, 28), (30, 28), (30, 42), (30, 56)]   # 2 s steps, no time gap
+    poses = {f"s{i}": _pose(f"s{i}", e, n, 2.0 * i) for i, (e, n) in enumerate(pts)}
+    fl = flight_lines(poses)
+    assert fl["s0"][1] == fl["s2"][1] != fl["s3"][1] == fl["s5"][1]
+
+
+def test_gap_over_60s_starts_a_new_flight():
+    ts = [0.0, 2.0, 4.0, 65.0, 67.0]
+    poses = {f"f{i}": _pose(f"f{i}", 0.0, 14.0 * i, t) for i, t in enumerate(ts)}
+    fl = flight_lines(poses)
+    assert fl["f0"][0] == fl["f2"][0] != fl["f3"][0] == fl["f4"][0]
+    assert fl["f2"][1] != fl["f3"][1]
+    ts = [0.0, 2.0, 4.0, 63.0, 65.0]                 # 59 s: same flight, new line (> 8 s)
+    poses = {f"f{i}": _pose(f"f{i}", 0.0, 14.0 * i, t) for i, t in enumerate(ts)}
+    fl = flight_lines(poses)
+    assert fl["f0"][0] == fl["f4"][0] and fl["f2"][1] != fl["f3"][1]
+
+
+# --- max_gap counts real photos -----------------------------------------------------------------
+
+def test_max_gap_counts_photo_numbers_not_photos_with_looks():
+    lines = {"a": (0, 0, 0), "b": (0, 0, 7)}       # seven photos apart, none between have looks
+    g = group_looks([Look("1", "a", 0, 0, 1.0), Look("2", "b", 0, 0, 1.0)], lines)
+    assert g["1"] != g["2"]
+
+
+def test_max_gap_one_missed_photo_keeps_track_two_split():
+    lines = {s: (0, 0, k) for k, s in enumerate("abcdef")}
+    g = group_looks([Look("1", "a", 0, 0, 1.0), Look("2", "c", 0.5, 0, 1.0)], lines)
+    assert g["1"] == g["2"]                          # missed in b only
+    g = group_looks([Look("1", "a", 0, 0, 1.0), Look("2", "d", 0.5, 0, 1.0)], lines)
+    assert g["1"] != g["2"]                          # missed in b and c
+    g = group_looks([Look("1", "a", 0, 0, 1.0), Look("2", "d", 0.5, 0, 1.0)], lines, max_gap=2)
+    assert g["1"] == g["2"]

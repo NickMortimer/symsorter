@@ -27,6 +27,31 @@ class Look:
     score: float
 
 
+def _track_axis(step: np.ndarray) -> float:
+    """Direction-free axis of the steps (radians clockwise from north): the axial mean
+    0.5*atan2(sum sin 2t, sum cos 2t), so headings near 0 and near 180 agree. Zero steps
+    (hovering) carry no heading and are left out."""
+    moved = np.hypot(step[:, 0], step[:, 1]) > 0
+    if not moved.any():
+        return 0.0
+    th = np.arctan2(step[moved, 0], step[moved, 1])
+    return 0.5 * float(np.arctan2(np.sin(2 * th).sum(), np.cos(2 * th).sum()))
+
+
+def _reversals(d: np.ndarray, turn: np.ndarray) -> np.ndarray:
+    """Per step, True where the along-track sign flips against the last moving step of the same
+    line. A zero step (hover) is not a reversal; a line break (turn) starts afresh."""
+    rev = np.zeros(len(d), bool)
+    prev = 0.0
+    for i in range(len(d)):
+        if turn[i]:
+            prev = 0.0
+        elif d[i] != 0:
+            rev[i] = prev != 0 and d[i] != prev
+            prev = d[i]
+    return rev
+
+
 def flight_lines(poses: Dict[str, Pose]) -> Dict[str, Tuple[int, int, int]]:
     """stem -> (flight, line, photo_no). Photos ordered by (time, stem); a new flight starts after a
     gap > 60 s; a new line at a time gap > 8 s, a reversal of direction, or a mostly sideways step."""
@@ -46,14 +71,11 @@ def flight_lines(poses: Dict[str, Pose]) -> Dict[str, Tuple[int, int, int]]:
             c = np.array([[p.easting, p.northing] for p in g], float)
             dt = np.diff([p.time for p in g])
             step = np.diff(c, axis=0)                                  # photo i-1 -> i
-            ang = np.degrees(np.arctan2(step[:, 0], step[:, 1])) % 180  # track axis, direction-free
-            ax = np.radians(np.nanmedian(ang))
+            ax = _track_axis(step)
             along = step @ np.array([np.sin(ax), np.cos(ax)])
             side = np.abs(step @ np.array([np.cos(ax), -np.sin(ax)]))
             turn = (dt > LINE_GAP_S) | (side > np.abs(along))
-            d = np.sign(along)
-            rev = np.r_[False, d[1:] != d[:-1]] & ~np.r_[False, turn[:-1]]
-            brk[1:] = turn | rev
+            brk[1:] = turn | _reversals(np.sign(along), turn)
         line = np.cumsum(brk)
         for p, ln in zip(g, line):
             out[p.stem] = (flight, line_off + int(ln), photo_no)
@@ -62,10 +84,13 @@ def flight_lines(poses: Dict[str, Pose]) -> Dict[str, Tuple[int, int, int]]:
     return out
 
 
-def _link_line(xy_by_photo: List[np.ndarray], gate: float, max_gap: int) -> List[np.ndarray]:
-    """Per photo (in order) an (n, 2) array of positions -> track id of each look."""
-    next_id, tracks, out = 0, {}, []        # id -> (last xy, photo index last seen)
-    for p, xy in enumerate(xy_by_photo):
+def _link_line(xy_by_photo: List[np.ndarray], photo_nos: Sequence[int], gate: float,
+               max_gap: int) -> List[np.ndarray]:
+    """Per photo with looks (in photo order) an (n, 2) array of positions -> track id of each
+    look. ``photo_nos`` are the photos' real numbers, so photos without looks count as misses:
+    a track stays live for at most ``max_gap`` missed photos."""
+    next_id, tracks, out = 0, {}, []        # id -> (last xy, photo number last seen)
+    for p, xy in zip(photo_nos, xy_by_photo):
         ids = np.full(len(xy), -1)
         live = [k for k, (_, last) in tracks.items() if p - last <= max_gap + 1]
         if live and len(xy):
@@ -97,7 +122,8 @@ def group_looks(looks: Sequence[Look], lines: Dict[str, Tuple[int, int, int]],
     for (f, ln), photos in by_line.items():
         order = sorted(photos)
         parts = [photos[no] for no in order]
-        ids = _link_line([np.array([[q.e, q.n] for q in part], float) for part in parts], gate, max_gap)
+        ids = _link_line([np.array([[q.e, q.n] for q in part], float) for part in parts], order,
+                         gate, max_gap)
         for part, tid in zip(parts, ids):
             for q, t in zip(part, tid):
                 out[q.id] = f"{f}/{ln}#{int(t)}"
