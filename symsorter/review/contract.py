@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 CANDIDATES_SCHEMA = "symsorter.review_candidates/1"
-DECISIONS_SCHEMA = "symsorter.review_decisions/1"
+DECISIONS_SCHEMA = "symsorter.review_decisions/2"
 GOLDEN_SCHEMA = "symsorter.review_golden/1"
 
 Box = Tuple[float, float, float, float]
@@ -42,6 +42,7 @@ class Candidate:
     frame_index: Optional[int] = None
     e: Optional[float] = None
     n: Optional[float] = None
+    group: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -53,24 +54,31 @@ class Candidates:
     score_floor: float
     encoder: str
     items: Tuple[Candidate, ...]
+    grouping: Optional[dict] = None
     version: str = ""
 
 
 def _cand_dict(c: Candidate) -> Dict[str, Any]:
-    return {
+    d = {
         "id": c.id, "frame_stem": c.frame_stem, "box": [float(v) for v in c.box],
         "score": c.score, "source": c.source, "line": c.line,
         "frame_index": c.frame_index, "e": c.e, "n": c.n,
     }
+    if c.group is not None:
+        d["group"] = c.group
+    return d
 
 
 def _cands_dict(c: Candidates) -> Dict[str, Any]:
     """The file dict without candidates_version."""
-    return {
+    d = {
         "schema": CANDIDATES_SCHEMA, "flight": c.flight, "survey_id": c.survey_id,
         "detector": c.detector, "weights": c.weights, "score_floor": c.score_floor,
         "encoder": c.encoder, "items": [_cand_dict(i) for i in c.items],
     }
+    if c.grouping is not None:
+        d["grouping"] = c.grouping
+    return d
 
 
 def candidates_version(c: Candidates) -> str:
@@ -111,11 +119,12 @@ def load_candidates(path: Path) -> Candidates:
                 score=None if i.get("score") is None else float(i["score"]),
                 source=i.get("source", "detector"), line=i.get("line"),
                 frame_index=i.get("frame_index"), e=i.get("e"), n=i.get("n"),
+                group=i.get("group"),
             )
             for i in d["items"]
         )
         c = Candidates(d["flight"], d["survey_id"], d["detector"], d["weights"],
-                       float(d["score_floor"]), d["encoder"], items)
+                       float(d["score_floor"]), d["encoder"], items, grouping=d.get("grouping"))
         stored = d["candidates_version"]
     except (KeyError, TypeError, ValueError) as e:
         raise ContractError(f"{path}: malformed candidates ({e!r})") from e
@@ -154,45 +163,59 @@ def combined(tight: np.ndarray, context: np.ndarray) -> np.ndarray:
 @dataclass(frozen=True)
 class DecisionRow:
     flight: str
-    cls: str
     candidates_version: str
-    golden_version: str
+    golden_versions: Dict[str, str]
     blend: float
     grid: Tuple[int, int]
     reviewer: str
     time: str
     screen: int
-    key: str
+    key: str  # "Enter" | "Z"
+    active_ref: str
+    active_range: Optional[Tuple[float, float]]
     shown: Tuple[str, ...]
-    positive: Tuple[str, ...]
+    labels: Dict[str, str]
     unsure: Tuple[str, ...]
-    seed_added: Optional[str]
-    zoom: Optional[int] = None
+    single_rejects: Tuple[str, ...]
+    carried: Dict[str, str]
+    seeds_added: Dict[str, str]
+    zoom: Optional[int]
     undo: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "schema": DECISIONS_SCHEMA, "flight": self.flight, "class": self.cls,
-            "candidates_version": self.candidates_version, "golden_version": self.golden_version,
+            "schema": DECISIONS_SCHEMA, "flight": self.flight,
+            "candidates_version": self.candidates_version,
+            "golden_versions": dict(self.golden_versions),
             "blend": self.blend, "grid": list(self.grid), "reviewer": self.reviewer,
             "time": self.time, "screen": self.screen, "key": self.key,
-            "shown": list(self.shown), "positive": list(self.positive),
-            "unsure": list(self.unsure), "seed_added": self.seed_added,
+            "active_ref": self.active_ref,
+            "active_range": None if self.active_range is None else list(self.active_range),
+            "shown": list(self.shown), "labels": dict(self.labels),
+            "unsure": list(self.unsure), "single_rejects": list(self.single_rejects),
+            "carried": dict(self.carried), "seeds_added": dict(self.seeds_added),
             "zoom": self.zoom, "undo": self.undo,
         }
 
     @staticmethod
     def from_dict(d: Dict[str, Any]) -> "DecisionRow":
-        if d.get("schema") != DECISIONS_SCHEMA:
-            raise ContractError(f"unknown schema {d.get('schema')!r}, expected {DECISIONS_SCHEMA!r}")
+        schema = d.get("schema")
+        if schema == "symsorter.review_decisions/1":
+            raise ContractError("v1 review log: not readable by the v2 session")
+        if schema != DECISIONS_SCHEMA:
+            raise ContractError(f"unknown schema {schema!r}, expected {DECISIONS_SCHEMA!r}")
         try:
+            ar = d["active_range"]
             return DecisionRow(
-                flight=d["flight"], cls=d["class"], candidates_version=d["candidates_version"],
-                golden_version=d["golden_version"], blend=float(d["blend"]),
+                flight=d["flight"], candidates_version=d["candidates_version"],
+                golden_versions=dict(d["golden_versions"]), blend=float(d["blend"]),
                 grid=(int(d["grid"][0]), int(d["grid"][1])), reviewer=d["reviewer"],
                 time=d["time"], screen=int(d["screen"]), key=d["key"],
-                shown=tuple(d["shown"]), positive=tuple(d["positive"]), unsure=tuple(d["unsure"]),
-                seed_added=d.get("seed_added"), zoom=d.get("zoom"), undo=d.get("undo"),
+                active_ref=d["active_ref"],
+                active_range=None if ar is None else (float(ar[0]), float(ar[1])),
+                shown=tuple(d["shown"]), labels=dict(d["labels"]), unsure=tuple(d["unsure"]),
+                single_rejects=tuple(d["single_rejects"]), carried=dict(d["carried"]),
+                seeds_added=dict(d["seeds_added"]), zoom=d.get("zoom"), undo=d.get("undo"),
             )
         except (KeyError, TypeError, ValueError, IndexError) as e:
             raise ContractError(f"malformed decision row ({e!r})") from e

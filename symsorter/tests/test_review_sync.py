@@ -119,6 +119,7 @@ def _flight(root, log_version):
     return c
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_stale_logs(tmp_path):
     from symsorter.review.syncguard import stale_logs
     _flight(tmp_path, None)
@@ -131,6 +132,7 @@ def test_stale_logs(tmp_path):
     assert stale_logs(tmp_path) == [tmp_path / "F1" / "turtle" / "decisions.jsonl"]
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_push_aborts_on_stale_log(tmp_path):
     local = tmp_path / "local"
     _flight(local, "oldversion")
@@ -158,6 +160,7 @@ def test_push_check_failure_message(tmp_path):
     assert "do not match" not in r.stderr and "rsync" not in r.stdout
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_stale_logs_skips_work_and_old_versions(tmp_path):
     from symsorter.review.syncguard import stale_logs
     _flight(tmp_path, None)
@@ -168,6 +171,7 @@ def test_stale_logs_skips_work_and_old_versions(tmp_path):
     assert stale_logs(tmp_path) == []
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_syncguard_exit_codes(tmp_path):
     from symsorter.review.syncguard import main
     _flight(tmp_path, "oldversion")

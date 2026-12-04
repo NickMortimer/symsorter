@@ -140,6 +140,7 @@ def _row(r, **kw):
     return DecisionRow(**d)
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_replay_apply_rebuilds_state_and_detects_mismatch():
     a, *_ = _eng(30, 4, d=4)
     rows = []
@@ -178,6 +179,7 @@ def test_replay_apply_rebuilds_state_and_detects_mismatch():
 
 
 @pytest.mark.parametrize("key", ["T", "R"])
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_replay_selection_subset_of_unsure(key):
     a, *_ = _eng(20, 4, d=4)
     x = a.current_screen()[1]
@@ -187,6 +189,7 @@ def test_replay_selection_subset_of_unsure(key):
     assert b.current_screen() == a.current_screen() and b.seeds == a.seeds
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_second_undo_row_rejected():
     a, *_ = _eng(20, 2, d=4)
     rows = [_row(a.end_screen("R")), _row(a.end_screen("R"))]

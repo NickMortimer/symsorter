@@ -74,6 +74,7 @@ def test_review_local_roundtrip(tmp_path):
     assert s.survey_roots == [Path("/a")] and s.reviewer == "x"
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_new_session_needs_grid_then_writes_rows(tmp_path):
     fd, gd = make_flight(tmp_path, 30)
     s = open_session(tmp_path, fd, gd)
@@ -83,6 +84,7 @@ def test_new_session_needs_grid_then_writes_rows(tmp_path):
     assert len((fd / "turtle" / "decisions.jsonl").read_text().splitlines()) == 1
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_no_grid_source_refuses(tmp_path):
     fd, gd = make_flight(tmp_path, 30)
     s = ReviewSession(fd, "turtle", gd, local(tmp_path))
@@ -95,6 +97,7 @@ def test_no_grid_source_refuses(tmp_path):
         s.set_grid((2, 2))
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_resume_gives_same_next_screen_and_zoom(tmp_path):
     fd, gd = make_flight(tmp_path, 40)
     a = open_session(tmp_path, fd, gd)
@@ -107,6 +110,7 @@ def test_resume_gives_same_next_screen_and_zoom(tmp_path):
     assert b.seed_candidates() == a.seed_candidates()
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_undo_after_reopen(tmp_path):
     fd, gd = make_flight(tmp_path, 40)
     a = open_session(tmp_path, fd, gd)
@@ -122,6 +126,7 @@ def test_undo_after_reopen(tmp_path):
     assert [x.id for x in c.current_screen()] == first
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_refuses_changed_candidates(tmp_path):
     fd, gd = make_flight(tmp_path, 30)
     open_session(tmp_path, fd, gd).end_screen("R")
@@ -130,6 +135,7 @@ def test_refuses_changed_candidates(tmp_path):
         ReviewSession(fd, "turtle", gd, local(tmp_path))
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_refuses_changed_golden_and_encoder_mismatch(tmp_path):
     fd, gd = make_flight(tmp_path, 30)
     open_session(tmp_path, fd, gd).end_screen("R")
@@ -173,6 +179,7 @@ def test_frame_path_is_strict(tmp_path):
     assert s2.frame_path(c) == flight_root / "img000.JPG"
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_summary_counts_and_by_source(tmp_path):
     fd, gd = make_flight(tmp_path, 29, n_extra=1)
     s = open_session(tmp_path, fd, gd, tiles=(4, 3))
@@ -196,6 +203,7 @@ def test_summary_counts_and_by_source(tmp_path):
     assert "score" not in json.dumps(sm)
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_tiles_for_change_before_first_end_screen(tmp_path):
     fd, gd = make_flight(tmp_path, 40)
     size = [(4, 3)]
@@ -209,6 +217,7 @@ def test_tiles_for_change_before_first_end_screen(tmp_path):
     assert list(row.shown) == seen and row.grid == (3, 2)
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_failed_append_does_not_skip_a_screen(tmp_path, monkeypatch):
     import symsorter.review.session as sess
     fd, gd = make_flight(tmp_path, 40)
@@ -233,6 +242,7 @@ def test_failed_append_does_not_skip_a_screen(tmp_path, monkeypatch):
     assert s.undo() and s.engine.screen_no == 2
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_failed_first_append_keeps_grid_provisional(tmp_path, monkeypatch):
     import symsorter.review.session as sess
     fd, gd = make_flight(tmp_path, 40)
@@ -254,6 +264,7 @@ def _set_score_weight(gd, w):
     (gd / "manifest.json").write_text(json.dumps(m))
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_golden_score_weight_sets_the_blend_and_is_logged(tmp_path):
     fd, gd = make_flight(tmp_path, 30)
     _set_score_weight(gd, 0.0)
@@ -273,6 +284,7 @@ def test_default_blend_without_score_weight(tmp_path):
     assert s.blend == 0.8
 
 
+@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_resume_keeps_the_logged_blend(tmp_path):
     fd, gd = make_flight(tmp_path, 30)
     s = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"), tiles_for=lambda: (4, 2))

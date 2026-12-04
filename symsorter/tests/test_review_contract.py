@@ -1,3 +1,4 @@
+import dataclasses
 import json
 
 import numpy as np
@@ -6,7 +7,7 @@ import pytest
 from symsorter.review.contract import (
     CANDIDATES_SCHEMA, DECISIONS_SCHEMA, GOLDEN_SCHEMA, Candidate, Candidates, ContractError,
     DecisionRow, append_decision, combined, load_candidates, load_decisions, load_embeddings,
-    make_id, save_embeddings, write_candidates,
+    make_id, save_embeddings, candidates_version, write_candidates,
 )
 
 
@@ -17,16 +18,17 @@ def _cands():
 
 
 def _row(screen=1, **kw):
-    d = dict(flight="F1", cls="turtle", candidates_version="cv", golden_version="gv", blend=0.5,
-             grid=(4, 5), reviewer="nick", time="2026-12-04T10:00:00", screen=screen, key="Tab",
-             shown=("a#0", "a#1"), positive=("a#0",), unsure=(), seed_added=None)
+    d = dict(flight="F1", candidates_version="cv", golden_versions={"turtle": "gv"}, blend=0.5,
+             grid=(4, 5), reviewer="nick", time="2026-12-04T10:00:00", screen=screen, key="Enter",
+             active_ref="g1", active_range=None, shown=("a#0", "a#1"), labels={"a#0": "turtle"},
+             unsure=(), single_rejects=(), carried={}, seeds_added={}, zoom=None)
     d.update(kw)
     return DecisionRow(**d)
 
 
 def test_schemas():
     assert CANDIDATES_SCHEMA == "symsorter.review_candidates/1"
-    assert DECISIONS_SCHEMA == "symsorter.review_decisions/1"
+    assert DECISIONS_SCHEMA == "symsorter.review_decisions/2"
     assert GOLDEN_SCHEMA == "symsorter.review_golden/1"
 
 
@@ -85,12 +87,12 @@ def test_embeddings_round_trip_and_combined(tmp_path):
 def test_decisions_append_load_and_undo_row(tmp_path):
     p = tmp_path / "turtle" / "decisions.jsonl"
     r1 = _row(1, zoom=2)
-    r2 = _row(2, key="Z", shown=(), positive=(), unsure=(), undo=1)
+    r2 = _row(2, key="Z", shown=(), labels={}, unsure=(), undo=1)
     append_decision(p, r1)
     append_decision(p, r2)
     assert load_decisions(p) == [r1, r2]
     first = json.loads(p.read_text().splitlines()[0])
-    assert first["class"] == "turtle" and first["schema"] == DECISIONS_SCHEMA
+    assert first["labels"] == {"a#0": "turtle"} and first["schema"] == DECISIONS_SCHEMA
 
 
 def test_load_decisions_missing(tmp_path):
@@ -128,3 +130,30 @@ def test_append_after_torn_final_line_keeps_log_valid(tmp_path):
         append_decision(p, _row(3))
     append_decision(p, _row(4))
     assert [r.screen for r in load_decisions(p)] == [1, 2, 3, 4]
+
+
+def test_candidate_group_round_trips_and_old_files_keep_their_version(tmp_path):
+    old = Candidates("F", "F", "d", "w", 0.2, "enc", (Candidate("a#0", "a", (0, 0, 1, 1), 0.5),))
+    v_old = write_candidates(tmp_path / "o.json", old).version
+    assert v_old == candidates_version(old)  # no group key written
+    assert "group" not in (tmp_path / "o.json").read_text()
+    g = dataclasses.replace(old, grouping={"method": "link", "gate_m": 4.0, "max_gap": 1},
+                            items=(dataclasses.replace(old.items[0], group="0/0#0"),))
+    write_candidates(tmp_path / "g.json", g)
+    back = load_candidates(tmp_path / "g.json")
+    assert back.items[0].group == "0/0#0" and back.grouping["gate_m"] == 4.0
+    assert back.version != v_old
+
+
+def test_decision_row_v2_round_trip(tmp_path):
+    row = DecisionRow("F", "cv", {"turtle": "v3", "waves": "v2"}, 0.8, (6, 3), "nick", "t", 1, "Enter",
+                      "g1", (0.1, 0.9), ("a#0", "b#0"), {"a#0": "turtle_deep"}, (), ("c#1",),
+                      {"a#1": "turtle_deep", "b#1": "rejected"}, {"turtle_deep": "a#0"}, None)
+    append_decision(tmp_path / "d.jsonl", row)
+    assert load_decisions(tmp_path / "d.jsonl") == [row]
+
+
+def test_v1_log_is_refused(tmp_path):
+    (tmp_path / "d.jsonl").write_text(json.dumps({"schema": "symsorter.review_decisions/1"}) + "\n")
+    with pytest.raises(ContractError, match="v1 review log"):
+        load_decisions(tmp_path / "d.jsonl")
