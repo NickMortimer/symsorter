@@ -55,8 +55,9 @@ def _encode_chunk(chunk, encoder: Encoder):
         try:
             with Image.open(path) as im:
                 im.load()
+                rgb = im if im.mode == "RGB" else im.convert("RGB")
                 for item_id, box in items:
-                    t, c = crop_pair(im, box)
+                    t, c = crop_pair(rgb, box)
                     ids.append(item_id)
                     tight.append(t)
                     context.append(c)

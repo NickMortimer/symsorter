@@ -39,5 +39,6 @@ def zoom_rect(level: Optional[int], size: int = CONTEXT_PX) -> Rect:
 
 def crop_pair(img: Image.Image, box) -> Tuple[Image.Image, Image.Image]:
     """(tight, context) RGB crops; areas outside the frame are black."""
-    img = img.convert("RGB")
+    if img.mode != "RGB":
+        img = img.convert("RGB")
     return img.crop(tight_rect(box)), img.crop(context_rect(box))

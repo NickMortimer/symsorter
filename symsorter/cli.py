@@ -528,6 +528,29 @@ def review_golden_finalise(
     typer.echo(str(finalise(shortlist_dir, out_root, cls)))
 
 
+@app.command(name="review-build")
+def review_build(
+    dets: Path = typer.Argument(..., help="Detections JSONL (one line per frame: frame, dets)"),
+    flight: str = typer.Option(..., "--flight", help="Flight name"),
+    out: Path = typer.Option(..., "--out", help="Output folder"),
+    survey_id: Optional[str] = typer.Option(None, "--survey-id", help="Survey id (default: flight)"),
+    floor: float = typer.Option(0.2, "--floor", help="Score floor"),
+    sealed: Path = typer.Option(Path("~/proj/slices/sealed_surveys.txt").expanduser(), "--sealed", help="Sealed survey ids"),
+    extras: Optional[Path] = typer.Option(None, "--extras", help="Extra boxes JSONL (frame, box, source)"),
+    detector: str = typer.Option("", "--detector", help="Detector name"),
+    weights: str = typer.Option("", "--weights", help="Detector weights path"),
+    new_version: bool = typer.Option(False, "--new-version", help="Archive existing reviewed output to old_v<N>"),
+):
+    """Build review candidates and embeddings for one flight."""
+    from .review.build import build_flight
+    from .review.encode import DinoEncoder
+    c = build_flight(dets, out, flight, DinoEncoder(), sealed=sealed, survey_id=survey_id, floor=floor,
+                     detector=detector, weights=weights, extras=extras, new_version=new_version)
+    frames = len({i.frame_stem for i in c.items})
+    typer.echo(f"{len(c.items)} candidates in {frames} frames")
+    typer.echo(f"{out / 'candidates.json'}\n{out / 'embeddings.npz'}")
+
+
 @app.command(name="remap-npz")
 def remap_npz(
     thumbs: Path = typer.Option(
