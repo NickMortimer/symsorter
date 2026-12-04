@@ -97,7 +97,7 @@ Item ids are `<frame_stem>#<k>` (k = detection index in that frame after sorting
 
 **Candidates are frozen once a session starts.** The first decision row records `candidates_version`; the session refuses to open if candidates.json no longer matches. The builder refuses to overwrite candidates.json when any `<class>/decisions.jsonl` exists unless given `--new-version`, which writes `candidates.v<N>.json` and starts fresh sessions.
 
-**decisions.jsonl**: one row per ended screen: `{schema, flight, class, candidates_version, golden_version, blend (score weight, 0.8), grid [cols, rows], reviewer, time, screen, key ("T" | "R"), shown [ids], positive [ids], unsure [ids], seed_added (id | null)}`; rejects = shown − positive − unsure. Undo appends `{..., "undo": <screen>}`. Unreviewed = never shown. Replaying the log rebuilds the session, so the log is the only state.
+**decisions.jsonl**: one row per ended screen: `{schema, flight, class, candidates_version, golden_version, blend (score weight, 0.8), grid [cols, rows], reviewer, time, screen, key ("T" | "R"), shown [ids], positive [ids], unsure [ids], seed_added (id | null), zoom (null | 192 | 128 | 64)}`; rejects = shown − positive − unsure. Undo appends `{..., "undo": <screen>}`. Unreviewed = never shown. Replaying the log rebuilds the session, so the log is the only state.
 
 ### The screen
 
@@ -110,10 +110,11 @@ Item ids are `<frame_stem>#<k>` (k = detection index in that frame after sorting
  │    │    │    │    │    │    │    │    │
  │    │    │    │    │    │    │    │    │
  └────┴────┴────┴────┴────┴────┴────┴────┘
- click = select · T = turtles · R = reject · U = unsure · Z = undo last screen
+ click = select · T = turtles · R = reject · U = unsure · Z = undo last screen · +/− = zoom
 ```
 
-- Tiles show the **context crop** (244 px square centred on the box, scaled to tile size) with the box drawn. One fixed context size first; the builder may add zoom-on-hover.
+- Tiles show the **context crop** (244 px square centred on the box, scaled to tile size) with the box drawn.
+- **Centre zoom** *(Nick, 4 December)*: the same crop levels as SymSorter's grid (none / 192 / 128 / 64 px of the context crop's centre, where the ROI is), stepped with **+ / −** (and SymSorter's Shift+Ctrl+= / Shift+Ctrl+−). Display only: it never changes ranking or decisions. The level applies to every tile, persists across screens and sessions, and is recorded in each decision row (`zoom`) so the log shows what the reviewer saw.
 - Grid size (cols × rows) is chosen at the first screen from the display so tiles are at least ~160 px, and stored in every decision row. On resume the stored grid is reused; tiles are scaled to fit the current display. If that would make tiles smaller than 120 px, the window says so and refuses to continue on this display, rather than changing the grid or scrolling (my call: keeps screen counts comparable and the next screen identical).
 - The last screen of the pool may be short.
 - **Z** undoes the last ended screen only: its tiles return to the pool and any seed it added is removed. Because ranking is deterministic, the same screen comes back.
