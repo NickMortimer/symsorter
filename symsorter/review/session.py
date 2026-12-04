@@ -15,9 +15,9 @@ from symsorter.review.contract import (
     Candidate, ContractError, DecisionRow, append_decision, combined, load_candidates,
     load_decisions, load_embeddings,
 )
-from symsorter.review.engine import RefSpec, ReviewEngine
+from symsorter.review.engine import ReviewEngine
 from symsorter.review.golden import load_golden
-from symsorter.review.references import Reference, load_references, resolve_range
+from symsorter.review.references import Reference, load_references, ref_specs
 from symsorter.slices.session import LocalSettings, load_local, save_local
 
 REVIEW_LOCAL = "review.local.json"
@@ -78,8 +78,7 @@ class ReviewSession:
         self._check_encoders(enc)
         self._by_ref = {r.id: r for r in self.refs}
         scores = np.array([np.nan if c.score is None else c.score for c in self.candidates.items])
-        self._specs = [RefSpec(r.id, r.label, r.emb, resolve_range(r, self._emb, scores),
-                               r.score_weight) for r in self.refs]
+        self._specs = ref_specs(self.refs, self._emb, scores)
         turtle = [r for r in self.refs if r.cls == TURTLE]
         self._active_id: str = (turtle or self.refs)[0].id
         self._prov: Optional[Tuple[int, int]] = None

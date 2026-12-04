@@ -127,6 +127,10 @@ class ReviewEngine:
         return self.groups_left == 0
 
     @property
+    def ref_ids(self) -> List[str]:
+        return list(self._refs)
+
+    @property
     def active(self) -> str:
         return self._active
 

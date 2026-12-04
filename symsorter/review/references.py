@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
+from symsorter.review.engine import RefSpec
 from symsorter.review.golden import load_golden
 
 DEFAULT_SCORE_WEIGHT = 0.8
@@ -76,3 +77,9 @@ def resolve_range(ref: Reference, emb: np.ndarray, scores: np.ndarray, k: int = 
     near = ok[np.argsort(-sim)[:k]]
     lo, hi = np.percentile(scores[near], [10, 90])
     return float(lo), float(hi)
+
+
+def ref_specs(refs: List[Reference], emb: np.ndarray, scores: np.ndarray) -> List[RefSpec]:
+    """Engine reference specs for these candidates (score ranges resolved against them)."""
+    return [RefSpec(r.id, r.label, r.emb, resolve_range(r, emb, scores), r.score_weight)
+            for r in refs]

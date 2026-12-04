@@ -564,25 +564,43 @@ def review_build(
 @app.command(name="review-simulate")
 def review_simulate(
     flight_dir: Path = typer.Argument(..., help="Built flight folder (candidates.json, embeddings.npz)"),
-    golden: Path = typer.Option(..., "--golden", help="Golden version folder"),
-    truth: Path = typer.Option(..., "--truth", help="JSON {candidate id: animal id}"),
+    golden_root: Path = typer.Option(..., "--golden-root", help="Golden root (one folder per class)"),
+    truth: Path = typer.Option(..., "--truth", help="JSON {candidate id: label}"),
     tiles: int = typer.Option(48, "--tiles", help="Tiles per screen"),
+    label_map: List[str] = typer.Option(
+        [], "--map", help="Rename a truth label to a reference label, TRUTH=LABEL (repeatable)"),
 ):
-    """Perfect-reviewer dry run: print screens needed to reach 50/80/95/100 % of looks and animals. Writes nothing."""
+    """Perfect-reviewer dry run: print screens needed to find 50/80/95/100 % of turtle groups and sightings. Writes nothing."""
+    import numpy as np
     from .review.contract import combined, load_candidates, load_embeddings
     from .review.engine import ReviewEngine
-    from .review.golden import load_golden
+    from .review.references import load_references, ref_specs
     from .review.simulate import simulate
     c = load_candidates(flight_dir / "candidates.json")
     ids, tight, context, enc = load_embeddings(flight_dir / "embeddings.npz")
-    g = load_golden(golden)
     if ids != [i.id for i in c.items]:
         raise typer.BadParameter("embeddings.npz ids do not match candidates.json")
-    if not (g.encoder == c.encoder == enc):
-        raise typer.BadParameter(f"encoder mismatch: candidates {c.encoder!r}, embeddings {enc!r}, golden {g.encoder!r}")
-    t = json.loads(Path(truth).read_text(encoding="utf-8"))
-    eng = ReviewEngine(ids, [i.score for i in c.items], combined(tight, context), g.emb, tiles)
-    typer.echo(json.dumps(simulate(eng, t)))
+    refs, _ = load_references(golden_root)
+    if not refs:
+        raise typer.BadParameter(f"no golden references under {golden_root}")
+    if enc != c.encoder:
+        raise typer.BadParameter(f"encoder mismatch: candidates {c.encoder!r}, embeddings {enc!r}")
+    renames = {}
+    for m in label_map:
+        k, sep, v = m.partition("=")
+        if not sep:
+            raise typer.BadParameter(f"--map expects TRUTH=LABEL, got {m!r}")
+        renames[k] = v
+    t = {i: renames.get(lb, lb) for i, lb in json.loads(Path(truth).read_text(encoding="utf-8")).items()}
+    emb = combined(tight, context)
+    scores = np.array([np.nan if i.score is None else i.score for i in c.items])
+    specs = ref_specs(refs, emb, scores)
+    ref_for_label = {}
+    for r in refs:
+        ref_for_label.setdefault(r.label, r.id)
+    eng = ReviewEngine(ids, [i.score for i in c.items], emb, [i.group for i in c.items], specs,
+                       tiles, (next((r for r in refs if r.cls == "turtle"), refs[0])).id)
+    typer.echo(json.dumps(simulate(eng, t, ref_for_label)))
 
 
 @app.command(name="remap-npz")
