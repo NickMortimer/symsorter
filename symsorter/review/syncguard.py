@@ -12,11 +12,11 @@ from symsorter.review.contract import load_candidates, load_decisions
 
 
 def stale_logs(review_dir: Path) -> List[Path]:
-    """<flight>/<class>/decisions.jsonl files with any row whose candidates_version differs
+    """<flight>/decisions.jsonl files with any row whose candidates_version differs
     from the version in that flight's candidates.json."""
     out: List[Path] = []
-    for log in sorted(Path(review_dir).glob("*/*/decisions.jsonl")):
-        flight_dir = log.parent.parent
+    for log in sorted(Path(review_dir).glob("*/decisions.jsonl")):
+        flight_dir = log.parent
         if flight_dir.name == "_work" or flight_dir.name.startswith("old_v"):
             continue  # never synced, so never checked
         cand = flight_dir / "candidates.json"

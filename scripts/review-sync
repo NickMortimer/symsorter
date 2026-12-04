@@ -2,7 +2,7 @@
 # Sync review-session files between this laptop and deepthinker.
 #
 #   review-sync pull   # deepthinker -> laptop: candidates, embeddings, golden library, shortlist grid + thumbs
-#   review-sync push   # laptop -> deepthinker: <class>/decisions.jsonl, <class>/summary.json, shortlist classifications.json
+#   review-sync push   # laptop -> deepthinker: <flight>/decisions.jsonl, <flight>/summary.json, shortlist classifications.json
 #   review-sync both   # pull, then push
 #
 # Each file has one writer, so a direction only ever sends the files its side writes.
@@ -72,8 +72,8 @@ push() {
     --exclude='_work/' \
     --exclude='old_v*/' \
     --include='*/' \
-    --include='/*/*/decisions.jsonl' \
-    --include='/*/*/summary.json' \
+    --include='/*/decisions.jsonl' \
+    --include='/*/summary.json' \
     --include='/golden/*/shortlist_v*/classifications.json' \
     --exclude='*' \
     "$local_dir/" "$remote_spec/"

@@ -29,7 +29,7 @@ def test_pull_argv(tmp_path):
                  "--include=golden/**/thumbs/*.jpg", "--include=*/", "--exclude=_work/",
                  "--exclude=old_v*/", "--exclude=*", "deepthinker:proj/review/"):
         assert want in a, want
-    assert "--include=/*/*/decisions.jsonl" not in a
+    assert "--include=/*/decisions.jsonl" not in a
     assert "--backup" in a and "--suffix=.prev" in a
     assert a.index("--exclude=_work/") < a.index("--include=*/")
 
@@ -37,7 +37,7 @@ def test_pull_argv(tmp_path):
 def test_push_argv(tmp_path):
     (tmp_path / "local").mkdir()
     a = _argv("push", tmp_path)
-    for want in ("--include=/*/*/decisions.jsonl", "--include=/*/*/summary.json",
+    for want in ("--include=/*/decisions.jsonl", "--include=/*/summary.json",
                  "--include=/golden/*/shortlist_v*/classifications.json",
                  "--exclude=_work/", "--exclude=old_v*/"):
         assert want in a, want
@@ -56,8 +56,8 @@ def test_real_rsync_roundtrip(tmp_path):
         "golden/turtle/shortlist_v1/grid.npz", "golden/turtle/shortlist_v1/thumbs/b.jpg",
     ]
     never = ["F1/_work/x.json", "F1/_work/embeddings.npz", "F1/old_v1/candidates.json",
-             "F1/turtle/decisions.jsonl.bak", "F1/notes.txt", "F1/frame.jpg"]
-    for rel in files_pull + never + ["F1/turtle/decisions.jsonl"]:
+             "F1/decisions.jsonl.bak", "F1/notes.txt", "F1/frame.jpg"]
+    for rel in files_pull + never + ["F1/decisions.jsonl"]:
         p = remote / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("x")
@@ -73,13 +73,13 @@ def test_real_rsync_roundtrip(tmp_path):
     (local / "F1/candidates.json.prev").unlink()
     (local / "F1/candidates.json").write_text("x")
 
-    for rel, name in (("F1/turtle/decisions.jsonl", "d"), ("F1/turtle/summary.json", "s"),
+    for rel, name in (("F1/decisions.jsonl", "d"), ("F1/summary.json", "s"),
                       ("golden/turtle/shortlist_v1/classifications.json", "c"),
-                      ("F1/old_v1/turtle/decisions.jsonl", "old"), ("F1/_work/decisions.jsonl", "w")):
+                      ("F1/old_v1/decisions.jsonl", "old"), ("F1/_work/decisions.jsonl", "w")):
         p = local / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(name)
-    (remote / "F1/turtle/decisions.jsonl").unlink()
+    (remote / "F1/decisions.jsonl").unlink()
     for rel in ("F1/classifications.json", "golden/turtle/v1/thumbs/classifications.json",
                 "F1/turtle/classifications.json"):
         (local / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -94,10 +94,10 @@ def test_real_rsync_roundtrip(tmp_path):
     assert not (remote / "F1/classifications.json").exists()
     assert not (remote / "golden/turtle/v1/thumbs/classifications.json").exists()
     assert not (remote / "F1/turtle/classifications.json").exists()
-    assert (remote / "F1/turtle/decisions.jsonl").read_text() == "d"
-    assert (remote / "F1/turtle/summary.json").exists()
+    assert (remote / "F1/decisions.jsonl").read_text() == "d"
+    assert (remote / "F1/summary.json").exists()
     assert (remote / "golden/turtle/shortlist_v1/classifications.json").exists()
-    assert not (remote / "F1/old_v1/turtle").exists()
+    assert not (remote / "F1/old_v1/decisions.jsonl").exists()
     assert not (remote / "F1/_work/decisions.jsonl").exists()
 
 
@@ -112,27 +112,26 @@ def _flight(root, log_version):
     c = write_candidates(root / "F1" / "candidates.json", Candidates(
         "F1", "AU/X/F1", "runC", "/w.pth", 0.2, "dinov3:dinov2-base",
         (Candidate("a#0", "a", (1, 2, 3, 4), 0.9),)))
-    append_decision(root / "F1" / "turtle" / "decisions.jsonl", DecisionRow(
-        flight="F1", cls="turtle", candidates_version=log_version or c.version, golden_version="g",
-        blend=0.5, grid=(4, 5), reviewer="n", time="2026-12-04T10:00:00", screen=1, key="T",
-        shown=("a#0",), positive=("a#0",), unsure=(), seed_added=None))
+    append_decision(root / "F1" / "decisions.jsonl", DecisionRow(
+        flight="F1", candidates_version=log_version or c.version, golden_versions={"turtle": "v1"},
+        blend=0.8, grid=(4, 5), reviewer="n", time="2026-12-04T10:00:00", screen=1, key="Enter",
+        active_ref="g0", active_range=None, shown=("a#0",), labels={"a#0": "turtle"}, unsure=(),
+        single_rejects=(), carried={}, seeds_added={"turtle": "a#0"}, zoom=None))
     return c
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_stale_logs(tmp_path):
     from symsorter.review.syncguard import stale_logs
     _flight(tmp_path, None)
     assert stale_logs(tmp_path) == []
-    (tmp_path / "F2" / "turtle").mkdir(parents=True)  # no candidates.json: ignored
-    (tmp_path / "F2" / "turtle" / "decisions.jsonl").write_text("garbage")
+    (tmp_path / "F2").mkdir(parents=True)  # no candidates.json: ignored
+    (tmp_path / "F2" / "decisions.jsonl").write_text("garbage")
     assert stale_logs(tmp_path) == []
     shutil.rmtree(tmp_path / "F1")
     _flight(tmp_path, "oldversion")
-    assert stale_logs(tmp_path) == [tmp_path / "F1" / "turtle" / "decisions.jsonl"]
+    assert stale_logs(tmp_path) == [tmp_path / "F1" / "decisions.jsonl"]
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_push_aborts_on_stale_log(tmp_path):
     local = tmp_path / "local"
     _flight(local, "oldversion")
@@ -160,25 +159,23 @@ def test_push_check_failure_message(tmp_path):
     assert "do not match" not in r.stderr and "rsync" not in r.stdout
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_stale_logs_skips_work_and_old_versions(tmp_path):
     from symsorter.review.syncguard import stale_logs
     _flight(tmp_path, None)
     for d in ("_work", "old_v1"):
-        (tmp_path / d / "turtle").mkdir(parents=True)
-        (tmp_path / d / "turtle" / "decisions.jsonl").write_text("garbage")
+        (tmp_path / d).mkdir(parents=True)
+        (tmp_path / d / "decisions.jsonl").write_text("garbage")
         (tmp_path / d / "candidates.json").write_text("garbage")
     assert stale_logs(tmp_path) == []
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_syncguard_exit_codes(tmp_path):
     from symsorter.review.syncguard import main
     _flight(tmp_path, "oldversion")
     assert main([str(tmp_path)]) == 3
     shutil.rmtree(tmp_path / "F1")
-    (tmp_path / "F1" / "turtle").mkdir(parents=True)
-    (tmp_path / "F1" / "turtle" / "decisions.jsonl").write_text("garbage")
+    (tmp_path / "F1").mkdir(parents=True)
+    (tmp_path / "F1" / "decisions.jsonl").write_text("garbage")
     (tmp_path / "F1" / "candidates.json").write_text("garbage")
     assert main([str(tmp_path)]) == 2
 

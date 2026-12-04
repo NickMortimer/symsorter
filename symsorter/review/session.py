@@ -1,23 +1,28 @@
-"""Review session: binds candidates, embeddings, golden library, decision log and engine."""
+"""Review session: one per flight, across every golden class. Binds candidates, embeddings,
+references, the decision log and the group engine; the Qt window drives it."""
 from __future__ import annotations
 
 import json
-import math
 import statistics
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Collection, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
 
 from symsorter.outline.frames import FrameResolver
 from symsorter.review.contract import (
-    ContractError, DecisionRow, append_decision, combined, load_candidates, load_decisions,
-    load_embeddings,
+    Candidate, ContractError, DecisionRow, append_decision, combined, load_candidates,
+    load_decisions, load_embeddings,
 )
-from symsorter.review.engine import BLEND, ReviewEngine
-from symsorter.review.golden import Golden, load_golden
+from symsorter.review.engine import RefSpec, ReviewEngine
+from symsorter.review.golden import load_golden
+from symsorter.review.references import Reference, load_references, resolve_range
 from symsorter.slices.session import LocalSettings, load_local, save_local
 
 REVIEW_LOCAL = "review.local.json"
+TURTLE = "turtle"
+OVERLAP_RADIUS_M = 15.0
 
 
 def load_review_local(root: Path) -> Optional[LocalSettings]:
@@ -33,25 +38,20 @@ def _now() -> str:
 
 
 class ReviewSession:
-    def __init__(self, flight_dir: Path, cls: str, golden_dir: Path, local: LocalSettings,
+    def __init__(self, flight_dir: Path, golden_root: Path, local: LocalSettings,
                  tiles_for: Optional[Callable[[], Tuple[int, int]]] = None) -> None:
         self.flight_dir = Path(flight_dir)
-        self.cls = cls
+        self.golden_root = Path(golden_root)
         self.local = local
         self._tiles_for = tiles_for
         self.candidates = load_candidates(self.flight_dir / "candidates.json")
         ids, tight, context, enc = load_embeddings(self.flight_dir / "embeddings.npz")
         if ids != [c.id for c in self.candidates.items]:
             raise ContractError("embeddings.npz ids do not match candidates.json ids")
-        self.golden: Golden = load_golden(Path(golden_dir))
-        if self.golden.encoder != self.candidates.encoder or enc != self.candidates.encoder:
-            raise ValueError(
-                f"encoder mismatch: candidates {self.candidates.encoder!r}, embeddings {enc!r}, "
-                f"golden {self.golden.encoder!r}")
         self._emb = combined(tight, context)
         self._by_id = {c.id: c for c in self.candidates.items}
-        self.log_path = self.flight_dir / cls / "decisions.jsonl"
-        self.summary_path = self.flight_dir / cls / "summary.json"
+        self.log_path = self.flight_dir / "decisions.jsonl"
+        self.summary_path = self.flight_dir / "summary.json"
         self._resolver: Optional[FrameResolver] = None
         self.zoom: Optional[int] = None
         self.grid: Optional[Tuple[int, int]] = None
@@ -60,17 +60,25 @@ class ReviewSession:
 
         rows = load_decisions(self.log_path)
         self._started = bool(rows)
-        # ranking weight on the detector score: the log's for a started session, else the golden
-        # library's (0 = similarity to the golden set only, e.g. a class the detector wasn't trained on)
-        self.blend: float = rows[0].blend if rows else (
-            BLEND if self.golden.score_weight is None else self.golden.score_weight)
+        first = rows[0] if rows else None
+        if first is not None and first.candidates_version != self.candidates.version:
+            raise ContractError("candidates changed since this session started")
+        # a started log pins the golden versions it began with (FileNotFoundError if one is gone)
+        self.refs, self.golden_versions = load_references(
+            self.golden_root, first.golden_versions if first else None)
+        if not self.refs:
+            raise ValueError(f"no golden references under {self.golden_root}")
+        if first is not None and self.golden_versions != first.golden_versions:
+            raise ContractError("golden library changed since this session started")
+        self._check_encoders(enc)
+        self._by_ref = {r.id: r for r in self.refs}
+        scores = np.array([np.nan if c.score is None else c.score for c in self.candidates.items])
+        self._specs = [RefSpec(r.id, r.label, r.emb, resolve_range(r, self._emb, scores),
+                               r.score_weight) for r in self.refs]
+        turtle = [r for r in self.refs if r.cls == TURTLE]
+        self._active_id: str = (turtle or self.refs)[0].id
         self._prov: Optional[Tuple[int, int]] = None
-        if rows:
-            first = rows[0]
-            if first.candidates_version != self.candidates.version:
-                raise ContractError("candidates changed since this session started")
-            if first.golden_version != self.golden.version:
-                raise ContractError("golden library changed since this session started")
+        if first is not None:
             self.grid = first.grid
             self.engine = self._make_engine(first.grid)
             for r in rows:
@@ -79,10 +87,23 @@ class ReviewSession:
                     self._rows.pop()
                 else:
                     self._rows.append(r)
+            self._active_id = self.engine.active
             screens = [r for r in rows if r.undo is None]
             self.zoom = screens[-1].zoom if screens else None
         elif tiles_for is not None:
             self._provisional()
+
+    def _check_encoders(self, emb_encoder: str) -> None:
+        if emb_encoder != self.candidates.encoder:
+            raise ValueError(f"encoder mismatch: candidates {self.candidates.encoder!r}, "
+                             f"embeddings {emb_encoder!r}")
+        for cls, v in self.golden_versions.items():
+            g = load_golden(self.golden_root / cls / v)
+            if g.encoder != self.candidates.encoder:
+                raise ValueError(f"encoder mismatch: candidates {self.candidates.encoder!r}, "
+                                 f"golden {cls}/{v} {g.encoder!r}")
+
+    # --- grid / engine ----------------------------------------------------------------------
 
     def _provisional(self) -> None:
         """Before any screen: (re)read tiles_for() and rebuild the provisional engine."""
@@ -102,8 +123,9 @@ class ReviewSession:
     def _make_engine(self, grid: Tuple[int, int]) -> ReviewEngine:
         cols, rws = grid
         return ReviewEngine([c.id for c in self.candidates.items],
-                            [c.score for c in self.candidates.items],
-                            self._emb, self.golden.emb, cols * rws, self.blend)
+                            [c.score for c in self.candidates.items], self._emb,
+                            [c.group for c in self.candidates.items], self._specs,
+                            cols * rws, self._active_id)
 
     def _need_engine(self) -> ReviewEngine:
         if self.engine is None:
@@ -118,27 +140,56 @@ class ReviewSession:
         self._prov = grid
         self.engine = self._make_engine(grid)
 
+    # --- state ------------------------------------------------------------------------------
+
     @property
     def done(self) -> bool:
         return self._need_engine().done
 
-    def current_screen(self):
+    def active_ref(self) -> Reference:
+        return self._by_ref[self.engine.active if self.engine is not None else self._active_id]
+
+    def set_active(self, ref_id: str) -> None:
+        """Rank the next screen by this reference; the screen on view stays."""
+        if ref_id not in self._by_ref:
+            raise ValueError(f"unknown reference {ref_id!r}")
+        if self.engine is not None:
+            self.engine.set_active(ref_id)
+        self._active_id = ref_id
+
+    def current_screen(self) -> List[Candidate]:
         if not self._started and self.grid is None and self._tiles_for is not None:
             self._provisional()
-        eng = self._need_engine()
-        return [self._by_id[i] for i in eng.current_screen()]
+        return [self._by_id[i] for i in self._need_engine().current_screen()]
 
-    def end_screen(self, key: str, selected: Collection[str] = (),
-                   unsure: Collection[str] = ()) -> DecisionRow:
+    def members(self, cid: str) -> List[Candidate]:
+        """Every sighting of cid's group in photo order (frame_index, then stem)."""
+        out = [self._by_id[i] for i in self._need_engine().members(cid)]
+        return sorted(out, key=lambda c: (c.frame_index is None, c.frame_index or 0, c.frame_stem))
+
+    def seed_candidates(self) -> Dict[str, List[Candidate]]:
+        return {label: [self._by_id[i] for i in ids]
+                for label, ids in self._need_engine().seeds.items()}
+
+    def frame_path(self, c: Candidate) -> Optional[Path]:
+        if self._resolver is None:
+            self._resolver = FrameResolver(self.local.survey_roots, strict=True)
+        return self._resolver.find(self.candidates.flight, c.frame_stem)
+
+    # --- decisions --------------------------------------------------------------------------
+
+    def commit(self, labels: Dict[str, str], unsure: Sequence[str] = (),
+               single_rejects: Sequence[str] = ()) -> DecisionRow:
         eng = self._need_engine()
         grid = self.grid if self.grid is not None else self._prov
-        res = eng.end_screen(key, selected, unsure)
+        res = eng.commit(labels, unsure, single_rejects)
         row = DecisionRow(
-            flight=self.candidates.flight, cls=self.cls,
-            candidates_version=self.candidates.version, golden_version=self.golden.version,
-            blend=self.blend, grid=grid, reviewer=self.local.reviewer, time=_now(),
-            screen=res.screen, key=res.key, shown=res.shown, positive=res.positive,
-            unsure=res.unsure, seed_added=res.seed_added, zoom=self.zoom)
+            flight=self.candidates.flight, candidates_version=self.candidates.version,
+            golden_versions=dict(self.golden_versions), blend=res.blend, grid=grid,
+            reviewer=self.local.reviewer, time=_now(), screen=res.screen, key="Enter",
+            active_ref=res.active_ref, active_range=res.active_range, shown=res.shown,
+            labels=res.labels, unsure=res.unsure, single_rejects=res.single_rejects,
+            carried=res.carried, seeds_added=res.seeds_added, zoom=self.zoom)
         try:
             append_decision(self.log_path, row)
         except BaseException:
@@ -154,53 +205,98 @@ class ReviewSession:
         n = eng.undo_target
         if n is None:
             return False
+        ref = self.active_ref()
         row = DecisionRow(
-            flight=self.candidates.flight, cls=self.cls,
-            candidates_version=self.candidates.version, golden_version=self.golden.version,
-            blend=self.blend, grid=self.grid, reviewer=self.local.reviewer, time=_now(),
-            screen=n, key="Z", shown=(), positive=(), unsure=(), seed_added=None,
-            zoom=self.zoom, undo=n)
+            flight=self.candidates.flight, candidates_version=self.candidates.version,
+            golden_versions=dict(self.golden_versions), blend=float(ref.score_weight),
+            grid=self.grid, reviewer=self.local.reviewer, time=_now(), screen=n, key="Z",
+            active_ref=ref.id, active_range=None, shown=(), labels={}, unsure=(),
+            single_rejects=(), carried={}, seeds_added={}, zoom=self.zoom, undo=n)
         append_decision(self.log_path, row)  # logged first: a failed write leaves the screen done
         eng.undo()
         self._rows.pop()
         return True
 
-    def seed_candidates(self):
-        eng = self._need_engine()
-        return [self._by_id[i] for i in eng.seeds]
+    # --- summary ----------------------------------------------------------------------------
 
-    def frame_path(self, c) -> Optional[Path]:
-        if self._resolver is None:
-            self._resolver = FrameResolver(self.local.survey_roots, strict=True)
-        return self._resolver.find(self.candidates.flight, c.frame_stem)
+    def _group_key(self, c: Candidate) -> str:
+        return c.group if c.group is not None else f"_own:{c.id}"
+
+    def _group_mean(self, cid: str) -> Optional[Tuple[float, float]]:
+        pts = [(m.e, m.n) for m in self.members(cid) if m.e is not None and m.n is not None]
+        if not pts:
+            return None
+        return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+
+    def _between_lines(self, turtle_ids: List[str], total: int) -> dict:
+        pos: List[Tuple[Optional[int], Tuple[float, float]]] = []
+        for cid in turtle_ids:
+            m = self._group_mean(cid)
+            if m is not None:
+                pos.append((self._by_id[cid].line, m))
+        out: dict = {"radius_m": OVERLAP_RADIUS_M}
+        lacking = len(turtle_ids) - len(pos)
+        if lacking:
+            out["note"] = (f"{lacking} of {len(turtle_ids)} turtle groups have no position and "
+                           f"are left out of the between-line check")
+        if not pos:
+            return out
+        near = 0
+        for i, (li, (ei, ni)) in enumerate(pos):
+            near += any(j != i and lj != li and np.hypot(ej - ei, nj - ni) <= OVERLAP_RADIUS_M
+                        for j, (lj, (ej, nj)) in enumerate(pos))
+        repeats = near // 2  # a pair of groups is one animal seen from two lines
+        out["max_possible_repeats"] = repeats
+        out["range"] = [total - repeats, total]
+        return out
 
     def write_summary(self) -> dict:
-        hist = self._need_engine().history
-        by_source: Dict[str, Dict[str, int]] = {}
-        shown = pos = uns = 0
+        eng = self._need_engine()
+        hist = eng.history
+        turtle_labels = {r.label for r in self.refs if r.cls == TURTLE}
+        by_label: Dict[str, Dict[str, int]] = {}
+        shown = carried = n_unsure = 0
+        rejected_singles = set()
+        turtle_ids: List[str] = []
+        by_line: Dict[str, int] = {}
         for h in hist:
-            for i in h.shown:
-                s = by_source.setdefault(self._by_id[i].source,
-                                         {"shown": 0, "positives": 0, "unsure": 0})
-                s["shown"] += 1
-                s["positives"] += i in h.positive
-                s["unsure"] += i in h.unsure
             shown += len(h.shown)
-            pos += len(h.positive)
-            uns += len(h.unsure)
-        k = math.ceil(0.1 * len(hist))
-        last = sum(len(h.positive) for h in hist[len(hist) - k:]) if k else 0
+            carried += len(h.carried)
+            n_unsure += len(h.unsure)
+            rejected_singles.update(self._group_key(self._by_id[i]) for i in h.single_rejects)
+            for cid, label in h.labels.items():
+                b = by_label.setdefault(label, {"groups": 0, "seen": 0, "carried": 0})
+                b["groups"] += 1
+                b["seen"] += 1
+                if label in turtle_labels:
+                    turtle_ids.append(cid)
+                    line = str(self._by_id[cid].line)
+                    by_line[line] = by_line.get(line, 0) + 1
+            for cid, fate in h.carried.items():
+                if fate in by_label:
+                    by_label[fate]["carried"] += 1
+        singles = sum(len(h.single_rejects) for h in hist)
+        groups = {self._group_key(c) for c in self.candidates.items}
+        positioned: Dict[str, bool] = {}
+        for c in self.candidates.items:
+            k = self._group_key(c)
+            positioned[k] = positioned.get(k, False) or (c.e is not None and c.n is not None)
         times = [datetime.fromisoformat(r.time) for r in self._rows]
         gaps = [(b - a).total_seconds() for a, b in zip(times, times[1:])]
         summary = {
-            "flight": self.candidates.flight, "class": self.cls, "reviewer": self.local.reviewer,
+            "flight": self.candidates.flight, "reviewer": self.local.reviewer,
             "candidates_version": self.candidates.version,
-            "golden_version": self.golden.version,
-            "tiles_shown": shown, "positives": pos, "unsure": uns, "rejects": shown - pos - uns,
-            "screens": len(hist), "seeds_used": len(self.engine.seeds),
-            "positives_last_10pct": last,
-            "median_seconds_per_screen": statistics.median(gaps) if gaps else None,
-            "by_source": by_source,
+            "golden_versions": dict(self.golden_versions),
+            "screens": len(hist), "tiles_shown": shown,
+            "groups_decided": len(groups) - eng.groups_left,
+            "sightings_seen": shown + singles, "sightings_carried": carried,
+            "by_label": by_label,
+            "turtle_groups_by_line": by_line, "turtle_groups": len(turtle_ids),
+            "turtle_between_lines": self._between_lines(turtle_ids, len(turtle_ids)),
+            "single_rejects": len(rejected_singles),
+            "unsure_groups": n_unsure,
+            "no_pose_groups": sum(1 for ok in positioned.values() if not ok),
+            "seconds_per_screen": statistics.median(gaps) if gaps else None,
         }
         self.summary_path.parent.mkdir(parents=True, exist_ok=True)
         self.summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

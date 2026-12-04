@@ -265,12 +265,8 @@ def test_stored_invalid_settings_ask_again(qapp, tmp_path, monkeypatch):
 
 def _golden_tree(tmp_path):
     """Flight F1 with golden at <root>/golden/turtle/v1 (the layout the dialog expects)."""
-    import shutil
-    fd, gd = make_flight(tmp_path, 30, frames_root=tmp_path)
-    groot = tmp_path / "golden" / "turtle"
-    groot.mkdir(parents=True)
-    shutil.move(str(gd), groot / "v1")
-    return fd, groot
+    fd, gd = make_flight(tmp_path, 30, frames_root=tmp_path)  # make_flight already writes it
+    return fd, gd / "turtle"
 
 
 def _add_version(groot, name):
