@@ -186,6 +186,8 @@ def test_summary_counts_and_by_source(tmp_path):
                      unsure=[scr[1].id] if uns and len(scr) > 1 else ())
     sm = s.write_summary()
     assert sm["screens"] == 3 and sm["tiles_shown"] == 30
+    # last 10 % of 3 screens = the last screen: T with nothing selected and one unsure
+    assert sm["positives_last_10pct"] == len(s.engine.history[-1].positive) == 5
     assert sm["positives"] + sm["unsure"] + sm["rejects"] == 30
     assert sm["by_source"]["human"]["shown"] == 1
     assert sum(v["shown"] for v in sm["by_source"].values()) == 30
@@ -205,3 +207,42 @@ def test_tiles_for_change_before_first_end_screen(tmp_path):
     size[0] = (5, 5)  # changes after the last current_screen(): must be ignored
     row = s.end_screen("T")
     assert list(row.shown) == seen and row.grid == (3, 2)
+
+
+def test_failed_append_does_not_skip_a_screen(tmp_path, monkeypatch):
+    import symsorter.review.session as sess
+    fd, gd = make_flight(tmp_path, 40)
+    s = open_session(tmp_path, fd, gd, tiles=(2, 2))
+    s.end_screen("R")
+    first = [c.id for c in s.current_screen()]
+    real = sess.append_decision
+
+    def boom(path, row):
+        raise OSError("disk full")
+    monkeypatch.setattr(sess, "append_decision", boom)
+    with pytest.raises(OSError):
+        s.end_screen("T")
+    with pytest.raises(OSError):
+        s.undo()
+    assert [c.id for c in s.current_screen()] == first
+    assert s.engine.screen_no == 2 and s.engine.undo_target == 1
+    monkeypatch.setattr(sess, "append_decision", real)
+    row = s.end_screen("T")
+    assert row.screen == 2 and list(row.shown) == first
+    assert [r.screen for r in load_decisions(fd / "turtle" / "decisions.jsonl")] == [1, 2]
+    assert s.undo() and s.engine.screen_no == 2
+
+
+def test_failed_first_append_keeps_grid_provisional(tmp_path, monkeypatch):
+    import symsorter.review.session as sess
+    fd, gd = make_flight(tmp_path, 40)
+    size = [(2, 2)]
+    s = ReviewSession(fd, "turtle", gd, local(tmp_path), tiles_for=lambda: size[0])
+    s.current_screen()
+
+    def boom(path, row):
+        raise OSError("disk full")
+    monkeypatch.setattr(sess, "append_decision", boom)
+    with pytest.raises(OSError):
+        s.end_screen("R")
+    assert s.grid is None

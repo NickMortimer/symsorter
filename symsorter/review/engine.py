@@ -48,6 +48,7 @@ class ReviewEngine:
         self._screen_no = 1
         self._cache: Optional[List[int]] = None
         self._snapshot = None
+        self._prev_snapshot = None
 
     @property
     def screen_no(self) -> int:
@@ -109,6 +110,7 @@ class ReviewEngine:
         if pos:
             sims = [self._maxsim[self._index[i]] for i in pos]
             seed = pos[int(np.argmin(sims))]
+        self._prev_snapshot = self._snapshot
         self._snapshot = (self._maxsim.copy(), self._in_pool.copy(), list(self._seeds))
         if seed is not None:
             k = self._index[seed]
@@ -120,6 +122,22 @@ class ReviewEngine:
         self._screen_no += 1
         self._cache = None
         return res
+
+    @property
+    def undo_target(self) -> Optional[int]:
+        """Screen number that undo() would take back, or None."""
+        if self._snapshot is None or not self._history:
+            return None
+        return self._history[-1].screen
+
+    def rollback(self) -> None:
+        """Take back the last end_screen() as if it never happened (undo stays available
+        for the screen before it). Used when its log row could not be written."""
+        prev = self._prev_snapshot
+        if self.undo() is None:
+            raise ValueError("nothing to roll back")
+        self._snapshot = prev
+        self._prev_snapshot = None
 
     def undo(self) -> Optional[int]:
         if self._snapshot is None or not self._history:

@@ -119,23 +119,27 @@ class ReviewSession:
     def end_screen(self, key: str, selected: Collection[str] = (),
                    unsure: Collection[str] = ()) -> DecisionRow:
         eng = self._need_engine()
-        if self.grid is None:
-            self.grid = self._prov
+        grid = self.grid if self.grid is not None else self._prov
         res = eng.end_screen(key, selected, unsure)
         row = DecisionRow(
             flight=self.candidates.flight, cls=self.cls,
             candidates_version=self.candidates.version, golden_version=self.golden.version,
-            blend=BLEND, grid=self.grid, reviewer=self.local.reviewer, time=_now(),
+            blend=BLEND, grid=grid, reviewer=self.local.reviewer, time=_now(),
             screen=res.screen, key=res.key, shown=res.shown, positive=res.positive,
             unsure=res.unsure, seed_added=res.seed_added, zoom=self.zoom)
-        append_decision(self.log_path, row)
+        try:
+            append_decision(self.log_path, row)
+        except BaseException:
+            eng.rollback()  # the screen stays undecided; no screen number is skipped
+            raise
+        self.grid = grid
         self._started = True
         self._rows.append(row)
         return row
 
     def undo(self) -> bool:
         eng = self._need_engine()
-        n = eng.undo()
+        n = eng.undo_target
         if n is None:
             return False
         row = DecisionRow(
@@ -144,7 +148,8 @@ class ReviewSession:
             blend=BLEND, grid=self.grid, reviewer=self.local.reviewer, time=_now(),
             screen=n, key="Z", shown=(), positive=(), unsure=(), seed_added=None,
             zoom=self.zoom, undo=n)
-        append_decision(self.log_path, row)
+        append_decision(self.log_path, row)  # logged first: a failed write leaves the screen done
+        eng.undo()
         self._rows.pop()
         return True
 
