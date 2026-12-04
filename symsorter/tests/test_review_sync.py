@@ -137,7 +137,7 @@ def test_push_aborts_on_stale_log(tmp_path):
     env = {"RSYNC_DRYRUN_ECHO": "1", "REVIEW_DIR": str(local), "REVIEW_PYTHON": sys.executable,
            "PYTHONPATH": str(SCRIPT.parents[1])}
     r = _run("push", env)
-    assert r.returncode == 1
+    assert r.returncode == 1  # the script's own exit code; the guard itself exits 3
     assert "aborted" in r.stderr and "decisions.jsonl" in r.stderr
     assert "rsync" not in r.stdout
     shutil.rmtree(local / "F1")
@@ -150,7 +150,7 @@ def test_push_check_failure_message(tmp_path):
     local = tmp_path / "local"
     local.mkdir()
     fake = tmp_path / "py3"
-    fake.write_text("#!/bin/sh\nexit 3\n")
+    fake.write_text("#!/bin/sh\nexit 4\n")
     fake.chmod(0o755)
     r = _run("push", {"RSYNC_DRYRUN_ECHO": "1", "REVIEW_DIR": str(local), "REVIEW_PYTHON": str(fake)})
     assert r.returncode == 1
@@ -171,9 +171,27 @@ def test_stale_logs_skips_work_and_old_versions(tmp_path):
 def test_syncguard_exit_codes(tmp_path):
     from symsorter.review.syncguard import main
     _flight(tmp_path, "oldversion")
-    assert main([str(tmp_path)]) == 1
+    assert main([str(tmp_path)]) == 3
     shutil.rmtree(tmp_path / "F1")
     (tmp_path / "F1" / "turtle").mkdir(parents=True)
     (tmp_path / "F1" / "turtle" / "decisions.jsonl").write_text("garbage")
     (tmp_path / "F1" / "candidates.json").write_text("garbage")
     assert main([str(tmp_path)]) == 2
+
+
+def test_push_check_failed_when_symsorter_not_importable(tmp_path):
+    py = shutil.which("python3", path="/usr/bin:/bin")
+    if py is None:
+        pytest.skip("no system python3")
+    probe = subprocess.run([py, "-I", "-c", "import symsorter"], capture_output=True, cwd=tmp_path)
+    if probe.returncode == 0:
+        pytest.skip("symsorter importable from system python3")
+    wrapper = tmp_path / "py3"
+    wrapper.write_text(f"#!/bin/sh\nexec {py} -I \"$@\"\n")
+    wrapper.chmod(0o755)
+    local = tmp_path / "local"
+    local.mkdir()
+    r = _run("push", {"RSYNC_DRYRUN_ECHO": "1", "REVIEW_DIR": str(local), "REVIEW_PYTHON": str(wrapper)})
+    assert r.returncode == 1
+    assert "No module named" in r.stderr
+    assert "push check failed" in r.stderr and "do not match" not in r.stderr

@@ -59,7 +59,7 @@ push() {
   [ -d "$local_dir" ] || { echo "review-sync: $local_dir does not exist; run 'review-sync pull' first" >&2; exit 1; }
   rc=0
   stale=$("${REVIEW_PYTHON:-python3}" -m symsorter.review.syncguard "$local_dir") || rc=$?
-  if [ "$rc" -eq 1 ]; then
+  if [ "$rc" -eq 3 ]; then
     echo "review-sync: push aborted. These decision logs do not match their flight's candidates.json" >&2
     echo "(candidates were rebuilt; archive them into old_v<N>/ first, see README):" >&2
     echo "$stale" >&2

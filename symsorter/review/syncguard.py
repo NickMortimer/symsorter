@@ -1,6 +1,7 @@
 """Push guard: flag decision logs written against a candidates.json that has since changed.
 
-Exit codes: 0 all fine, 1 stale logs found (listed), 2 could not check (unreadable/malformed file)."""
+Exit codes: 0 all fine, 2 could not check (unreadable/malformed file),
+3 stale logs found (listed). (Python itself exits 1 when symsorter is not importable.)"""
 from __future__ import annotations
 
 import sys
@@ -38,7 +39,7 @@ def main(argv: List[str]) -> int:
         return 2
     for p in bad:
         print(p)
-    return 1 if bad else 0
+    return 3 if bad else 0
 
 
 if __name__ == "__main__":
