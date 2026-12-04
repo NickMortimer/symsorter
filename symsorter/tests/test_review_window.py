@@ -1,3 +1,4 @@
+import gc
 import json
 
 import pytest
@@ -10,6 +11,14 @@ from symsorter.slices.session import LocalSettings
 from symsorter.tests.test_review_session import make_flight
 from symsorter.ui import review_window as rw
 from symsorter.ui.review_window import ReviewWindow, fits, grid_for
+
+
+@pytest.fixture(autouse=True)
+def _collect_widgets():
+    # Windows built here are never closed; collect them at a known point so an unrelated
+    # allocation-triggered GC (e.g. during test_review_simulate) cannot destroy Qt objects mid-test.
+    yield
+    gc.collect()
 
 
 def build(tmp_path, n=30, grid=(4, 2), with_frames=True, **kw):

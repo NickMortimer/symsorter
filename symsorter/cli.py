@@ -551,6 +551,30 @@ def review_build(
     typer.echo(f"{out / 'candidates.json'}\n{out / 'embeddings.npz'}")
 
 
+@app.command(name="review-simulate")
+def review_simulate(
+    flight_dir: Path = typer.Argument(..., help="Built flight folder (candidates.json, embeddings.npz)"),
+    golden: Path = typer.Option(..., "--golden", help="Golden version folder"),
+    truth: Path = typer.Option(..., "--truth", help="JSON {candidate id: animal id}"),
+    tiles: int = typer.Option(48, "--tiles", help="Tiles per screen"),
+):
+    """Perfect-reviewer dry run: print screens needed to reach 50/80/95/100 % of looks and animals. Writes nothing."""
+    from .review.contract import combined, load_candidates, load_embeddings
+    from .review.engine import ReviewEngine
+    from .review.golden import load_golden
+    from .review.simulate import simulate
+    c = load_candidates(flight_dir / "candidates.json")
+    ids, tight, context, enc = load_embeddings(flight_dir / "embeddings.npz")
+    g = load_golden(golden)
+    if ids != [i.id for i in c.items]:
+        raise typer.BadParameter("embeddings.npz ids do not match candidates.json")
+    if not (g.encoder == c.encoder == enc):
+        raise typer.BadParameter(f"encoder mismatch: candidates {c.encoder!r}, embeddings {enc!r}, golden {g.encoder!r}")
+    t = json.loads(Path(truth).read_text(encoding="utf-8"))
+    eng = ReviewEngine(ids, [i.score for i in c.items], combined(tight, context), g.emb, tiles)
+    typer.echo(json.dumps(simulate(eng, t)))
+
+
 @app.command(name="remap-npz")
 def remap_npz(
     thumbs: Path = typer.Option(
