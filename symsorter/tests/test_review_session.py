@@ -176,3 +176,16 @@ def test_summary_counts_and_by_source(tmp_path):
     assert sum(v["positives"] for v in sm["by_source"].values()) == sm["positives"]
     assert (fd / "turtle" / "summary.json").exists()
     assert "score" not in json.dumps(sm)
+
+
+def test_tiles_for_change_before_first_end_screen(tmp_path):
+    fd, gd = make_flight(tmp_path, 40)
+    size = [(4, 3)]
+    s = ReviewSession(fd, "turtle", gd, local(tmp_path), tiles_for=lambda: size[0])
+    s.current_screen()
+    size[0] = (3, 2)
+    seen = [c.id for c in s.current_screen()]
+    assert len(seen) == 6
+    size[0] = (5, 5)  # changes after the last current_screen(): must be ignored
+    row = s.end_screen("T")
+    assert list(row.shown) == seen and row.grid == (3, 2)

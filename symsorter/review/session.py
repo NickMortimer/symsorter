@@ -15,23 +15,17 @@ from symsorter.review.contract import (
 )
 from symsorter.review.engine import BLEND, ReviewEngine
 from symsorter.review.golden import Golden, load_golden
-from symsorter.slices.session import LocalSettings
+from symsorter.slices.session import LocalSettings, load_local, save_local
 
 REVIEW_LOCAL = "review.local.json"
 
 
 def load_review_local(root: Path) -> Optional[LocalSettings]:
-    p = Path(root) / REVIEW_LOCAL
-    if not p.exists():
-        return None
-    d = json.loads(p.read_text(encoding="utf-8"))
-    return LocalSettings([Path(r) for r in d.get("survey_roots", [])], str(d.get("reviewer", "")))
+    return load_local(root, name=REVIEW_LOCAL)
 
 
 def save_review_local(root: Path, s: LocalSettings) -> None:
-    p = Path(root) / REVIEW_LOCAL
-    p.write_text(json.dumps({"survey_roots": [str(r) for r in s.survey_roots],
-                             "reviewer": s.reviewer}, indent=2) + "\n", encoding="utf-8")
+    save_local(root, s, name=REVIEW_LOCAL)
 
 
 def _now() -> str:
@@ -66,7 +60,7 @@ class ReviewSession:
 
         rows = load_decisions(self.log_path)
         self._started = bool(rows)
-        self._prov = 0
+        self._prov: Optional[Tuple[int, int]] = None
         if rows:
             first = rows[0]
             if first.candidates_version != self.candidates.version:
@@ -84,8 +78,13 @@ class ReviewSession:
             screens = [r for r in rows if r.undo is None]
             self.zoom = screens[-1].zoom if screens else None
         elif tiles_for is not None:
-            g = tuple(tiles_for())
-            self._prov = g[0] * g[1]
+            self._provisional()
+
+    def _provisional(self) -> None:
+        """Before any screen: (re)read tiles_for() and rebuild the provisional engine."""
+        g = tuple(self._tiles_for())  # type: ignore[misc]
+        if g != self._prov or self.engine is None:
+            self._prov = g  # type: ignore[assignment]
             self.engine = self._make_engine(g)  # type: ignore[arg-type]
 
     def _make_engine(self, grid: Tuple[int, int]) -> ReviewEngine:
@@ -104,6 +103,7 @@ class ReviewSession:
             raise ValueError("grid can only be set before the first screen")
         grid = (int(grid[0]), int(grid[1]))
         self.grid = grid
+        self._prov = grid
         self.engine = self._make_engine(grid)
 
     @property
@@ -111,19 +111,16 @@ class ReviewSession:
         return self._need_engine().done
 
     def current_screen(self):
+        if not self._started and self.grid is None and self._tiles_for is not None:
+            self._provisional()
         eng = self._need_engine()
         return [self._by_id[i] for i in eng.current_screen()]
 
     def end_screen(self, key: str, selected: Collection[str] = (),
                    unsure: Collection[str] = ()) -> DecisionRow:
-        if self.grid is None:
-            if self._tiles_for is None:
-                raise ValueError("grid not set and no tiles_for given")
-            grid = tuple(self._tiles_for())
-            if self.engine is None or grid[0] * grid[1] != self._prov:
-                self.engine = self._make_engine(grid)  # type: ignore[arg-type]
-            self.grid = grid  # type: ignore[assignment]
         eng = self._need_engine()
+        if self.grid is None:
+            self.grid = self._prov
         res = eng.end_screen(key, selected, unsure)
         row = DecisionRow(
             flight=self.candidates.flight, cls=self.cls,
