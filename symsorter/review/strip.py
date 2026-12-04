@@ -55,28 +55,30 @@ class StripState:
         for c in self._by_cls:
             rid = self.current(c)
             seed = self._seed.get(c)
-            caption = f"seed · {seed[1]}" if seed else self._refs[rid][1]
+            label = self._refs[rid][1]  # the label a stamp gets while this class is active
+            caption = f"seed · {label}" if seed else label
             out.append(Slot(c, rid, seed[0] if seed else None, caption, c == active_cls))
         return out
 
     def select(self, ref_id: str) -> None:
-        """Make ref_id active as a click would; a change clears its class's seed."""
+        """Make ref_id active as clicks would: a change of its class's current reference
+        clears that class's seed; activating a class at its current reference keeps it."""
         if ref_id not in self._refs:
             raise ValueError(f"unknown reference {ref_id!r}")
-        if ref_id == self._active:
-            return
         c = self._refs[ref_id][0]
-        self._index[c] = self._by_cls[c].index(ref_id)
-        self._seed.pop(c, None)
+        k = self._by_cls[c].index(ref_id)
+        if k != self._index[c]:
+            self._index[c] = k
+            self._seed.pop(c, None)
         self._active = ref_id
 
     def click(self, cls: str) -> str:
         """A click on a class slot; returns the reference now active. An inactive slot becomes
-        active with its current reference; the active slot, or one showing a seed, moves on
-        to the class's next reference (wrapping) and drops the seed."""
+        active with its current reference (a seed shown there stays); the active slot moves on
+        to the class's next reference (wrapping) and drops its seed."""
         if cls not in self._by_cls:
             raise ValueError(f"unknown class {cls!r}")
-        if cls == self._refs[self._active][0] or cls in self._seed:
+        if cls == self._refs[self._active][0]:
             self._index[cls] = (self._index[cls] + 1) % len(self._by_cls[cls])
             self._seed.pop(cls, None)
         self._active = self.current(cls)

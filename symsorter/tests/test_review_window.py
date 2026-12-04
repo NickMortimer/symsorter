@@ -382,6 +382,26 @@ def test_seed_sits_in_slot_until_clicked_and_undo_restores(qapp, tmp_path):
     assert slots(w) == [("turtle", "seed · turtle_deep", True), ("waves", "waves", False)]
 
 
+def test_inactive_seed_slot_click_keeps_seed_and_caption_matches_stamp(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    w.stamp(0)
+    QTest.mouseClick(w._strip_slots["turtle"], Qt.LeftButton)  # mark on: screen stays
+    w.stamp(1)  # turtle_surface
+    w.select_ref(ref_id(s, "turtle_deep"))  # back to turtle_deep before Enter
+    QTest.keyClick(w, Qt.Key_Return)
+    seeds = s.seed_candidates()
+    assert set(seeds) == {"turtle_deep", "turtle_surface"}
+    w.stamp(0)
+    QTest.mouseClick(w._strip_slots["waves"], Qt.LeftButton)
+    QTest.mouseClick(w._strip_slots["turtle"], Qt.LeftButton)  # inactive: active, seed stays
+    assert s.active_ref().id == ref_id(s, "turtle_deep")
+    assert w.strip_slots()[0].seed == seeds["turtle_deep"][0].id
+    assert slots(w)[0] == ("turtle", "seed · turtle_deep", True)
+    w.stamp(2)
+    assert w.stamps()[shown_ids(w)[2]] == "turtle_deep"  # caption and stamp agree
+
+
 def test_undo_of_seeding_screen_clears_the_seed(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
