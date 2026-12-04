@@ -157,3 +157,16 @@ def test_v1_log_is_refused(tmp_path):
     (tmp_path / "d.jsonl").write_text(json.dumps({"schema": "symsorter.review_decisions/1"}) + "\n")
     with pytest.raises(ContractError, match="v1 review log.*aside"):
         load_decisions(tmp_path / "d.jsonl")
+
+
+def test_decision_row_sort_round_trips_and_old_rows_read_as_none(tmp_path):
+    row = _row(sort="low")
+    assert row.to_dict()["sort"] == "low"
+    assert _row().to_dict()["sort"] is None  # the key is always written
+    append_decision(tmp_path / "d.jsonl", row)
+    assert load_decisions(tmp_path / "d.jsonl")[0].sort == "low"
+    old = _row().to_dict()
+    del old["sort"]  # a row written before the sort switch
+    assert DecisionRow.from_dict(old).sort is None
+    with pytest.raises(ContractError, match="sort"):
+        DecisionRow.from_dict({**old, "sort": "sideways"})

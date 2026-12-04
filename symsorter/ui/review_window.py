@@ -1,5 +1,7 @@
-"""Review session window (v2): one per flight; a strip with one slot per golden class,
-click-to-stamp tiles (one per group), group popup, Enter commits."""
+"""Review session window (v2): one per flight; the grid's top-left cell shows the active
+reference (a click opens the reference popup: every class's references, its seed and its
+sort switch), click-to-stamp tiles (one per group) fill the other cells, group popup, Enter
+commits."""
 from __future__ import annotations
 
 import threading
@@ -8,21 +10,24 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 from PIL import Image
-from PySide6.QtCore import QObject, QRect, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QPoint, QRect, QRunnable, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QScrollArea,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QButtonGroup, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
+    QRadioButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from symsorter.review.crops import ZOOM_LEVELS, context_rect, zoom_rect
-from symsorter.review.session import ReviewSession, load_review_local, save_review_local
+from symsorter.review.contract import SORTS
+from symsorter.review.session import (
+    REF_CELLS, ReviewSession, load_review_local, save_review_local,
+)
 from symsorter.review.strip import Slot, StripState
 from symsorter.slices.session import LocalSettings
 
 MIN_TILE_NEW = 160
 MIN_TILE_RESUME = 120
-STRIP_THUMB = 72
+POPUP_THUMB = 96  # reference thumbs in the reference popup
 _CACHE_MAX = 600
 # hover zoom: side (px) of the centre square shown while the pointer is over a tile;
 # the wheel steps through these (up = closer). Display only, never logged.
@@ -43,7 +48,8 @@ def neighbours_in_crop(c, items) -> list:
 HELP = ("click stamp (again: unstamp) · Shift-click range · right-click group (click a sighting: "
         "✕ reject it only) · U unsure · Delete clear · Enter or double-click commit "
         "(unstamped = rejected) · Z undo · Space boxes · hover/wheel zoom · +/- centre zoom · "
-        "click a class above to stamp with its reference's label (again: next reference)")
+        "click the top-left reference cell to pick the reference to stamp and rank by, "
+        "or set a class's sort (high / low / look)")
 X_BADGE = QColor(220, 30, 30)  # a tile whose group has a sighting marked "reject this one only"
 ACTIVE_OUTLINE = "#ffb000"
 GROUP_BADGE = QColor(255, 176, 0)  # amber chip, bottom left: how many sightings the group has
@@ -235,45 +241,47 @@ class _GridHost(QWidget):
             self._window._double_click(None)
 
 
-class _ClassSlot(QFrame):
-    """A golden class in the strip: its current reference's picture (or the seed sitting
-    there) and caption; a click goes to ReviewWindow.click_slot."""
+def _draw_band(p: QPainter, r: QRect, text: str, bold: bool) -> None:
+    p.fillRect(r, QColor(0, 0, 0, 170))
+    f = QFont()
+    f.setBold(bold)
+    f.setPixelSize(max(10, min(18, r.height() - 6)))
+    p.setFont(f)
+    p.setPen(QColor(255, 255, 255))
+    p.drawText(r.adjusted(4, 0, -4, 0), Qt.AlignCenter,
+               p.fontMetrics().elidedText(text, Qt.ElideRight, r.width() - 8))
 
-    def __init__(self, cls: str, window: "ReviewWindow") -> None:
+
+class _RefCell(QLabel):
+    """The grid's top-left cell: the active reference (or the seed shown in its place), its
+    class and sort on top, the stamp caption below. Never a candidate; a click opens the
+    reference popup."""
+
+    def __init__(self, window: "ReviewWindow") -> None:
         super().__init__()
-        self.cls, self._window, self.active = cls, window, False
-        self.setObjectName("classslot")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(2, 2, 2, 2)
-        lay.setSpacing(1)
-        self.pic = QLabel()
-        self.pic.setFixedSize(STRIP_THUMB, STRIP_THUMB)
-        self.pic.setAlignment(Qt.AlignCenter)
-        self._text = QLabel("")
-        self._text.setAlignment(Qt.AlignCenter)
-        self._text.setMaximumWidth(STRIP_THUMB + 24)
-        lay.addWidget(self.pic, 0, Qt.AlignHCenter)
-        lay.addWidget(self._text)
-        self.set_active(False)
-
-    def label_text(self) -> str:
-        return self._text.text()
-
-    def set_caption(self, text: str, seed: bool) -> None:
-        self._text.setText(text)
-        self._text.setStyleSheet("color: #888;" if seed else "")
-
-    def set_active(self, on: bool) -> None:
-        self.active = on
-        colour = ACTIVE_OUTLINE if on else "transparent"
-        self.setStyleSheet(f"QFrame#classslot {{ border: 3px solid {colour}; }}")
-        f = self._text.font()
-        f.setBold(on)
-        self._text.setFont(f)
+        self._window = window
+        self.lines: Tuple[str, str, str] = ("", "", "")  # (class, sort, caption) as drawn
+        self.seed: Optional[str] = None
+        self.setObjectName("refcell")
+        self.setAlignment(Qt.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.setMinimumSize(1, 1)
+        self.setStyleSheet(f"QLabel#refcell {{ border: 3px solid {ACTIVE_OUTLINE}; }}")
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
-            self._window.click_slot(self.cls)
+            self._window.open_ref_popup()
+        event.accept()  # never reaches the grid (no stamp, no commit)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        event.accept()
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.accept()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._window._render_cell()
 
 
 class _PopupCell(QLabel):
@@ -375,6 +383,129 @@ class _GroupPopup(QFrame):
         super().closeEvent(event)
 
 
+class _RefThumb(QLabel):
+    def __init__(self, on_click) -> None:
+        super().__init__()
+        self._on_click = on_click
+        self.setAlignment(Qt.AlignCenter)
+        self.setFixedSize(POPUP_THUMB + 6, POPUP_THUMB + 6)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._on_click()
+
+
+class _RefPopup(QFrame):
+    """One row per golden class (turtle first): every reference thumb of the class, the seed
+    shown in its place if any, and the class's sort switch. A thumb picks and closes; the
+    switch keeps the popup open; Esc or a click outside closes it."""
+
+    def __init__(self, window: "ReviewWindow") -> None:
+        super().__init__(window, Qt.Popup)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self._window = window
+        self.setObjectName("refpopup")
+        self.setStyleSheet("QFrame#refpopup { background: #202020; border: 2px solid #888; } "
+                           "QLabel, QRadioButton { color: #ddd; }")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 6, 6, 6)
+        outer.addWidget(QLabel("click a reference to stamp and rank by it (the seed: its class "
+                               "at its reference) · high / low / look: how the class is sorted "
+                               "· Esc closes"))
+        self._thumbs: Dict[str, _RefThumb] = {}
+        self._seed_thumbs: Dict[str, Tuple[_RefThumb, str]] = {}  # class -> (thumb, seed id)
+        self._switches: Dict[str, Dict[str, QRadioButton]] = {}
+        self._groups: List[QButtonGroup] = []
+        self._order: List[str] = []
+        for x in window.ref_slots():
+            self._order.append(x.cls)
+            row = QHBoxLayout()
+            name = QLabel(x.cls)
+            f = name.font()
+            f.setBold(True)
+            name.setFont(f)
+            name.setMinimumWidth(70)
+            row.addWidget(name)
+            for rid in window._strip().refs_of(x.cls):
+                t = _RefThumb(lambda rid=rid: window.pick_ref(rid))
+                ref = window._refs_by_id[rid]
+                t.setPixmap(window._ref_pixmap(rid).scaled(
+                    POPUP_THUMB, POPUP_THUMB, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                t.setToolTip(f"{x.cls}: {ref.label}")
+                self._thumbs[rid] = t
+                row.addWidget(t)
+            if x.seed is not None:
+                t = _RefThumb(lambda c=x.cls: window.pick_seed(c))
+                t.setToolTip(f"{x.cls}: {x.caption}")
+                self._seed_thumbs[x.cls] = (t, x.seed)
+                row.addWidget(t)
+            group = QButtonGroup(self)
+            self._groups.append(group)
+            self._switches[x.cls] = {}
+            for sort in SORTS:
+                b = QRadioButton(sort)
+                group.addButton(b)
+                b.clicked.connect(lambda _=False, c=x.cls, srt=sort: window.set_class_sort(c, srt))
+                self._switches[x.cls][sort] = b
+                row.addWidget(b)
+            row.addStretch(1)
+            outer.addLayout(row)
+        self.refresh()
+        self.adjustSize()
+
+    # --- for the window and tests
+    def classes(self) -> List[str]:
+        return list(self._order)
+
+    def ref_ids(self, cls: str) -> List[str]:
+        return [rid for rid in self._thumbs if self._window._refs_by_id[rid].cls == cls]
+
+    def thumb(self, ref_id: str) -> _RefThumb:
+        return self._thumbs[ref_id]
+
+    def seed_thumb(self, cls: str) -> _RefThumb:
+        return self._seed_thumbs[cls][0]
+
+    def seed_ids(self) -> List[str]:
+        return [sid for _, sid in self._seed_thumbs.values()]
+
+    def member_ids(self) -> List[str]:
+        return self.seed_ids()
+
+    def switch(self, cls: str, sort: str) -> QRadioButton:
+        return self._switches[cls][sort]
+
+    def checked_sort(self, cls: str) -> Optional[str]:
+        return next((k for k, b in self._switches[cls].items() if b.isChecked()), None)
+
+    def refresh(self, key: Optional[str] = None) -> None:
+        w = self._window
+        for x in w.ref_slots():
+            for rid in w._strip().refs_of(x.cls):
+                on = rid == x.ref_id and x.seed is None
+                colour = (ACTIVE_OUTLINE if x.active else "#888") if on else "transparent"
+                self._thumbs[rid].setStyleSheet(f"border: 3px solid {colour};")
+            got = self._seed_thumbs.get(x.cls)
+            if got is not None and (key is None or key == got[1]):
+                t, sid = got
+                t.setPixmap(w._candidate_pixmap(w.session.candidate(sid),
+                                                QSize(POPUP_THUMB, POPUP_THUMB), w.session.zoom))
+                colour = ACTIVE_OUTLINE if x.active else "#888"
+                t.setStyleSheet(f"border: 3px solid {colour};")
+            self._switches[x.cls][x.sort].setChecked(True)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_Escape:
+            self.close()
+        else:
+            super().keyPressEvent(event)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self._window._popup is self:
+            self._window._popup = None
+        super().closeEvent(event)
+
+
 class ReviewWindow(QDialog):
     def __init__(self, session: ReviewSession, parent=None, *, load_async: bool = True) -> None:
         super().__init__(parent)
@@ -389,7 +520,7 @@ class ReviewWindow(QDialog):
         self._group_ids: Dict[str, List[str]] = {}  # shown id -> its group's member ids
         self._marks_gen = 0  # bumped on every change of stamps / unsure / ✕
         self._before_click: Optional[tuple] = None  # marks before the last click, for double-click
-        self._popup: Optional[_GroupPopup] = None
+        self._popup = None  # the open _GroupPopup or _RefPopup
         self._missing: Set[str] = set()
         self._unreadable: Set[str] = set()
         self._resolve_lock = threading.Lock()
@@ -407,10 +538,9 @@ class ReviewWindow(QDialog):
         self._show_box = False
         self._anchor: Optional[int] = None  # last clicked tile, for Shift-click ranges
         self._strip_state: Optional[StripState] = None  # built on the first screen
-        self._strip_at_screen = None  # strip state when the screen on view was ranked
-        self._strip_undo: list = []   # strip state per committed screen, for Z
-        self._strip_slots: Dict[str, _ClassSlot] = {}
-        self._strip_seeds: Dict[str, Tuple[QLabel, object]] = {}  # seed id -> its slot picture
+        self._strip_at_screen = None  # reference state when the screen on view was ranked
+        self._strip_undo: list = []   # reference state per committed screen, for Z
+        self._ref_pix: Dict[str, QPixmap] = {}  # golden thumbs, loaded once when first needed
         self._refs_by_id = {r.id: r for r in session.refs}
         self._by_frame: Dict[str, list] = {}
         for item in session.candidates.items:
@@ -423,22 +553,14 @@ class ReviewWindow(QDialog):
         self.header.setFont(bold)
         layout.addWidget(self.header)
 
-        self.strip_host = QWidget()
-        self.strip_layout = QHBoxLayout(self.strip_host)
-        self.strip_layout.setContentsMargins(0, 0, 0, 0)
-        self.strip_layout.setAlignment(Qt.AlignLeft)
-        self.strip = QScrollArea()
-        self.strip.setWidget(self.strip_host)
-        self.strip.setWidgetResizable(True)
-        self.strip.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.strip.setFixedHeight(STRIP_THUMB + 52)
-        layout.addWidget(self.strip)
-
         self.grid_host = _GridHost(self)
         self.grid_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.grid_layout = QGridLayout(self.grid_host)
         self.grid_layout.setContentsMargins(0, 0, 0, 0)
         self.grid_layout.setSpacing(2)
+        self.ref_cell = _RefCell(self)
+        self.ref_cell.setParent(self.grid_host)
+        self.ref_cell.hide()  # shown with the first screen
         layout.addWidget(self.grid_host, 1)
 
         self.message = QLabel("")
@@ -502,8 +624,11 @@ class ReviewWindow(QDialog):
             self.show_screen()
 
     # ---- screen ---------------------------------------------------------------------
-    def show_screen(self) -> None:
-        self._close_popup()
+    def show_screen(self, keep_popup: bool = False) -> None:
+        """Rank and draw the screen on view. ``keep_popup``: the reference popup stays open
+        (a sort switch re-ranked an unmarked screen)."""
+        if not keep_popup or not isinstance(self._popup, _RefPopup):
+            self._close_popup()
         if not self._check_resume():
             return
         if self.session.done:
@@ -512,7 +637,9 @@ class ReviewWindow(QDialog):
         self._finished = False
         self.message.hide()
         self._screen = self.session.current_screen()
-        self._strip().select(self.session.active_ref().id)  # the engine's active ref decides
+        active = self.session.active_ref()
+        self._strip().select(active.id)  # the engine's active reference and sort decide
+        self._strip().set_sort(active.cls, self.session.active_sort())
         self._strip_at_screen = self._strip().snapshot()
         self._stamps.clear()
         self._unsure.clear()
@@ -533,19 +660,26 @@ class ReviewWindow(QDialog):
         if not self._screen:
             self._show_message(empty_screen_message(self.session.active_ref().label))
         self._update_header()
-        self._fill_strip()
+        self.ref_cell.show()
+        self._render_cell()
+        if self._popup is not None:
+            self._popup.refresh()
 
     def _build_grid(self, cols: int, rows: int) -> None:
+        """The reference cell at the top left, candidate tiles in the other cells."""
         if self._grid_cells == (cols, rows):
             return
         for t in self._tiles:
             t.setParent(None)
             t.deleteLater()
         self._tiles = []
-        for k in range(cols * rows):
+        self.grid_layout.removeWidget(self.ref_cell)
+        self.grid_layout.addWidget(self.ref_cell, 0, 0)
+        for k in range(max(1, cols * rows - REF_CELLS)):
             t = _Tile(k, self)
             self._tiles.append(t)
-            self.grid_layout.addWidget(t, k // cols, k % cols)
+            cell = k + REF_CELLS
+            self.grid_layout.addWidget(t, cell // cols, cell % cols)
         for k in range(cols):
             self.grid_layout.setColumnStretch(k, 1)
         for k in range(rows):
@@ -557,7 +691,8 @@ class ReviewWindow(QDialog):
         self.header.setText(f"{self.session.candidates.flight} · screen {eng.screen_no} · "
                             f"groups left {eng.groups_left} · "
                             f"turtle groups so far {len(self.session.turtle_group_ids())} · "
-                            f"stamping {self.session.active_ref().label}")
+                            f"stamping {self.session.active_ref().label} · "
+                            f"sort {self.session.active_sort()}")
 
     def _show_message(self, text: str) -> None:
         self.message.setText(text)
@@ -567,6 +702,7 @@ class ReviewWindow(QDialog):
         s = self.session.write_summary()
         for t in self._tiles:
             t.hide()
+        self.ref_cell.hide()
         self._screen = []
         self.header.setText(f"{s['flight']} · finished")
         self._show_message(
@@ -724,19 +860,38 @@ class ReviewWindow(QDialog):
         return bool(self._stamps or self._unsure or self._xs)
 
     def select_ref(self, ref_id: str) -> None:
-        """Make a reference active (as a click on its class slot would)."""
+        """Make a reference active (as a pick in the reference popup would)."""
         if self._blocked or self._finished:
             return
         self._strip().select(ref_id)
         self._activate(ref_id)
 
-    def click_slot(self, cls: str) -> None:
-        """A class slot was clicked: an inactive class becomes active with its current
-        reference (a seed shown there stays); the active class moves on to its next
-        reference and its seed goes."""
+    def pick_ref(self, ref_id: str) -> None:
+        """Popup: a golden thumb was clicked. A change of its class's reference clears that
+        class's seed; picking the class's current reference keeps it."""
+        self._close_popup()
+        self.select_ref(ref_id)
+
+    def pick_seed(self, cls: str) -> None:
+        """Popup: a seed thumb was clicked: its class becomes active at its current
+        reference, seed kept."""
+        self._close_popup()
+        self.select_ref(self._strip().current(cls))
+
+    def set_class_sort(self, cls: str, sort: str) -> None:
+        """Popup switch: rank every reference of this class by ``sort`` from now on. Like a
+        change of reference: an unmarked screen is ranked again at once, otherwise the next
+        screen after Enter. The popup stays open."""
         if self._blocked or self._finished:
             return
-        self._activate(self._strip().click(cls))
+        self._strip().set_sort(cls, sort)
+        if not self._screen or not self._has_marks():
+            self.session.set_sort(cls, sort, now=True)
+            self.show_screen(keep_popup=True)
+            return
+        self.session.set_sort(cls, sort)
+        self._render_cell()
+        self._update_header()
 
     def _activate(self, ref_id: str) -> None:
         """The active reference sets the stamp label. With no marks on the screen it ranks the
@@ -746,8 +901,23 @@ class ReviewWindow(QDialog):
             self.show_screen()
             return
         self.session.set_active(ref_id)
-        self._fill_strip()
+        self._render_cell()
         self._update_header()
+
+    def open_ref_popup(self) -> Optional[_RefPopup]:
+        """Click on the reference cell: every class's references, seed and sort switch."""
+        if self._blocked or self._finished:
+            return None
+        self._close_popup()
+        for x in self.ref_slots():
+            if x.seed is not None:
+                self._request(self.session.candidate(x.seed))
+        pop = _RefPopup(self)
+        self._popup = pop
+        at = self.ref_cell.mapToGlobal(QPoint(0, 0))
+        pop.move(at.x(), at.y())
+        pop.show()
+        return pop
 
     # ---- commit / undo --------------------------------------------------------------
     def commit(self):
@@ -773,12 +943,13 @@ class ReviewWindow(QDialog):
             self._show_message(f"Undo was not saved: {exc}")
             return
         if undone:
-            if self._strip_undo:  # the strip as it was when the undone screen was ranked
+            if self._strip_undo:  # the state as it was when the undone screen was ranked
                 self._strip().restore(self._strip_undo.pop())
                 self._strip().select(self.session.active_ref().id)
+                self._sync_sorts()
             else:  # a screen from before this window opened: derive it from the history
                 self._strip_state = None
-            self.show_screen()  # re-reads the active reference the undone screen was shown with
+            self.show_screen()  # re-reads the reference and sort the undone screen was shown with
 
     # ---- display zoom and box -------------------------------------------------------
     def tile_zoom(self, i: int) -> Optional[int]:
@@ -817,8 +988,8 @@ class ReviewWindow(QDialog):
             self.session.zoom = ZOOM_LEVELS[j]
             for k in range(len(self._screen)):
                 self._render_tile(k)
-            for key in self._strip_seeds:
-                self._fill_strip_thumb(key)
+            if self.ref_cell.seed is not None:
+                self._render_cell()
             if self._popup is not None:
                 self._popup.refresh()
 
@@ -857,7 +1028,8 @@ class ReviewWindow(QDialog):
         for i, c in enumerate(self._screen):
             if c.id == key:
                 self._render_tile(i)
-        self._fill_strip_thumb(key)
+        if key == self.ref_cell.seed:
+            self._render_cell()
         if self._popup is not None and key in self._popup.member_ids():
             self._popup.refresh(key)
 
@@ -917,54 +1089,62 @@ class ReviewWindow(QDialog):
             "#e0a000" if c.id in self._unsure else "transparent")
         tile.setStyleSheet(f"border: {5 if label is not None else 3}px solid {border};")
 
-    # ---- strip ----------------------------------------------------------------------
+    # ---- reference state and cell -----------------------------------------------------
     def _strip(self) -> StripState:
         if self._strip_state is None:
             eng = self.session.engine
             self._strip_state = StripState.from_history(
                 self.session.refs, eng.history if eng is not None else [],
-                self.session.active_ref().id)
+                self.session.active_ref().id, self.session.active_sort())
+            self._sync_sorts()
         return self._strip_state
 
-    def strip_slots(self) -> List[Slot]:
-        """The strip left to right: one slot per golden class."""
+    def _sync_sorts(self) -> None:
+        """The session ranks every class by the sort the reference state shows."""
+        for cls, sort in self._strip().sorts().items():
+            if self.session.sort_of(cls) != sort:
+                self.session.set_sort(cls, sort)
+
+    def ref_slots(self) -> List[Slot]:
+        """Every golden class (turtle first): current reference, seed, caption, sort."""
         return self._strip().slots()
 
-    def _fill_strip(self) -> None:
-        wanted = self._strip().slots()
-        if [x.cls for x in wanted] != list(self._strip_slots):
-            while self.strip_layout.count():
-                w = self.strip_layout.takeAt(0).widget()
-                if w is not None:
-                    w.deleteLater()
-            self._strip_slots = {}
-            for x in wanted:
-                slot = _ClassSlot(x.cls, self)
-                self._strip_slots[x.cls] = slot
-                self.strip_layout.addWidget(slot)
-        self._strip_seeds = {}
-        for x in wanted:
-            slot = self._strip_slots[x.cls]
-            slot.set_caption(x.caption, x.seed is not None)
-            slot.set_active(x.active)
-            ref = self._refs_by_id[x.ref_id]
-            slot.setToolTip(f"{ref.cls}: {x.caption}")
-            if x.seed is not None:
-                c = self.session.candidate(x.seed)
-                self._strip_seeds[c.id] = (slot.pic, c)
-                self._request(c)
-                self._fill_strip_thumb(c.id)
-            else:
-                pm = QPixmap(str(ref.thumb))
-                slot.pic.setPixmap(pm.scaled(STRIP_THUMB, STRIP_THUMB, Qt.KeepAspectRatio,
-                                             Qt.SmoothTransformation) if not pm.isNull() else pm)
+    def _ref_pixmap(self, ref_id: str) -> QPixmap:
+        pm = self._ref_pix.get(ref_id)
+        if pm is None:
+            pm = QPixmap(str(self._refs_by_id[ref_id].thumb))
+            self._ref_pix[ref_id] = pm
+        return pm
 
-    def _fill_strip_thumb(self, key: str) -> None:
-        got = self._strip_seeds.get(key)
-        if got is None:
+    def _render_cell(self) -> None:
+        if self.ref_cell.isHidden():  # no screen yet, or finished
             return
-        pic, c = got
-        pic.setPixmap(self._candidate_pixmap(c, QSize(STRIP_THUMB, STRIP_THUMB), self.session.zoom))
+        x = self._strip().cell()
+        size = self.ref_cell.size() - QSize(6, 6)
+        side = max(1, min(size.width(), size.height())) if size.width() > 1 else MIN_TILE_NEW
+        if x.seed is not None:
+            c = self.session.candidate(x.seed)
+            self._request(c)
+            pm = self._candidate_pixmap(c, QSize(side, side), self.session.zoom)
+        else:
+            pm = QPixmap(side, side)
+            pm.fill(QColor(32, 32, 32))
+            src = self._ref_pixmap(x.ref_id)
+            if not src.isNull():
+                pic = src.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                p = QPainter(pm)
+                p.drawPixmap((side - pic.width()) // 2, (side - pic.height()) // 2, pic)
+                p.end()
+        band = max(16, side // 8)
+        p = QPainter(pm)
+        _draw_band(p, QRect(0, 0, side, band), f"{x.cls} · {x.sort}", True)
+        _draw_band(p, QRect(0, side - band, side, band), x.caption, False)
+        p.end()
+        self.ref_cell.setPixmap(pm)
+        self.ref_cell.lines = (x.cls, x.sort, x.caption)
+        self.ref_cell.seed = x.seed
+        self.ref_cell.setToolTip(f"{x.cls} · sort {x.sort} · stamps {x.caption}"
+                                 " · click: pick a reference or change the sort")
 
     # ---- keys -----------------------------------------------------------------------
     def keyPressEvent(self, event) -> None:  # noqa: N802

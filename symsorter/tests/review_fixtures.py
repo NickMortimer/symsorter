@@ -18,9 +18,10 @@ def unit(a: np.ndarray) -> np.ndarray:
 
 
 def make_lib(root: Path, cls: str, version: str, items: list, *, score_range="__unset__",
-             score_weight: Optional[float] = None, encoder: str = ENC, seed: int = 0) -> Path:
+             score_weight: Optional[float] = None, encoder: str = ENC, seed: int = 0,
+             lib_extra: Optional[dict] = None) -> Path:
     """Write <root>/golden/<cls>/<version>/ (manifest, thumbs, embeddings); items are dicts of
-    extra per-item manifest keys (label, score_range)."""
+    extra per-item manifest keys (label, score_range); ``lib_extra`` adds library-level keys."""
     rng = np.random.default_rng(seed)
     vdir = Path(root) / "golden" / cls / version
     (vdir / "thumbs").mkdir(parents=True, exist_ok=True)
@@ -35,6 +36,7 @@ def make_lib(root: Path, cls: str, version: str, items: list, *, score_range="__
         m["score_range"] = score_range
     if score_weight is not None:
         m["score_weight"] = score_weight
+    m.update(lib_extra or {})
     (vdir / "manifest.json").write_text(json.dumps(m))
     save_embeddings(vdir / "embeddings.npz", ids, unit(rng.normal(size=(len(ids), 8))),
                     unit(rng.normal(size=(len(ids), 8))), encoder)
@@ -81,12 +83,13 @@ def _seeded_unit(n: int, seed: int) -> np.ndarray:
     return unit(np.random.default_rng(seed).normal(size=(n, D))).astype(np.float32)
 
 
-def ref(rid: str, label: str, score_range=None, weight: float = 0.8, emb=None):
+def ref(rid: str, label: str, score_range=None, weight: float = 0.8, emb=None,
+        cls: str = "", sort: str = "high"):
     """A RefSpec with a small random unit embedding fixed by its id."""
     from symsorter.review.engine import RefSpec
     if emb is None:
         emb = _seeded_unit(1, 1000 + sum(map(ord, rid)))[0]
-    return RefSpec(rid, label, np.asarray(emb, dtype=np.float32), score_range, weight)
+    return RefSpec(rid, label, np.asarray(emb, dtype=np.float32), score_range, weight, cls, sort)
 
 
 def engine(groups=None, scores=None, refs=None, tiles=2, active=None, emb=None, seed=0):

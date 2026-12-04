@@ -71,7 +71,8 @@ def local(tmp_path):
     return LocalSettings([tmp_path], "nick")
 
 
-def open_session(tmp_path, fd, gd, tiles=(2, 2)):
+def open_session(tmp_path, fd, gd, tiles=(5, 1)):
+    """Default grid 5x1: four candidate tiles beside the reference cell."""
     return ReviewSession(fd, gd, local(tmp_path), tiles_for=lambda: tiles)
 
 
@@ -102,7 +103,7 @@ def test_new_session_defaults_to_first_turtle_ref_and_writes_v2_rows(tmp_path):
     assert s.golden_versions == {"algae": "v1", "turtle": "v1"}
     assert s.grid is None and len(s.current_screen()) == 4
     row = s.commit({s.current_screen()[0].id: "turtle"})
-    assert row.grid == (2, 2) and row.reviewer == "nick" and row.key == "Enter"
+    assert row.grid == (5, 1) and row.reviewer == "nick" and row.key == "Enter"
     assert row.active_ref == s.active_ref().id and row.golden_versions == s.golden_versions
     lines = (fd / "decisions.jsonl").read_text().splitlines()
     assert len(lines) == 1 and json.loads(lines[0])["schema"] == "symsorter.review_decisions/2"
@@ -114,7 +115,7 @@ def test_no_grid_source_refuses_until_set(tmp_path):
     s = reopen(tmp_path, fd, gd)
     with pytest.raises(ValueError):
         s.commit({})
-    s.set_grid((2, 2))
+    s.set_grid((5, 1))
     assert len(s.current_screen()) == 4
     s.commit({})
     with pytest.raises(ValueError):
@@ -156,7 +157,7 @@ def test_resume_replays_to_same_screen(tmp_path):
     a.commit({a.current_screen()[0].id: "turtle"})
     b = reopen(tmp_path, fd, gd)
     assert ids(b.current_screen()) == ids(a.current_screen())
-    assert b.active_ref().id == a.active_ref().id and b.zoom == 128 and b.grid == (2, 2)
+    assert b.active_ref().id == a.active_ref().id and b.zoom == 128 and b.grid == (5, 1)
     assert b.seed_candidates() == a.seed_candidates()
     before = ids(b.current_screen())
     assert b.undo() is True
@@ -256,7 +257,7 @@ def test_summary_counts_turtle_groups_by_line_and_range(tmp_path):
         "line": 1 if k < 6 else 2, "frame_index": k, "e": 500000.0 + 100 * k - (95 if k == 6 else 0),
         "n": 6000000.0})
     add_class(tmp_path, "rock")
-    s = open_session(tmp_path, fd, gd, tiles=(2, 2))
+    s = open_session(tmp_path, fd, gd, tiles=(5, 1))
     pair = {"img001#2", "img002#0"}
     assert pair == {s.candidates.items[5].id, s.candidates.items[6].id}
     first = True
@@ -312,12 +313,12 @@ def test_tiles_for_change_before_first_commit(tmp_path):
     size = [(2, 2)]
     s = ReviewSession(fd, gd, local(tmp_path), tiles_for=lambda: size[0])
     s.current_screen()
-    size[0] = (3, 2)
+    size[0] = (7, 1)
     seen = ids(s.current_screen())
     assert len(seen) == 6
     size[0] = (5, 5)  # changes after the last current_screen(): must be ignored
     row = s.commit({})
-    assert list(row.shown) == seen and row.grid == (3, 2)
+    assert list(row.shown) == seen and row.grid == (7, 1)
 
 
 def test_active_choice_survives_provisional_rebuild(tmp_path):
@@ -405,3 +406,43 @@ def test_resume_ignores_a_malformed_class_added_since(tmp_path):
     shutil.rmtree(gd / "turtle" / "v1")
     with pytest.raises(FileNotFoundError, match="v1"):
         reopen(tmp_path, fd, gd)
+
+
+def test_tiles_leave_the_top_left_cell_for_the_reference(tmp_path):
+    fd, gd = make_flight(tmp_path, 40)
+    s = open_session(tmp_path, fd, gd, tiles=(3, 2))
+    assert len(s.current_screen()) == 5  # rows*cols - 1
+    row = s.commit({})
+    assert row.grid == (3, 2) and len(row.shown) == 5
+    assert len(reopen(tmp_path, fd, gd).current_screen()) == 5
+
+
+def test_set_sort_now_or_after_enter_logs_and_resumes(tmp_path):
+    fd, gd = _grouped_flight(tmp_path)
+    a = open_session(tmp_path, fd, gd, tiles=(3, 2))
+    assert a.active_sort() == "high" and a.sort_of("rock") == "look"
+    first = ids(a.current_screen())
+    a.set_sort("turtle", "low", now=True)  # no marks: re-ranked at once, nothing logged
+    assert ids(a.current_screen()) != first and not a.log_path.exists()
+    shown = ids(a.current_screen())
+    a.set_sort("turtle", "look")  # marks on: the screen stays, the next one is ranked by look
+    assert ids(a.current_screen()) == shown
+    row = a.commit({shown[0]: "turtle"})
+    assert row.sort == "low" and list(row.shown) == shown
+    assert json.loads((fd / "decisions.jsonl").read_text().splitlines()[0])["sort"] == "low"
+    row2 = a.commit({})
+    assert row2.sort == "look"
+    b = reopen(tmp_path, fd, gd)
+    assert ids(b.current_screen()) == ids(a.current_screen()) and b.active_sort() == "look"
+    assert a.undo() and a.active_sort() == "look"
+    assert load_decisions(fd / "decisions.jsonl")[-1].sort == "look"  # undo rows carry it too
+
+
+def test_sort_survives_provisional_rebuild(tmp_path):
+    fd, gd = make_flight(tmp_path, 40)
+    size = [(2, 2)]
+    s = ReviewSession(fd, gd, local(tmp_path), tiles_for=lambda: size[0])
+    s.set_sort("turtle", "look")
+    size[0] = (3, 2)
+    s.current_screen()
+    assert s.active_sort() == "look"

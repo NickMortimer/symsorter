@@ -30,11 +30,11 @@ def test_defaults_item_override_weight_and_newest_numeric(tmp_path):
     refs, used = load_references(tmp_path / "golden")
     assert used["glare"] == "v10"  # numeric, not lexical
     assert [r.cls for r in refs] == ["turtle", "turtle", "glare"]
-    assert [r.score_range for r in refs] == [None, "auto", "auto"]
+    assert [r.score_range for r in refs] == [None, "auto", None]
     assert [r.score_weight for r in refs] == [0.8, 0.8, 0.5]
     assert [r.label for r in refs] == ["turtle", "turtle", "glare"]
     refs2, _ = load_references(tmp_path / "golden", {"glare": "v2"})
-    assert [r.score_range for r in refs2 if r.cls == "glare"] == ["auto", None, (0.0, 1.0)]
+    assert [r.score_range for r in refs2 if r.cls == "glare"] == [None, None, (0.0, 1.0)]
 
 
 def test_bad_score_range_rejected(tmp_path):
@@ -71,3 +71,43 @@ def test_pinned_only_loads_just_the_pinned_classes(tmp_path):
     assert used == {"turtle": "v1"} and {r.cls for r in refs} == {"turtle"}
     with pytest.raises(FileNotFoundError, match="v9"):
         load_references(tmp_path / "golden", {"turtle": "v9"}, pinned_only=True)
+
+
+def test_sort_resolves_from_manifest_weight_and_class(tmp_path):
+    make_lib(tmp_path, "turtle", "v1", items=[{}])
+    make_lib(tmp_path, "waves", "v1", items=[{}])
+    make_lib(tmp_path, "glare", "v1", items=[{}], score_weight=0.5)
+    make_lib(tmp_path, "sand", "v1", items=[{}], score_weight=0.0)
+    make_lib(tmp_path, "rock", "v1", items=[{}], score_weight=0.0, lib_extra={"sort": "high"})
+    make_lib(tmp_path, "kelp", "v1", items=[{}], lib_extra={"sort": "low"})
+    refs, _ = load_references(tmp_path / "golden")
+    assert {r.cls: r.sort for r in refs} == {"turtle": "high", "waves": "look", "glare": "look",
+                                             "sand": "look", "rock": "high", "kelp": "low"}
+    t0 = make_lib(tmp_path / "t0", "turtle", "v1", items=[{}], score_weight=0.0)
+    assert load_golden(t0).sort == "look"  # weight 0 wins over the class rule
+
+
+def test_bad_sort_rejected_naming_the_dir(tmp_path):
+    vdir = make_lib(tmp_path, "waves", "v1", items=[{}], lib_extra={"sort": "sideways"})
+    with pytest.raises(ContractError, match=r"sort.*sideways") as e:
+        load_golden(vdir)
+    assert str(vdir) in str(e.value)
+
+
+def test_non_turtle_default_range_is_none_and_auto_still_works(tmp_path):
+    make_lib(tmp_path, "turtle", "v1", items=[{}])
+    make_lib(tmp_path, "waves", "v1", items=[{}, {"score_range": "auto"}])
+    make_lib(tmp_path, "glare", "v1", items=[{}], score_range="auto")
+    refs, _ = load_references(tmp_path / "golden")
+    assert [(r.cls, r.score_range) for r in refs] == [
+        ("turtle", None), ("glare", "auto"), ("waves", None), ("waves", "auto")]
+
+
+def test_real_golden_v3_sorts():
+    """waves/v3 (score_weight 0, score_range null) -> look; turtle/v3 -> high (read-only)."""
+    root = Path.home() / "proj" / "review" / "golden"
+    if not (root / "waves" / "v3").is_dir() or not (root / "turtle" / "v3").is_dir():
+        pytest.skip("golden library not on this machine")
+    assert load_golden(root / "waves" / "v3").sort == "look"
+    assert load_golden(root / "turtle" / "v3").sort == "high"
+    assert all(r is None for r in load_golden(root / "waves" / "v3").score_ranges)

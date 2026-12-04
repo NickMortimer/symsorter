@@ -119,10 +119,10 @@ def test_shift_click_stamps_range(qapp, tmp_path):
     assert w.stamps() == {i: "turtle_deep" for i in ids[1:5]}
     assert w.unsure_ids() == set()  # the range stamp replaced the unsure mark
     w.select_ref(ref_id(s, "waves"))
-    w.stamp_range(6)  # from the last clicked tile (1) to 6, with the active label
-    assert w.stamps() == {i: "waves" for i in ids[1:7]}
-    QTest.mouseClick(w._tiles[7], Qt.LeftButton, Qt.ControlModifier)  # Ctrl/Cmd-click = click
-    assert w.stamps()[ids[7]] == "waves"
+    w.stamp_range(5)  # from the last clicked tile (1) to 5, with the active label
+    assert w.stamps() == {i: "waves" for i in ids[1:6]}
+    QTest.mouseClick(w._tiles[6], Qt.LeftButton, Qt.ControlModifier)  # Ctrl/Cmd-click = click
+    assert w.stamps()[ids[6]] == "waves"
 
 
 def test_enter_commits_labels_and_rejects_unstamped(qapp, tmp_path):
@@ -139,11 +139,11 @@ def test_enter_commits_labels_and_rejects_unstamped(qapp, tmp_path):
     [row] = rows(fd)
     assert row.labels == {ids[0]: "turtle_deep", ids[1]: "turtle_surface", ids[2]: "waves"}
     assert list(row.shown) == ids and row.unsure == () and row.single_rejects == ()
-    for k, fate in ((0, "turtle_deep"), (3, "rejected"), (7, "rejected")):
+    for k, fate in ((0, "turtle_deep"), (3, "rejected"), (6, "rejected")):
         rest = [m.id for m in s.members(ids[k]) if m.id != ids[k]]
         assert rest and all(row.carried[m] == fate for m in rest)
     assert w.stamps() == {} and shown_ids(w) == [c.id for c in s.current_screen()]
-    assert "screen 2" in w.header.text() and "groups left 2" in w.header.text()
+    assert "screen 2" in w.header.text() and "groups left 3" in w.header.text()
     assert "turtle groups so far 2" in w.header.text()  # turtle_deep + turtle_surface, not waves
 
 
@@ -159,7 +159,7 @@ def test_enter_ignored_when_screen_empty(qapp, tmp_path):
     QTest.keyClick(w, Qt.Key_Return)
     assert len(rows(fd)) == 1
     w.select_ref(ref_id(s, "turtle_surface"))  # an empty screen is replaced at once
-    assert len(w._screen) == 8 and w.message.isHidden()
+    assert len(w._screen) == 7 and w.message.isHidden()
     QTest.keyClick(w, Qt.Key_Return)
     assert len(rows(fd)) == 2 and rows(fd)[1].active_ref == ref_id(s, "turtle_surface")
 
@@ -305,42 +305,85 @@ def test_stamp_text_hidden_under_pointer(qapp, tmp_path):
     assert rw.stamp_text("turtle_deep") == "TURTLE DEEP"
 
 
+def cell(w):
+    """The reference cell as drawn: (class, sort, caption)."""
+    return w.ref_cell.lines
+
+
 def slots(w):
-    """The strip as drawn: (class, caption, active) per slot widget."""
-    return [(t.cls, t.label_text(), t.active) for t in w._strip_slots.values()]
+    """Every class as the popup lists it: (class, caption, active, sort)."""
+    return [(x.cls, x.caption, x.active, x.sort) for x in w.ref_slots()]
 
 
-def test_strip_has_one_slot_per_class_with_current_reference(qapp, tmp_path):
+def test_reference_cell_is_top_left_and_tiles_fill_the_rest(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)  # 4x2 grid
+    w.show_screen()
+    assert w.grid_layout.itemAtPosition(0, 0).widget() is w.ref_cell
+    assert len(w._tiles) == len(w._screen) == 7  # rows*cols - 1
+    assert w.grid_layout.itemAtPosition(0, 1).widget() is w._tiles[0]
+    assert w.grid_layout.itemAtPosition(1, 3).widget() is w._tiles[6]
+    assert cell(w) == ("turtle", "high", "turtle_deep")
+    assert rw.ACTIVE_OUTLINE in w.ref_cell.styleSheet()  # amber: not a candidate
+    assert not w.ref_cell.pixmap().isNull()
+    QTest.keyClick(w, Qt.Key_Return)
+    assert len(rows(fd)[0].shown) == 7 and rows(fd)[0].sort == "high"
+
+
+def test_reference_cell_is_never_a_candidate(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
-    assert slots(w) == [("turtle", "turtle_deep", True), ("waves", "waves", False)]
-    assert [x.ref_id for x in w.strip_slots()] == [ref_id(s, "turtle_deep"), ref_id(s, "waves")]
+    ids = shown_ids(w)
+    QTest.mouseClick(w.ref_cell, Qt.LeftButton)  # opens the popup, stamps nothing
+    assert isinstance(w._popup, rw._RefPopup) and w.stamps() == {}
+    w._popup.close()
+    QTest.mouseClick(w._tiles[2], Qt.LeftButton, Qt.ShiftModifier)  # no anchor from the cell
+    assert w.stamps() == {ids[2]: "turtle_deep"}
+    QTest.mouseClick(w.ref_cell, Qt.LeftButton, Qt.ShiftModifier)
+    w._popup.close()
+    assert w.stamps() == {ids[2]: "turtle_deep"}
+    w.hover(None)
+    QTest.mouseMove(w.ref_cell)
+    assert w._hover is None
+    QTest.keyClick(w, Qt.Key_U)  # nothing under the pointer is a tile
+    assert w.unsure_ids() == set()
+    QTest.mouseDClick(w.ref_cell, Qt.LeftButton)  # never commits
+    w._close_popup()
+    assert rows(fd) == []
+    QTest.keyClick(w, Qt.Key_Delete)
+    assert w.stamps() == {} and cell(w) == ("turtle", "high", "turtle_deep")
 
 
-def test_slot_click_activates_inactive_class_and_cycles_active_one(qapp, tmp_path):
+def test_popup_rows_turtle_first_with_all_references_seed_and_switch(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
-    w.stamp(0)  # a mark: the screen on view stays through every click
+    assert set(w._ref_pix) == {ref_id(s, "turtle_deep")}  # only the cell's picture so far
+    pop = w.open_ref_popup()
+    assert pop.isVisible() and pop.testAttribute(Qt.WA_DeleteOnClose)
+    assert pop.classes() == ["turtle", "waves"]
+    assert pop.ref_ids("turtle") == [ref_id(s, "turtle_deep"), ref_id(s, "turtle_surface")]
+    assert pop.ref_ids("waves") == [ref_id(s, "waves")]
+    assert pop.seed_ids() == []
+    assert pop.checked_sort("turtle") == "high" and pop.checked_sort("waves") == "look"
+    assert set(w._ref_pix) == {r.id for r in s.refs}  # loaded when the popup first opened
+    QTest.keyClick(pop, Qt.Key_Escape)
+    assert not pop.isVisible() and w._popup is None
+    loaded = dict(w._ref_pix)
+    w.open_ref_popup()
+    assert all(w._ref_pix[k] is v for k, v in loaded.items())  # cached, not loaded again
+    w.show_screen()  # a new screen closes it
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert w.findChildren(rw._RefPopup) == [] and w._popup is None
+
+
+def test_popup_golden_thumb_picks_reference_and_reranks_unmarked_screen(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
     first = shown_ids(w)
-    QTest.mouseClick(w._strip_slots["waves"], Qt.LeftButton)
-    assert s.active_ref().id == ref_id(s, "waves")
-    assert slots(w) == [("turtle", "turtle_deep", False), ("waves", "waves", True)]
-    QTest.mouseClick(w._strip_slots["turtle"], Qt.LeftButton)  # inactive: no cycling
-    assert s.active_ref().id == ref_id(s, "turtle_deep")
-    QTest.mouseClick(w._strip_slots["turtle"], Qt.LeftButton)  # active: next reference
+    pop = w.open_ref_popup()
+    QTest.mouseClick(pop.thumb(ref_id(s, "turtle_surface")), Qt.LeftButton)
+    assert not pop.isVisible() and w._popup is None
     assert s.active_ref().id == ref_id(s, "turtle_surface")
-    assert slots(w) == [("turtle", "turtle_surface", True), ("waves", "waves", False)]
-    QTest.mouseClick(w._strip_slots["turtle"], Qt.LeftButton)  # wraps
-    assert s.active_ref().id == ref_id(s, "turtle_deep")
-    assert shown_ids(w) == first
-
-
-def test_slot_click_without_marks_reranks_screen_at_once(qapp, tmp_path):
-    fd, gd, s, w = build(tmp_path)
-    w.show_screen()
-    first = shown_ids(w)
-    QTest.mouseClick(w._strip_slots["turtle"], Qt.LeftButton)  # -> turtle_surface, re-ranked
-    assert s.active_ref().id == ref_id(s, "turtle_surface")
+    assert cell(w) == ("turtle", "high", "turtle_surface")
     assert shown_ids(w) != first and shown_ids(w) == [c.id for c in s.current_screen()]
     now = shown_ids(w)
     QTest.keyClick(w, Qt.Key_Return)
@@ -348,56 +391,103 @@ def test_slot_click_without_marks_reranks_screen_at_once(qapp, tmp_path):
     assert row.active_ref == ref_id(s, "turtle_surface") and list(row.shown) == now
 
 
-def test_slot_click_with_a_mark_keeps_screen_and_ranks_next(qapp, tmp_path):
+def test_reference_pick_with_a_mark_keeps_screen_and_ranks_next(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
     first = shown_ids(w)
     w.toggle_unsure(2)
-    QTest.mouseClick(w._strip_slots["turtle"], Qt.LeftButton)
+    QTest.mouseClick(w.open_ref_popup().thumb(ref_id(s, "turtle_surface")), Qt.LeftButton)
     assert shown_ids(w) == first and w.unsure_ids() == {first[2]}
-    w.stamp(0)  # stamps after the click use the new label
+    assert cell(w) == ("turtle", "high", "turtle_surface")
+    w.stamp(0)  # stamps after the pick use the new label
     assert w.stamps() == {first[0]: "turtle_surface"}
     QTest.keyClick(w, Qt.Key_Return)
-    assert rows(fd)[0].active_ref == ref_id(s, "turtle_deep")  # ranked before the click
+    assert rows(fd)[0].active_ref == ref_id(s, "turtle_deep")  # ranked before the pick
     QTest.keyClick(w, Qt.Key_Return)
     assert rows(fd)[1].active_ref == ref_id(s, "turtle_surface")
 
 
-def test_seed_sits_in_slot_until_clicked_and_undo_restores(qapp, tmp_path):
+def test_sort_switch_without_marks_reranks_at_once_and_popup_stays(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    first = shown_ids(w)
+    pop = w.open_ref_popup()
+    pop.switch("turtle", "low").click()
+    assert pop.isVisible() and w._popup is pop and pop.checked_sort("turtle") == "low"
+    assert s.active_sort() == "low" and cell(w) == ("turtle", "low", "turtle_deep")
+    assert shown_ids(w) != first and shown_ids(w) == [c.id for c in s.current_screen()]
+    pop.switch("waves", "high").click()  # another class: its sort only
+    assert s.sort_of("waves") == "high" and slots(w)[1][3] == "high"
+    pop.close()
+    QTest.keyClick(w, Qt.Key_Return)
+    assert rows(fd)[0].sort == "low"
+
+
+def test_sort_switch_with_marks_applies_after_enter_and_undo_restores_it(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    first = shown_ids(w)
+    w.stamp(0)
+    pop = w.open_ref_popup()
+    pop.switch("turtle", "low").click()
+    assert pop.isVisible() and shown_ids(w) == first and w.stamps() == {first[0]: "turtle_deep"}
+    assert cell(w) == ("turtle", "low", "turtle_deep")  # the setting the next screen gets
+    pop.close()
+    QTest.keyClick(w, Qt.Key_Return)
+    assert rows(fd)[0].sort == "high" and s.active_sort() == "low" and cell(w)[1] == "low"
+    QTest.keyClick(w, Qt.Key_Z)  # screen 1 back, ranked as it was shown: high again
+    assert s.active_sort() == "high" and cell(w)[1] == "high" and shown_ids(w) == first
+    QTest.keyClick(w, Qt.Key_Return)
+    second = shown_ids(w)
+    w.set_class_sort("turtle", "look")  # no marks on screen 2: re-ranked at once
+    assert shown_ids(w) != second and cell(w)[1] == "look"
+    QTest.keyClick(w, Qt.Key_Return)
+    assert [r.sort for r in rows(fd) if r.undo is None] == ["high", "high", "look"]
+    QTest.keyClick(w, Qt.Key_Z)  # screen 3 back, ranked as it was shown
+    assert s.active_sort() == "look" and cell(w)[1] == "look"
+
+
+def test_seed_shows_in_the_cell_and_popup_and_undo_restores(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
     w.stamp(0)
     w.stamp(1)
     QTest.keyClick(w, Qt.Key_Return)
     seed = s.seed_candidates()["turtle_deep"][0].id
-    assert [x.seed for x in w.strip_slots()] == [seed, None]
-    assert slots(w) == [("turtle", "seed · turtle_deep", True), ("waves", "waves", False)]
+    assert [x.seed for x in w.ref_slots()] == [seed, None]
+    assert cell(w) == ("turtle", "high", "seed · turtle_deep") and w.ref_cell.seed == seed
+    pop = w.open_ref_popup()
+    assert pop.seed_ids() == [seed]
+    pop.close()
     QTest.keyClick(w, Qt.Key_Return)  # no stamps: the seed stays
-    assert slots(w)[0] == ("turtle", "seed · turtle_deep", True)
-    QTest.mouseClick(w._strip_slots["turtle"], Qt.LeftButton)  # next golden reference
-    assert slots(w) == [("turtle", "turtle_surface", True), ("waves", "waves", False)]
+    assert cell(w) == ("turtle", "high", "seed · turtle_deep")
+    QTest.mouseClick(w.open_ref_popup().thumb(ref_id(s, "turtle_surface")), Qt.LeftButton)
+    assert cell(w) == ("turtle", "high", "turtle_surface") and w.ref_cell.seed is None
     assert s.active_ref().id == ref_id(s, "turtle_surface")
     QTest.keyClick(w, Qt.Key_Z)  # takes back screen 2: the seed is back, turtle_deep active
     assert rows(fd)[-1].undo == 2 and s.active_ref().id == ref_id(s, "turtle_deep")
-    assert slots(w) == [("turtle", "seed · turtle_deep", True), ("waves", "waves", False)]
+    assert cell(w) == ("turtle", "high", "seed · turtle_deep")
 
 
-def test_inactive_seed_slot_click_keeps_seed_and_caption_matches_stamp(qapp, tmp_path):
+def test_popup_seed_thumb_activates_class_keeping_its_seed(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
     w.stamp(0)
-    QTest.mouseClick(w._strip_slots["turtle"], Qt.LeftButton)  # mark on: screen stays
+    w.select_ref(ref_id(s, "turtle_surface"))  # mark on: screen stays
     w.stamp(1)  # turtle_surface
     w.select_ref(ref_id(s, "turtle_deep"))  # back to turtle_deep before Enter
     QTest.keyClick(w, Qt.Key_Return)
     seeds = s.seed_candidates()
     assert set(seeds) == {"turtle_deep", "turtle_surface"}
     w.stamp(0)
-    QTest.mouseClick(w._strip_slots["waves"], Qt.LeftButton)
-    QTest.mouseClick(w._strip_slots["turtle"], Qt.LeftButton)  # inactive: active, seed stays
+    w.select_ref(ref_id(s, "waves"))
+    assert cell(w) == ("waves", "look", "waves")
+    pop = w.open_ref_popup()
+    QTest.mouseClick(pop.seed_thumb("turtle"), Qt.LeftButton)
+    assert not pop.isVisible()
     assert s.active_ref().id == ref_id(s, "turtle_deep")
-    assert w.strip_slots()[0].seed == seeds["turtle_deep"][0].id
-    assert slots(w)[0] == ("turtle", "seed · turtle_deep", True)
+    assert w.ref_slots()[0].seed == seeds["turtle_deep"][0].id
+    assert cell(w) == ("turtle", "high", "seed · turtle_deep")
     w.stamp(2)
     assert w.stamps()[shown_ids(w)[2]] == "turtle_deep"  # caption and stamp agree
 
@@ -406,20 +496,42 @@ def test_resume_after_reference_change_with_marks_keeps_seed(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
     w.stamp(0)
-    QTest.mouseClick(w._strip_slots["turtle"], Qt.LeftButton)  # -> turtle_surface, screen stays
+    w.select_ref(ref_id(s, "turtle_surface"))  # screen stays
     w.stamp(1)
     QTest.keyClick(w, Qt.Key_Return)
     QTest.keyClick(w, Qt.Key_Return)  # ranked by turtle_surface; no stamps
-    assert slots(w)[0] == ("turtle", "seed · turtle_surface", True)
+    assert cell(w) == ("turtle", "high", "seed · turtle_surface")
     s2 = ReviewSession(fd, gd, local(tmp_path))
     w2 = make_window(s2)
     w2.grid_area_size = lambda: QSize(800, 400)
     w2.show_screen()
-    assert w2.strip_slots() == w.strip_slots()
-    QTest.keyClick(w2, Qt.Key_Z)  # resumed window: the strip comes from the history
-    QTest.keyClick(w, Qt.Key_Z)   # live window: the strip saved at that screen
-    assert w2.strip_slots() == w.strip_slots()
-    assert slots(w2)[0] == ("turtle", "seed · turtle_surface", True)
+    assert w2.ref_slots() == w.ref_slots()
+    QTest.keyClick(w2, Qt.Key_Z)  # resumed window: the state comes from the history
+    QTest.keyClick(w, Qt.Key_Z)   # live window: the state saved at that screen
+    assert w2.ref_slots() == w.ref_slots()
+    assert cell(w2) == ("turtle", "high", "seed · turtle_surface")
+
+
+def test_resume_restores_sorts_and_matches_live(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    w.set_class_sort("turtle", "low")  # no marks: re-ranked now
+    w.stamp(0)
+    QTest.keyClick(w, Qt.Key_Return)
+    w.select_ref(ref_id(s, "waves"))
+    w.set_class_sort("waves", "high")
+    w.stamp(0)
+    QTest.keyClick(w, Qt.Key_Return)
+    assert [r.sort for r in rows(fd)] == ["low", "high"]
+    s2 = ReviewSession(fd, gd, local(tmp_path))
+    w2 = make_window(s2)
+    w2.grid_area_size = lambda: QSize(800, 400)
+    w2.show_screen()
+    assert shown_ids(w2) == shown_ids(w) and slots(w2) == slots(w)
+    assert {x.cls: x.sort for x in w2.ref_slots()} == {"turtle": "low", "waves": "high"}
+    QTest.keyClick(w2, Qt.Key_Z)
+    QTest.keyClick(w, Qt.Key_Z)
+    assert shown_ids(w2) == shown_ids(w) and slots(w2) == slots(w) and cell(w2) == cell(w)
 
 
 def test_undo_of_seeding_screen_clears_the_seed(qapp, tmp_path):
@@ -427,15 +539,15 @@ def test_undo_of_seeding_screen_clears_the_seed(qapp, tmp_path):
     w.show_screen()
     w.stamp(0)
     QTest.keyClick(w, Qt.Key_Return)
-    assert w.strip_slots()[0].seed is not None
+    assert w.ref_slots()[0].seed is not None
     QTest.keyClick(w, Qt.Key_Z)
-    assert slots(w) == [("turtle", "turtle_deep", True), ("waves", "waves", False)]
+    assert slots(w) == [("turtle", "turtle_deep", True, "high"), ("waves", "waves", False, "look")]
 
 
 def test_resume_after_pre_commit_rerank_matches_live(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
-    QTest.mouseClick(w._strip_slots["waves"], Qt.LeftButton)  # no marks: re-ranked now
+    w.select_ref(ref_id(s, "waves"))  # no marks: re-ranked now
     w.stamp(0)
     QTest.keyClick(w, Qt.Key_Return)
     s2 = ReviewSession(fd, gd, local(tmp_path))
@@ -443,8 +555,29 @@ def test_resume_after_pre_commit_rerank_matches_live(qapp, tmp_path):
     w2.grid_area_size = lambda: QSize(800, 400)
     w2.show_screen()
     assert shown_ids(w2) == shown_ids(w)
-    assert w2.strip_slots() == w.strip_slots() and slots(w2) == slots(w)
-    assert slots(w2)[1] == ("waves", "seed · waves", True)
+    assert w2.ref_slots() == w.ref_slots() and cell(w2) == cell(w)
+    assert cell(w2) == ("waves", "look", "seed · waves")
+
+
+def test_zoom_and_grid_change_keep_the_cell(qapp, tmp_path):
+    fd, gd = flight(tmp_path, 80)
+    area = [QSize(640, 320)]
+    holder = {}
+    s = ReviewSession(fd, gd, local(tmp_path),
+                      tiles_for=lambda: grid_for(holder["w"].grid_area_size().width(),
+                                                 holder["w"].grid_area_size().height())
+                      if "w" in holder else (1, 1))
+    w = make_window(s)
+    holder["w"] = w
+    w.grid_area_size = lambda: area[0]
+    w.show()
+    w.show_screen()
+    area[0] = QSize(1280, 640)
+    w.resize(w.width() + 10, w.height() + 10)
+    assert w.grid_layout.itemAtPosition(0, 0).widget() is w.ref_cell and len(w._tiles) == 31
+    QTest.keyClick(w, Qt.Key_Plus)
+    assert w.grid_layout.itemAtPosition(0, 0).widget() is w.ref_cell
+    assert cell(w) == ("turtle", "high", "turtle_deep")
 
 
 def test_undo_key(qapp, tmp_path):
@@ -550,15 +683,15 @@ def test_grid_follows_resize_until_first_screen_is_decided(qapp, tmp_path):
     w.grid_area_size = lambda: area[0]
     w.show()
     w.show_screen()
-    assert len(s.current_screen()) == 8 and w._grid_cells == (4, 2)
+    assert len(s.current_screen()) == 7 and w._grid_cells == (4, 2)
     area[0] = QSize(1280, 640)  # maximised before the first key
     w.resize(w.width() + 10, w.height() + 10)
-    assert w._grid_cells == (8, 4) and len(w._screen) == 32
+    assert w._grid_cells == (8, 4) and len(w._screen) == 31
     QTest.keyClick(w, Qt.Key_Return)
-    assert rows(fd)[0].grid == (8, 4) and len(rows(fd)[0].shown) == 32
+    assert rows(fd)[0].grid == (8, 4) and len(rows(fd)[0].shown) == 31
     area[0] = QSize(640, 320)  # after the first decision the grid is fixed
     w.resize(w.width() + 10, w.height() + 10)
-    assert w._grid_cells == (8, 4) and len(w._screen) == 32
+    assert w._grid_cells == (8, 4) and len(w._screen) == 31
 
 
 def test_resume_on_too_small_display_blocks_keys(qapp, tmp_path):
@@ -586,7 +719,7 @@ def test_resume_when_display_fits_continues(qapp, tmp_path):
     w2.show_screen()
     # resume restores the active reference of the last logged screen
     assert s2.active_ref().id == ref_id(s, "turtle_deep")
-    assert [t.active for t in w2._strip_slots.values()] == [True, False]
+    assert cell(w2) == ("turtle", "high", "seed · turtle_deep")
     QTest.keyClick(w2, Qt.Key_Return)
     assert len(rows(fd)) == 2
 
@@ -636,7 +769,7 @@ def test_session_runs_to_end_and_shows_summary(qapp, tmp_path):
 
 
 def test_finished_session_on_small_display_shows_summary(qapp, tmp_path):
-    fd, gd, s, w = build(tmp_path, n=8)
+    fd, gd, s, w = build(tmp_path, n=7)
     w.show_screen()
     QTest.keyClick(w, Qt.Key_Return)
     assert s.done

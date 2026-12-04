@@ -16,7 +16,7 @@ from PIL import Image
 from symsorter.outline.frames import FrameResolver
 from symsorter.outline.survey_lists import SurveyLists, flights_from_ids
 from symsorter.review.contract import (
-    GOLDEN_SCHEMA, ContractError, combined, load_embeddings, save_embeddings,
+    GOLDEN_SCHEMA, SORTS, ContractError, combined, load_embeddings, save_embeddings,
 )
 from symsorter.review.crops import CONTEXT_PX, crop_pair
 from symsorter.review.encode import Encoder
@@ -227,7 +227,15 @@ class Golden:
     thumbs: tuple
     score_weight: Optional[float] = None  # ranking weight on detector score; None = session default
     labels: tuple = ()  # per item; item "label" else the class
-    score_ranges: tuple = ()  # per item: None | "auto" | (lo, hi); item, else library, else class default
+    score_ranges: tuple = ()  # per item: None | "auto" | (lo, hi); item, else library, else None
+    sort: str = "high"  # "high" | "low" | "look": manifest "sort", else resolve_sort()
+
+
+def resolve_sort(cls: str, score_weight: Optional[float]) -> str:
+    """Sort of a class whose manifest names none: weight 0 -> look; turtle -> high; else look."""
+    if score_weight == 0:
+        return "look"
+    return "high" if cls == "turtle" else "look"
 
 
 def load_golden(version_dir: Path) -> Golden:
@@ -252,10 +260,13 @@ def load_golden(version_dir: Path) -> Golden:
     sw = m.get("score_weight")
     if sw is not None and not (isinstance(sw, (int, float)) and 0.0 <= sw <= 1.0):
         raise ContractError(f"{version_dir}: score_weight must be a number in [0, 1], got {sw!r}")
+    sort = m.get("sort")
+    if sort is not None and sort not in SORTS:
+        raise ContractError(f"{version_dir}: sort must be one of {SORTS}, got {sort!r}")
     labels = tuple(it.get("label") or cls for it in m["items"])
-    default = None if cls == "turtle" else "auto"
-    lib = _parse_range(m["score_range"], f"{version_dir}") if "score_range" in m else default
+    lib = _parse_range(m["score_range"], f"{version_dir}") if "score_range" in m else None
     ranges = tuple(_parse_range(it["score_range"], f"{version_dir}: item {it['id']}")
                    if "score_range" in it else lib for it in m["items"])
     return Golden(version, cls, encoder, tuple(ids), combined(tight, context), thumbs,
-                  None if sw is None else float(sw), labels, ranges)
+                  None if sw is None else float(sw), labels, ranges,
+                  sort if sort is not None else resolve_sort(cls, sw))

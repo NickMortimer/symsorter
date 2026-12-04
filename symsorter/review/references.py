@@ -26,6 +26,7 @@ class Reference:
     thumb: Path
     score_range: Union[None, str, Tuple[float, float]]
     score_weight: float
+    sort: str = "high"  # the class's sort from its manifest (high | low | look)
 
 
 def is_turtle(ref: Reference) -> bool:
@@ -79,7 +80,7 @@ def load_references(golden_root: Path, versions: Optional[Dict[str, str]] = None
         weight = DEFAULT_SCORE_WEIGHT if g.score_weight is None else g.score_weight
         for i, gid in enumerate(g.ids):
             refs.append(Reference(gid, cls, g.labels[i], g.version, g.emb[i], g.thumbs[i],
-                                  g.score_ranges[i], weight))
+                                  g.score_ranges[i], weight, g.sort))
     return refs, used
 
 
@@ -104,8 +105,8 @@ def resolve_range(ref: Reference, emb: np.ndarray, scores: np.ndarray, k: int = 
 
 def ref_specs(refs: List[Reference], emb: np.ndarray, scores: np.ndarray) -> List[RefSpec]:
     """Engine reference specs for these candidates (score ranges resolved against them)."""
-    return [RefSpec(r.id, r.label, r.emb, resolve_range(r, emb, scores), r.score_weight)
-            for r in refs]
+    return [RefSpec(r.id, r.label, r.emb, resolve_range(r, emb, scores), r.score_weight,
+                    r.cls, r.sort) for r in refs]
 
 
 def check_encoders(candidates_encoder: str, emb_encoder: str, golden_root: Path,

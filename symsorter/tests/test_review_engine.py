@@ -341,3 +341,117 @@ def test_rerank_ranks_the_screen_on_view_by_the_active_reference():
     assert now != first and now[0] in {"c1", "c2"}
     r = e.commit({})
     assert r.active_ref == "w" and r.shown == tuple(now)
+
+
+# --- sort per class: high / low / look --------------------------------------------------------
+
+def _sort_case():
+    """c0..c4 scored, c5..c6 unscored; sim to the reference falls from c6 down to c0."""
+    emb = np.stack([_vec(1, k) for k in (6, 5, 4, 3, 2, 1, 0.5)])
+    scores = [0.9, 0.7, 0.5, 0.3, 0.1, None, None]
+    return emb, scores
+
+
+def _blend(scores, emb, r, w, invert):
+    top = [k for k, v in enumerate(scores) if v is not None]
+    key = np.array([-np.inf if v is None else v for v in scores])
+    pct = rankdata(key, method="average") / len(scores)
+    sim = emb @ r
+    sp = rankdata(sim[top], method="average") / len(top)
+    sc = 1 - pct[top] if invert else pct[top]
+    rank = w * sc + (1 - w) * sp
+    return [f"c{top[k]}" for k in np.argsort(-rank, kind="stable")]
+
+
+def test_sort_high_low_and_look_rank_as_specified():
+    emb, scores = _sort_case()
+    r = _vec(1)
+    for sort, w in (("high", 0.8), ("low", 0.8), ("high", 0.3), ("low", 0.3)):
+        e = engine(scores=scores, emb=emb, tiles=7,
+                   refs=[ref("t", "turtle_deep", weight=w, emb=r, cls="turtle", sort=sort)])
+        exp = _blend(scores, emb, r, w, sort == "low") + ["c6", "c5"]  # unscored last, by sim
+        assert e.current_screen() == exp, (sort, w)
+    e = engine(scores=scores, emb=emb, tiles=7,
+               refs=[ref("t", "turtle_deep", emb=r, cls="turtle", sort="low")])
+    assert e.current_screen()[0] == "c4"  # lowest score first at the default weight
+    e = engine(scores=scores, emb=emb, tiles=7,
+               refs=[ref("w", "waves", weight=0.8, emb=r, cls="waves", sort="look")])
+    # look: sim alone over every eligible group, scored and unscored together
+    assert e.current_screen() == ["c6", "c5", "c4", "c3", "c2", "c1", "c0"]
+
+
+def test_look_mixes_unscored_by_sim_and_keeps_score_range():
+    emb = np.stack([_vec(1, 3), _vec(1), _vec(1, 1), _vec(1, 2)])
+    e = engine(scores=[0.9, None, 0.5, 0.2], emb=emb, tiles=4,
+               refs=[ref("w", "waves", emb=_vec(1), cls="waves", sort="look")])
+    assert e.current_screen() == ["c1", "c2", "c3", "c0"]  # unscored c1 is closest: first
+    e = engine(scores=[0.9, None, 0.5, 0.2], emb=emb, tiles=4,
+               refs=[ref("w", "waves", (0.3, 1.0), emb=_vec(1), cls="waves", sort="look")])
+    assert e.current_screen() == ["c2", "c0"]  # the range still filters (NaN is outside)
+
+
+def test_set_sort_applies_to_every_reference_of_the_class_after_rerank():
+    emb, scores = _sort_case()
+    refs = [ref("d", "turtle_deep", emb=_vec(1), cls="turtle"),
+            ref("s", "turtle_surface", emb=_vec(1), cls="turtle"),
+            ref("w", "waves", emb=_vec(1), cls="waves", sort="look")]
+    e = engine(scores=scores, emb=emb, tiles=7, refs=refs)
+    assert e.sort_of("turtle") == "high" and e.sort_of("waves") == "look"
+    first = e.current_screen()
+    e.set_sort("turtle", "look")
+    assert e.current_screen() == first  # the screen on view stays until rerank()
+    assert e.active_sort == "look"
+    e.rerank()
+    assert e.current_screen() == ["c6", "c5", "c4", "c3", "c2", "c1", "c0"]
+    e.set_active("s")
+    e.rerank()
+    assert e.current_screen() == ["c6", "c5", "c4", "c3", "c2", "c1", "c0"]
+    with pytest.raises(ValueError):
+        e.set_sort("turtle", "sideways")
+    with pytest.raises(ValueError):
+        e.set_sort("nope", "high")
+
+
+def test_commit_logs_the_sort_that_ranked_the_screen_and_undo_restores_it():
+    emb, scores = _sort_case()
+    e = engine(scores=scores, emb=emb, tiles=2,
+               refs=[ref("d", "turtle_deep", emb=_vec(1), cls="turtle")])
+    shown = e.current_screen()
+    e.set_sort("turtle", "low")  # marks on: pending until Enter
+    r1 = e.commit({})
+    assert r1.sort == "high" and tuple(shown) == r1.shown
+    r2 = e.commit({})
+    assert r2.sort == "low"
+    e.set_sort("turtle", "look")
+    assert e.undo() == 2 and e.sort_of("turtle") == "low"  # back as it was shown
+    assert e.current_screen() == list(r2.shown)
+
+
+def test_apply_sets_the_sort_from_the_row_and_old_rows_keep_it():
+    emb, scores = _sort_case()
+
+    def mk():
+        return engine(scores=scores + [0.6] * 6, emb=np.concatenate([emb, emb[:6]]), tiles=2,
+                      refs=[ref("d", "turtle_deep", emb=_vec(1), cls="turtle")])
+    a = mk()
+    rows = [_row(a.commit({}))]
+    a.set_sort("turtle", "low")
+    a.rerank()
+    rows.append(_row(a.commit({}), sort="low"))
+    a.current_screen()  # on view (the window shows it at once), then a pending change
+    a.set_sort("turtle", "look")
+    rows.append(_row(a.commit({}), sort="high"))  # pending change: ranked by "low"
+    b = mk()
+    with pytest.raises(ContractError):
+        for r in rows:
+            b.apply(r)
+    assert b.screen_no == 3 and b.sort_of("turtle") == "low"  # failed row left no trace
+    b = mk()
+    rows[2] = _row(a.history[2], sort="low")
+    for r in rows:
+        b.apply(r)
+    assert [h.shown for h in b.history] == [h.shown for h in a.history]
+    assert [h.sort for h in b.history] == ["high", "low", "low"] and b.sort_of("turtle") == "low"
+    c = mk()
+    c.apply(_row(a.history[0], sort=None))  # an old row: no sort, manifest default kept
+    assert c.sort_of("turtle") == "high"

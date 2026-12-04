@@ -8,7 +8,7 @@ from typing import Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 from scipy.stats import rankdata
 
-from .contract import ContractError, DecisionRow
+from .contract import SORTS, ContractError, DecisionRow
 
 BLEND = 0.8
 REJECTED = "rejected"
@@ -22,6 +22,8 @@ class RefSpec:
     emb: np.ndarray
     score_range: Optional[Tuple[float, float]]
     weight: float
+    cls: str = ""         # golden class: the sort is set per class
+    sort: str = "high"    # the class's starting sort (high | low | look)
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,7 @@ class ScreenResult:
     single_rejects: Tuple[str, ...]
     carried: Dict[str, str]
     seeds_added: Dict[str, str]
+    sort: str = "high"
 
 
 class ReviewEngine:
@@ -44,7 +47,10 @@ class ReviewEngine:
     highest-score undecided sighting. A candidate without a score (None/NaN) is picked last
     within its group and is outside every score range; groups whose shown sighting has no score
     come after every scored group on a screen, ordered among themselves by similarity alone.
-    The blended rank (score_pct and sim_pct) is computed over the scored eligible groups."""
+    The blended rank (score_pct and sim_pct) is computed over the scored eligible groups.
+    Each golden class has a sort: "high" blends w*score_pct + (1-w)*sim_pct, "low" blends
+    w*(1-score_pct) + (1-w)*sim_pct (unscored last in both), "look" ranks every eligible group,
+    scored or not, by similarity alone."""
 
     def __init__(self, ids: Sequence[str], scores: Sequence[Optional[float]], emb: np.ndarray,
                  groups: Sequence[Optional[str]], refs: Sequence[RefSpec], tiles: int, active: str):
@@ -59,9 +65,13 @@ class ReviewEngine:
         if not refs:
             raise ValueError("no references")
         self._refs: Dict[str, RefSpec] = {}
+        self._sort: Dict[str, str] = {}  # class -> sort
         for r in refs:
             if r.id in self._refs:
                 raise ValueError(f"duplicate reference id {r.id!r}")
+            if r.sort not in SORTS:
+                raise ValueError(f"reference {r.id!r}: sort must be one of {SORTS}, got {r.sort!r}")
+            self._sort.setdefault(r.cls, r.sort)
             if np.shape(r.emb) != (emb.shape[1],):
                 raise ValueError(f"reference {r.id!r}: embedding width differs from candidates")
             self._refs[r.id] = r
@@ -103,7 +113,7 @@ class ReviewEngine:
         self._seed_sim: Dict[str, np.ndarray] = {}
         self._history: List[ScreenResult] = []
         self._screen_no = 1
-        self._cache: Optional[Tuple[List[int], str]] = None
+        self._cache: Optional[Tuple[List[int], str, str]] = None  # (tiles, ref id, sort)
         self._snapshot = None
         self._prev_snapshot = None
 
@@ -155,6 +165,24 @@ class ReviewEngine:
             raise ValueError(f"unknown reference {ref_id!r}")
         self._active = ref_id
 
+    @property
+    def active_sort(self) -> str:
+        return self._sort[self._refs[self._active].cls]
+
+    def sort_of(self, cls: str) -> str:
+        if cls not in self._sort:
+            raise ValueError(f"unknown class {cls!r}")
+        return self._sort[cls]
+
+    def set_sort(self, cls: str, sort: str) -> None:
+        """Rank the next screen of every reference of this class by this sort; the screen
+        on view stays (rerank() to rank it again)."""
+        if cls not in self._sort:
+            raise ValueError(f"unknown class {cls!r}")
+        if sort not in SORTS:
+            raise ValueError(f"sort must be one of {SORTS}, got {sort!r}")
+        self._sort[cls] = sort
+
     def rerank(self) -> None:
         """Drop the screen on view so current_screen() ranks it again by the active reference.
         Only for a screen nothing has been decided on; it leaves no trace in the history."""
@@ -178,32 +206,36 @@ class ReviewEngine:
         m = m[~self._decided[m]]
         return int(m[np.argmax(self._key[m])]) if len(m) else -1
 
-    def _screen(self) -> Tuple[List[int], str]:
+    def _screen(self) -> Tuple[List[int], str, str]:
         if self._cache is not None:
             return self._cache
         ref = self._refs[self._active]
+        sort = self._sort[ref.cls]
         shown = np.sort(self._shown[self._shown >= 0])
         if ref.score_range is not None:
             lo, hi = ref.score_range
             sc = self._score[shown]
             shown = shown[(sc >= lo) & (sc <= hi)]  # NaN compares False: outside every range
         if len(shown) == 0:
-            return [], ref.id  # not cached: another reference may find groups
+            return [], ref.id, sort  # not cached: another reference may find groups
         sim = self._ref_sim[ref.id]
         if ref.label in self._seed_sim:
             sim = np.maximum(sim, self._seed_sim[ref.label])
-        scored = ~np.isnan(self._score[shown])
-        top, rest = shown[scored], shown[~scored]
-        w = float(ref.weight)
-        order = []
-        if len(top):
-            rank = (w * self._score_pct[top]
-                    + (1 - w) * rankdata(sim[top], method="average") / len(top))
-            order += list(top[np.argsort(-rank, kind="stable")])
-        # unscored groups always come after every scored one, ordered by sim alone
-        order += list(rest[np.argsort(-sim[rest], kind="stable")])
+        if sort == "look":  # similarity alone, scored and unscored together
+            order = list(shown[np.argsort(-sim[shown], kind="stable")])
+        else:
+            scored = ~np.isnan(self._score[shown])
+            top, rest = shown[scored], shown[~scored]
+            w = float(ref.weight)
+            order = []
+            if len(top):
+                pct = self._score_pct[top] if sort == "high" else 1 - self._score_pct[top]
+                rank = w * pct + (1 - w) * rankdata(sim[top], method="average") / len(top)
+                order += list(top[np.argsort(-rank, kind="stable")])
+            # unscored groups come after every scored one, ordered by sim alone
+            order += list(rest[np.argsort(-sim[rest], kind="stable")])
         idx = [int(k) for k in order[: self._tiles]]
-        self._cache = (idx, ref.id)
+        self._cache = (idx, ref.id, sort)
         return self._cache
 
     def current_screen(self) -> List[str]:
@@ -213,7 +245,7 @@ class ReviewEngine:
 
     def commit(self, labels: Mapping[str, str], unsure: Collection[str] = (),
                single_rejects: Collection[str] = ()) -> ScreenResult:
-        idx, ref_id = self._screen()
+        idx, ref_id, sort = self._screen()
         if not idx:
             raise ValueError("no tiles on screen for the active reference")
         shown = tuple(self._ids[k] for k in idx)
@@ -284,7 +316,7 @@ class ReviewEngine:
 
         res = ScreenResult(self._screen_no, ref.id, ref.score_range, float(ref.weight), shown,
                            res_labels, tuple(i for i in shown if i in unsure), tuple(rejects),
-                           carried, seeds_added)
+                           carried, seeds_added, sort)
         self._history.append(res)
         self._screen_no += 1
         self._cache = None
@@ -302,7 +334,8 @@ class ReviewEngine:
         self._prev_snapshot = None
 
     def undo(self) -> Optional[int]:
-        """Take back the last screen; it comes back ranked by the reference it was shown with."""
+        """Take back the last screen; it comes back ranked by the reference and sort it was
+        shown with."""
         if self._snapshot is None or not self._history:
             return None
         self._decided, self._shown, self._seeds, self._seed_sim = self._snapshot
@@ -310,6 +343,7 @@ class ReviewEngine:
         last = self._history.pop()
         self._screen_no = last.screen
         self._active = last.active_ref
+        self._sort[self._refs[last.active_ref].cls] = last.sort
         self._cache = None
         return last.screen
 
@@ -325,11 +359,14 @@ class ReviewEngine:
             raise ContractError(f"row is screen {row.screen}, engine is at screen {self._screen_no}")
         if row.active_ref not in self._refs:
             raise ContractError(f"screen {row.screen}: unknown reference {row.active_ref!r}")
-        prev_active, prev_cache = self._active, self._cache
+        cls = self._refs[row.active_ref].cls
+        prev_active, prev_cache, prev_sort = self._active, self._cache, self._sort[cls]
         self._active, self._cache = row.active_ref, None
+        if row.sort is not None:  # an old row without a sort keeps the class's sort
+            self._sort[cls] = row.sort
 
         def fail(msg: str) -> None:
-            self._active, self._cache = prev_active, prev_cache
+            self._active, self._cache, self._sort[cls] = prev_active, prev_cache, prev_sort
             raise ContractError(f"screen {row.screen}: {msg}")
 
         if tuple(row.shown) != tuple(self.current_screen()):

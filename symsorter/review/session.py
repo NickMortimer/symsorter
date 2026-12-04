@@ -22,6 +22,7 @@ from symsorter.review.references import (
 from symsorter.slices.session import LocalSettings, load_local, save_local
 
 REVIEW_LOCAL = "review.local.json"
+REF_CELLS = 1  # the grid's top-left cell shows the active reference, not a candidate
 OVERLAP_RADIUS_M = 15.0
 
 
@@ -64,7 +65,7 @@ class ReviewSession:
         if first is not None and first.candidates_version != self.candidates.version:
             raise ContractError("candidates changed since this session started")
         # a started log pins the golden versions it began with (FileNotFoundError if one is gone)
-        # the strip is the logged classes only; a class added since is not even read
+        # the references are the logged classes only; a class added since is not even read
         self.refs, self.golden_versions = load_references(
             self.golden_root, first.golden_versions if first else None,
             pinned_only=first is not None)
@@ -79,6 +80,7 @@ class ReviewSession:
         self._specs = ref_specs(self.refs, self._emb, scores)
         turtle = [r for r in self.refs if is_turtle(r)]
         self._active_id: str = (turtle or self.refs)[0].id
+        self._sorts: Dict[str, str] = {}  # sorts set before the engine exists / across rebuilds
         self._prov: Optional[Tuple[int, int]] = None
         if first is not None:
             self.grid = first.grid
@@ -114,10 +116,13 @@ class ReviewSession:
 
     def _make_engine(self, grid: Tuple[int, int]) -> ReviewEngine:
         cols, rws = grid
-        return ReviewEngine([c.id for c in self.candidates.items],
-                            [c.score for c in self.candidates.items], self._emb,
-                            [c.group for c in self.candidates.items], self._specs,
-                            cols * rws, self._active_id)
+        eng = ReviewEngine([c.id for c in self.candidates.items],
+                           [c.score for c in self.candidates.items], self._emb,
+                           [c.group for c in self.candidates.items], self._specs,
+                           max(1, cols * rws - REF_CELLS), self._active_id)
+        for cls, sort in self._sorts.items():
+            eng.set_sort(cls, sort)
+        return eng
 
     def _need_engine(self) -> ReviewEngine:
         if self.engine is None:
@@ -151,6 +156,27 @@ class ReviewSession:
             if now:
                 self.engine.rerank()
         self._active_id = ref_id
+
+    def sort_of(self, cls: str) -> str:
+        if self.engine is not None:
+            return self.engine.sort_of(cls)
+        if cls in self._sorts:
+            return self._sorts[cls]
+        return next(r.sort for r in self.refs if r.cls == cls)
+
+    def active_sort(self) -> str:
+        return self.sort_of(self.active_ref().cls)
+
+    def set_sort(self, cls: str, sort: str, now: bool = False) -> None:
+        """Rank this class's next screens by ``sort`` (high | low | look); the screen on view
+        stays. With ``now`` the screen on view is ranked again (for a screen with no marks)."""
+        if not any(r.cls == cls for r in self.refs):
+            raise ValueError(f"unknown class {cls!r}")
+        if self.engine is not None:
+            self.engine.set_sort(cls, sort)
+            if now:
+                self.engine.rerank()
+        self._sorts[cls] = sort
 
     def current_screen(self) -> List[Candidate]:
         if not self._started and self.grid is None and self._tiles_for is not None:
@@ -190,7 +216,7 @@ class ReviewSession:
             reviewer=self.local.reviewer, time=_now(), screen=res.screen, key="Enter",
             active_ref=res.active_ref, active_range=res.active_range, shown=res.shown,
             labels=res.labels, unsure=res.unsure, single_rejects=res.single_rejects,
-            carried=res.carried, seeds_added=res.seeds_added, zoom=self.zoom)
+            carried=res.carried, seeds_added=res.seeds_added, zoom=self.zoom, sort=res.sort)
         try:
             append_decision(self.log_path, row)
         except BaseException:
@@ -212,7 +238,8 @@ class ReviewSession:
             golden_versions=dict(self.golden_versions), blend=float(ref.score_weight),
             grid=self.grid, reviewer=self.local.reviewer, time=_now(), screen=n, key="Z",
             active_ref=ref.id, active_range=None, shown=(), labels={}, unsure=(),
-            single_rejects=(), carried={}, seeds_added={}, zoom=self.zoom, undo=n)
+            single_rejects=(), carried={}, seeds_added={}, zoom=self.zoom, undo=n,
+            sort=self.active_sort())
         append_decision(self.log_path, row)  # logged first: a failed write leaves the screen done
         eng.undo()
         self._rows.pop()

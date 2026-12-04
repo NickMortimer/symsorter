@@ -20,6 +20,8 @@ CANDIDATES_SCHEMA = "symsorter.review_candidates/1"
 DECISIONS_SCHEMA = "symsorter.review_decisions/2"
 DECISIONS_SCHEMA_V1 = "symsorter.review_decisions/1"
 GOLDEN_SCHEMA = "symsorter.review_golden/1"
+# how a golden class ranks its screens: detector score high first, low first, or similarity only
+SORTS = ("high", "low", "look")
 
 Box = Tuple[float, float, float, float]
 
@@ -182,6 +184,7 @@ class DecisionRow:
     seeds_added: Dict[str, str]
     zoom: Optional[int]
     undo: Optional[int] = None
+    sort: Optional[str] = None  # the sort that ranked this screen; None (old rows) = manifest's
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -195,7 +198,7 @@ class DecisionRow:
             "shown": list(self.shown), "labels": dict(self.labels),
             "unsure": list(self.unsure), "single_rejects": list(self.single_rejects),
             "carried": dict(self.carried), "seeds_added": dict(self.seeds_added),
-            "zoom": self.zoom, "undo": self.undo,
+            "zoom": self.zoom, "undo": self.undo, "sort": self.sort,
         }
 
     @staticmethod
@@ -206,6 +209,9 @@ class DecisionRow:
                                 "move the old <class>/ folders aside and start again")
         if schema != DECISIONS_SCHEMA:
             raise ContractError(f"unknown schema {schema!r}, expected {DECISIONS_SCHEMA!r}")
+        sort = d.get("sort")
+        if sort is not None and sort not in SORTS:
+            raise ContractError(f"sort must be one of {SORTS} or absent, got {sort!r}")
         try:
             ar = d["active_range"]
             return DecisionRow(
@@ -218,6 +224,7 @@ class DecisionRow:
                 shown=tuple(d["shown"]), labels=dict(d["labels"]), unsure=tuple(d["unsure"]),
                 single_rejects=tuple(d["single_rejects"]), carried=dict(d["carried"]),
                 seeds_added=dict(d["seeds_added"]), zoom=d.get("zoom"), undo=d.get("undo"),
+                sort=sort,
             )
         except (KeyError, TypeError, ValueError, IndexError) as e:
             raise ContractError(f"malformed decision row ({e!r})") from e
