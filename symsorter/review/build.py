@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import dataclasses
 import json
 import shutil
 from pathlib import Path
@@ -11,6 +12,8 @@ from symsorter.outline.frames import FrameResolver
 from symsorter.outline.survey_lists import SurveyLists, flights_from_ids, read_id_list
 from symsorter.review.contract import Candidate, Candidates, make_id, save_embeddings, write_candidates
 from symsorter.review.encode import Encoder, encode_frames_chunked
+from symsorter.review.grouping import Look, flight_lines, group_looks
+from symsorter.review.pose import project, read_pose_csv
 
 Frames = List[Tuple[Path, List[Candidate]]]
 
@@ -104,6 +107,39 @@ def _archive(out_dir: Path) -> None:
             shutil.move(str(d), dest / d.name)
 
 
+def _apply_pose(items: List[Candidate], pose: Path, gate: float, max_gap: int):
+    """Fill e, n, line, frame_index and group from a pose CSV. Returns (items, grouping dict).
+
+    Candidates on frames without a pose row, or whose box centre projects at/above the horizon,
+    get their own group ``nopose#<id>``."""
+    poses = read_pose_csv(pose)
+    lines = flight_lines(poses)
+    looks, xy = [], {}
+    for c in items:
+        p = poses.get(c.frame_stem)
+        if p is None:
+            continue
+        try:
+            xy[c.id] = project(p, (c.box[0] + c.box[2]) / 2, (c.box[1] + c.box[3]) / 2)
+        except ValueError:
+            continue
+        looks.append(Look(c.id, c.frame_stem, xy[c.id][0], xy[c.id][1], c.score or 0.0))
+    groups = group_looks(looks, lines, gate, max_gap)
+    out = []
+    for c in items:
+        if c.id in groups:
+            _, line, no = lines[c.frame_stem]
+            out.append(dataclasses.replace(c, e=xy[c.id][0], n=xy[c.id][1], line=line,
+                                           frame_index=no, group=groups[c.id]))
+        else:
+            out.append(dataclasses.replace(c, group=f"nopose#{c.id}"))
+    no_pose_frames = len({c.frame_stem for c in items if c.frame_stem not in poses})
+    grouping = {"method": "link", "gate_m": gate, "max_gap": max_gap,
+                "pose_sha256": hashlib.sha256(Path(pose).read_bytes()).hexdigest(),
+                "no_pose_frames": no_pose_frames}
+    return out, grouping
+
+
 def _fingerprint(groups, encoder_name: str) -> str:
     h = hashlib.sha256()
     h.update(encoder_name.encode())
@@ -115,7 +151,8 @@ def _fingerprint(groups, encoder_name: str) -> str:
 def build_flight(dets: Path, out_dir: Path, flight: str, encoder: Encoder, *, sealed: Path,
                  survey_id: Optional[str] = None, floor: float = 0.2, detector: str = "",
                  weights: str = "", extras: Optional[Path] = None,
-                 new_version: bool = False, survey_roots: Sequence[Path] = ()) -> Candidates:
+                 new_version: bool = False, survey_roots: Sequence[Path] = (), pose: Optional[Path] = None,
+                 gate: float = 4.0, max_gap: int = 1) -> Candidates:
     out_dir = Path(out_dir)
     _refuse_sealed(Path(sealed), flight, survey_id)
     frames = read_detections(Path(dets), floor)
@@ -130,6 +167,9 @@ def build_flight(dets: Path, out_dir: Path, flight: str, encoder: Encoder, *, se
         _archive(out_dir)
 
     items = [c for _, cs in frames for c in cs]
+    grouping = None
+    if pose is not None:
+        items, grouping = _apply_pose(items, Path(pose), gate, max_gap)
     groups = [(p, [(c.id, c.box) for c in cs]) for p, cs in frames]
 
     work = out_dir / "_work"
@@ -145,6 +185,6 @@ def build_flight(dets: Path, out_dir: Path, flight: str, encoder: Encoder, *, se
     assert ids == [c.id for c in items]
     cands = write_candidates(out_dir / "candidates.json", Candidates(
         flight=flight, survey_id=survey_id or flight, detector=detector, weights=weights,
-        score_floor=floor, encoder=encoder.name, items=tuple(items)))
+        score_floor=floor, encoder=encoder.name, items=tuple(items), grouping=grouping))
     save_embeddings(out_dir / "embeddings.npz", ids, tight, context, encoder.name)
     return cands

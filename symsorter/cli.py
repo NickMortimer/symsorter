@@ -541,6 +541,9 @@ def review_build(
     weights: str = typer.Option("", "--weights", help="Detector weights path"),
     new_version: bool = typer.Option(False, "--new-version", help="Archive existing reviewed output to old_v<N>"),
     survey_root: List[Path] = typer.Option([], "--survey-root", help="Survey root to find frames in by stem, folders named for the flight only (repeatable)"),
+    pose: Optional[Path] = typer.Option(None, "--pose", help="Pose CSV: fills ground position, line, frame index and groups"),
+    gate: float = typer.Option(4.0, "--gate", help="Grouping gate in metres (with --pose)"),
+    max_gap: int = typer.Option(1, "--max-gap", help="Photos a sighting may skip and still link (with --pose)"),
 ):
     """Build review candidates and embeddings for one flight."""
     from .review.build import build_flight
@@ -548,7 +551,8 @@ def review_build(
     try:
         c = build_flight(dets, out, flight, DinoEncoder(), sealed=sealed, survey_id=survey_id,
                          floor=floor, detector=detector, weights=weights, extras=extras,
-                         new_version=new_version, survey_roots=list(survey_root))
+                         new_version=new_version, survey_roots=list(survey_root),
+                         pose=pose, gate=gate, max_gap=max_gap)
     except (ValueError, FileExistsError) as exc:
         typer.echo(f"review-build: {exc}", err=True)
         raise typer.Exit(1)

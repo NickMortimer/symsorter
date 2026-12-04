@@ -200,3 +200,60 @@ def test_cli_review_build_reports_unresolved_frames(tmp_path):
                                    "--survey-root", str(tmp_path)])
     assert res.exit_code == 1 and "1 frames not found" in res.output and "gone" in res.output
     assert not (tmp_path / "out").exists()
+
+
+def _pose_flight(tmp_path, drop=None):
+    from symsorter.tests.review_fixtures import synthetic_line
+    poses, _ = synthetic_line(3)
+    rows = ["image,easting,northing,h,yaw,tilt,roll,fx,fy,cx,cy,time"]
+    for s, p in poses.items():
+        if s != drop:
+            rows.append(f"{s}.jpg,{p.easting},{p.northing},{p.h},{p.yaw},{p.tilt},{p.roll},"
+                        f"{p.fx},{p.fy},{p.cx},{p.cy},{p.time}")
+    pose_csv = tmp_path / "pose.csv"
+    pose_csv.write_text("\n".join(rows) + "\n")
+    # two fixed ground points, seen in every frame at pixel centres via the inverse nadir mapping
+    dets = tmp_path / "dets.jsonl"
+    with open(dets, "w") as f:
+        for s, p in poses.items():
+            fr = tmp_path / "F1" / f"{s}.jpg"
+            fr.parent.mkdir(exist_ok=True)
+            Image.new("RGB", (1000, 800), (40,) * 3).save(fr)
+            boxes = []
+            for k, (oe, on) in enumerate(((0.0, 0.0), (6.0, 0.0))):
+                u = p.cx + p.fx * (oe - p.easting) / p.h
+                v = p.cy - p.fy * (on - p.northing) / p.h
+                boxes.append([u - 20, v - 20, u + 20, v + 20, 0.9 - 0.1 * k])
+            f.write(json.dumps({"frame": str(fr), "dets": boxes}) + "\n")
+    sealed = tmp_path / "sealed.txt"
+    sealed.write_text("")
+    return dets, sealed, pose_csv
+
+
+def test_build_with_pose_writes_groups(tmp_path):
+    dets, sealed, pose_csv = _pose_flight(tmp_path)
+    c = build_flight(dets, tmp_path / "out", "F1", FakeEncoder(), sealed=sealed, pose=pose_csv)
+    members = {}
+    for i in c.items:
+        assert i.e is not None and i.line is not None and i.frame_index is not None
+        members.setdefault(i.group, []).append(i.frame_stem)
+    assert len(members) == 2 and all(len(v) == 3 for v in members.values())
+    assert c.grouping["no_pose_frames"] == 0 and c.grouping["method"] == "link"
+    assert len(c.grouping["pose_sha256"]) == 64
+    assert load_candidates(tmp_path / "out" / "candidates.json").grouping == c.grouping
+
+
+def test_build_with_pose_missing_row_gets_nopose_groups(tmp_path):
+    dets, sealed, pose_csv = _pose_flight(tmp_path, drop="p1")
+    c = build_flight(dets, tmp_path / "out", "F1", FakeEncoder(), sealed=sealed, pose=pose_csv)
+    nop = [i for i in c.items if i.frame_stem == "p1"]
+    assert len(nop) == 2 and all(i.group == f"nopose#{i.id}" and i.e is None for i in nop)
+    assert c.grouping["no_pose_frames"] == 1
+    assert len({i.group for i in c.items if i.frame_stem != "p1"}) == 2
+
+
+def test_build_without_pose_has_no_group_fields(tmp_path):
+    _, dets, sealed = _setup(tmp_path)
+    c = build_flight(dets, tmp_path / "out", "F1", FakeEncoder(), sealed=sealed)
+    raw = json.loads((tmp_path / "out" / "candidates.json").read_text())
+    assert c.grouping is None and "grouping" not in raw and all("group" not in i for i in raw["items"])
