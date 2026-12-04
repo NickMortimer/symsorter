@@ -1,6 +1,8 @@
 import csv
 import json
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -181,3 +183,13 @@ def test_finalise_reads_grid_written_classifications(tmp_path):
     with pytest.warns(UserWarning):
         v = finalise(sl, tmp_path / "lib")
     assert sorted(f"thumbs/{p.name}" for p in load_golden(v).thumbs) == names
+
+
+def test_finalise_writes_label_per_picked_item(tmp_path):
+    _, sl = _run(tmp_path, k=3)
+    _pick(sl, [0, 1])
+    first = Path(_items(sl)[0]["thumb"]).name
+    with pytest.warns(UserWarning):
+        v = finalise(sl, tmp_path / "lib", labels={first: "turtle_deep"})
+    g = load_golden(v)
+    assert g.labels == ("turtle_deep", "turtle")

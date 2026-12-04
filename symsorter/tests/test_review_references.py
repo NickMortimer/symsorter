@@ -1,0 +1,62 @@
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from symsorter.review.contract import ContractError
+from symsorter.review.golden import load_golden
+from symsorter.review.references import Reference, load_references, resolve_range
+from symsorter.tests.review_fixtures import make_lib, unit
+
+
+def test_load_references_labels_ranges_and_order(tmp_path):
+    make_lib(tmp_path, "turtle", "v1", items=[{"label": "turtle_deep"}, {"label": "turtle_surface"}])
+    make_lib(tmp_path, "waves", "v1", items=[{}], score_range="auto")
+    make_lib(tmp_path, "waves", "v2", items=[{}, {}], score_range=[0.2, 0.4])
+    refs, used = load_references(tmp_path / "golden")
+    assert [r.label for r in refs] == ["turtle_deep", "turtle_surface", "waves", "waves"]
+    assert used == {"turtle": "v1", "waves": "v2"}
+    assert refs[0].score_range is None and refs[2].score_range == (0.2, 0.4)
+    refs1, _ = load_references(tmp_path / "golden", {"turtle": "v1", "waves": "v1"})
+    assert refs1[2].score_range == "auto"
+    with pytest.raises(FileNotFoundError, match="v9"):
+        load_references(tmp_path / "golden", {"turtle": "v9"})
+
+
+def test_defaults_item_override_weight_and_newest_numeric(tmp_path):
+    make_lib(tmp_path, "glare", "v2", items=[{}, {"score_range": None}, {"score_range": [0, 1]}])
+    make_lib(tmp_path, "glare", "v10", items=[{}], score_weight=0.5)
+    make_lib(tmp_path, "turtle", "v1", items=[{}, {"score_range": "auto"}])
+    refs, used = load_references(tmp_path / "golden")
+    assert used["glare"] == "v10"  # numeric, not lexical
+    assert [r.cls for r in refs] == ["turtle", "turtle", "glare"]
+    assert [r.score_range for r in refs] == [None, "auto", "auto"]
+    assert [r.score_weight for r in refs] == [0.8, 0.8, 0.5]
+    assert [r.label for r in refs] == ["turtle", "turtle", "glare"]
+    refs2, _ = load_references(tmp_path / "golden", {"glare": "v2"})
+    assert [r.score_range for r in refs2 if r.cls == "glare"] == ["auto", None, (0.0, 1.0)]
+
+
+def test_bad_score_range_rejected(tmp_path):
+    vdir = make_lib(tmp_path, "waves", "v1", items=[{}], score_range=[0.9, 0.1])
+    with pytest.raises(ContractError, match="score_range"):
+        load_golden(vdir)
+
+
+def test_resolve_auto_range_is_10_90_of_50_nearest():
+    rng = np.random.default_rng(0); emb = unit(rng.normal(size=(200, 8)))
+    scores = np.linspace(0, 1, 200)
+    ref = Reference("r", "waves", "waves", "v1", emb[0], Path("x"), "auto", 0.8)
+    near = np.argsort(-(emb @ emb[0]))[:50]
+    lo, hi = resolve_range(ref, emb, scores)
+    assert (lo, hi) == pytest.approx(tuple(np.percentile(scores[near], [10, 90])))
+
+
+def test_resolve_none_and_explicit_and_nan_scores():
+    emb = unit(np.random.default_rng(1).normal(size=(10, 8)))
+    mk = lambda r: Reference("r", "c", "c", "v1", emb[0], Path("x"), r, 0.8)
+    assert resolve_range(mk(None), emb, np.zeros(10)) is None
+    assert resolve_range(mk((0.1, 0.2)), emb, np.zeros(10)) == (0.1, 0.2)
+    sc = np.full(10, np.nan); sc[3] = 0.5
+    assert resolve_range(mk("auto"), emb, sc) == (0.5, 0.5)
+    assert resolve_range(mk("auto"), emb, np.full(10, np.nan)) is None

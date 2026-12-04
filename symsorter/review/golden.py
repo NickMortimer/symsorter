@@ -8,7 +8,7 @@ import warnings
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Collection, Dict, List, Optional
+from typing import Collection, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 from PIL import Image
@@ -166,7 +166,8 @@ def shortlist(thumb_roi: Path, split_json: Path, sealed: Path, survey_roots: Lis
     return counts
 
 
-def finalise(shortlist_dir: Path, out_root: Path, cls: str = "turtle") -> Path:
+def finalise(shortlist_dir: Path, out_root: Path, cls: str = "turtle",
+             labels: Optional[Dict[str, str]] = None) -> Path:
     shortlist_dir, out_root = Path(shortlist_dir), Path(out_root)
     sl = json.loads((shortlist_dir / "shortlist.json").read_text(encoding="utf-8"))
     coco = json.loads((shortlist_dir / "classifications.json").read_text(encoding="utf-8"))
@@ -175,6 +176,9 @@ def finalise(shortlist_dir: Path, out_root: Path, cls: str = "turtle") -> Path:
     picked = {name_of[a["image_id"]] for a in coco.get("annotations", [])
               if a.get("category_id") in golden_ids and a.get("image_id") in name_of}
     items = [it for it in sl["items"] if Path(it["thumb"]).name in picked]
+    labels = labels or {}
+    items = [{**it, "label": labels[Path(it["thumb"]).name]} if Path(it["thumb"]).name in labels
+             else it for it in items]
     if not items:
         raise ValueError(f"no thumbs marked '{GOLDEN_CLASS}' in {shortlist_dir}/classifications.json")
     if not 6 <= len(items) <= 10:
@@ -200,6 +204,19 @@ def finalise(shortlist_dir: Path, out_root: Path, cls: str = "turtle") -> Path:
     return vdir
 
 
+ScoreRange = Union[None, str, Tuple[float, float]]
+
+
+def _parse_range(v, where: str) -> ScoreRange:
+    if v is None or v == "auto":
+        return v
+    if (isinstance(v, (list, tuple)) and len(v) == 2
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v)
+            and v[0] <= v[1]):
+        return (float(v[0]), float(v[1]))
+    raise ContractError(f"{where}: score_range must be null, \"auto\" or [lo, hi], got {v!r}")
+
+
 @dataclass(frozen=True)
 class Golden:
     version: str
@@ -209,6 +226,8 @@ class Golden:
     emb: np.ndarray
     thumbs: tuple
     score_weight: Optional[float] = None  # ranking weight on detector score; None = session default
+    labels: tuple = ()  # per item; item "label" else the class
+    score_ranges: tuple = ()  # per item: None | "auto" | (lo, hi); item, else library, else class default
 
 
 def load_golden(version_dir: Path) -> Golden:
@@ -233,5 +252,10 @@ def load_golden(version_dir: Path) -> Golden:
     sw = m.get("score_weight")
     if sw is not None and not (isinstance(sw, (int, float)) and 0.0 <= sw <= 1.0):
         raise ContractError(f"{version_dir}: score_weight must be a number in [0, 1], got {sw!r}")
+    labels = tuple(it.get("label") or cls for it in m["items"])
+    default = None if cls == "turtle" else "auto"
+    lib = _parse_range(m["score_range"], f"{version_dir}") if "score_range" in m else default
+    ranges = tuple(_parse_range(it["score_range"], f"{version_dir}: item {it['id']}")
+                   if "score_range" in it else lib for it in m["items"])
     return Golden(version, cls, encoder, tuple(ids), combined(tight, context), thumbs,
-                  None if sw is None else float(sw))
+                  None if sw is None else float(sw), labels, ranges)
