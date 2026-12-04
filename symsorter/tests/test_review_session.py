@@ -157,6 +157,22 @@ def test_frame_path(tmp_path):
     assert s2.frame_path(s2.current_screen()[0]) is None
 
 
+def test_frame_path_is_strict(tmp_path):
+    fd, gd = make_flight(tmp_path, 6)
+    roots = tmp_path / "roots"
+    stray = roots / "somewhere" / "else" / "img000.JPG"
+    stray.parent.mkdir(parents=True)
+    Image.new("RGB", (40, 30)).save(stray)
+    s = ReviewSession(fd, "turtle", gd, LocalSettings([roots], "n"), tiles_for=lambda: (2, 2))
+    c = [c for c in s.current_screen() if c.frame_stem == "img000"][0]
+    assert s.frame_path(c) is None
+    flight_root = tmp_path / "LAKEROOT" / FLIGHT  # a root pointed straight at the flight folder
+    flight_root.mkdir(parents=True)
+    Image.new("RGB", (40, 30)).save(flight_root / "img000.JPG")
+    s2 = ReviewSession(fd, "turtle", gd, LocalSettings([flight_root], "n"), tiles_for=lambda: (2, 2))
+    assert s2.frame_path(c) == flight_root / "img000.JPG"
+
+
 def test_summary_counts_and_by_source(tmp_path):
     fd, gd = make_flight(tmp_path, 29, n_extra=1)
     s = open_session(tmp_path, fd, gd, tiles=(4, 3))

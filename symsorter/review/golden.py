@@ -55,7 +55,7 @@ def shortlist(thumb_roi: Path, split_json: Path, sealed: Path, survey_roots: Lis
     side_flights = flights_from_ids(split.get(side, []))
     lists, _ = SurveyLists.from_files(Path(sealed), None, strict=True)
     excluded_sites = set(exclude_sites)
-    resolver = FrameResolver([Path(r) for r in survey_roots])
+    resolver = FrameResolver([Path(r) for r in survey_roots], strict=True)
 
     with open(thumb_roi, newline="", encoding="utf-8") as f:
         all_rows = list(csv.DictReader(f))

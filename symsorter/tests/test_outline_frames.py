@@ -113,3 +113,36 @@ def test_strict_resolver_skips_stem_index(tmp_path: Path) -> None:
     Image.new("RGB", (4, 4)).save(tmp_path / "elsewhere" / "DJI_0001.JPG")
     assert FrameResolver([tmp_path]).find("F_1", "DJI_0001") is not None
     assert FrameResolver([tmp_path], strict=True).find("F_1", "DJI_0001") is None
+
+
+def test_strict_resolver_flight_folder_without_images(tmp_path: Path) -> None:
+    p = tmp_path / FLIGHT / f"{STEM}.JPG"
+    _img(p)
+    assert FrameResolver([tmp_path], strict=True).find(FLIGHT, STEM) == p
+
+
+def test_strict_resolver_root_is_the_flight_folder(tmp_path: Path) -> None:
+    root = tmp_path / FLIGHT
+    p = root / f"{STEM}.JPG"
+    _img(p)
+    assert FrameResolver([root], strict=True).find(FLIGHT, STEM) == p
+    # a root not named for the flight is never searched at its top level
+    other = tmp_path / "other"
+    _img(other / f"{STEM}.JPG")
+    assert FrameResolver([other], strict=True).find(FLIGHT, STEM) is None
+
+
+def test_strict_resolver_keeps_images_and_survey_layouts(tmp_path: Path) -> None:
+    a = tmp_path / "a" / FLIGHT / "images" / f"{STEM}.JPG"
+    b = tmp_path / "b" / "AU" / "MANGB" / FLIGHT / f"{STEM}.JPG"
+    _img(a)
+    _img(b)
+    assert FrameResolver([tmp_path / "a"], strict=True).find(FLIGHT, STEM) == a
+    assert FrameResolver([tmp_path / "b"], strict=True).find(FLIGHT, STEM) == b
+
+
+def test_strict_resolver_never_enters_folders_not_named_for_the_flight(tmp_path: Path) -> None:
+    _img(tmp_path / "OTHER_20230101T0000" / f"{STEM}.JPG")
+    _img(tmp_path / "AU" / "MANGB" / "elsewhere" / f"{STEM}.JPG")
+    _img(tmp_path / FLIGHT / "sub" / f"{STEM}.JPG")
+    assert FrameResolver([tmp_path], strict=True).find(FLIGHT, STEM) is None

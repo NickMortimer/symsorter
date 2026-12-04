@@ -96,6 +96,15 @@ def test_shortlist_counts_missing_frames(tmp_path):
     assert counts["rows"] == 17
 
 
+def test_shortlist_never_walks_survey_roots(tmp_path):
+    csv_path, split, sealed, roots = _world(tmp_path, missing_frame=True)
+    stray = roots / "stray" / "deep" / "MANGB_20211018T1141_001.jpg"
+    stray.parent.mkdir(parents=True)
+    Image.new("RGB", (400, 300)).save(stray)
+    counts = shortlist(csv_path, split, sealed, [roots], tmp_path / "sl", FakeEncoder(), k=2)
+    assert counts["frame_missing"] == 2
+
+
 def _pick(sl, names, tmp_path_file=None):
     files = [it["thumb"] for it in _items(sl)]
     chosen = [files[n] for n in names]

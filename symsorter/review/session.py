@@ -154,7 +154,7 @@ class ReviewSession:
 
     def frame_path(self, c) -> Optional[Path]:
         if self._resolver is None:
-            self._resolver = FrameResolver(self.local.survey_roots)
+            self._resolver = FrameResolver(self.local.survey_roots, strict=True)
         return self._resolver.find(self.candidates.flight, c.frame_stem)
 
     def write_summary(self) -> dict:
