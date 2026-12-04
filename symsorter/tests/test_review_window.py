@@ -678,3 +678,36 @@ def test_closed_group_popups_are_freed(qapp, tmp_path):
     w.show_screen()  # a new screen closes the popup too
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
     assert w.findChildren(rw._GroupPopup) == []
+
+
+# --- group-size badge ---------------------------------------------------------------------------
+def _badge_pixels(pm) -> int:
+    img = pm.toImage()
+    rgb = rw.GROUP_BADGE.getRgb()[:3]
+    return sum(img.pixelColor(x, y).getRgb()[:3] == rgb
+               for y in range(img.height() // 2, img.height()) for x in range(img.width() // 2))
+
+
+def test_group_badge_shown_for_multi_member_group(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, n=40, groups=grouped())
+    w.show_screen()
+    assert all(_badge_pixels(t.pixmap()) > 20 for t in w._tiles[:len(w._screen)])
+    # bottom-left only: nothing in the top-right quarter (the X badge corner)
+    img = w._tiles[0].pixmap().toImage()
+    assert not any(img.pixelColor(x, y).getRgb()[:3] == rw.GROUP_BADGE.getRgb()[:3]
+                   for y in range(img.height() // 2) for x in range(img.width() // 2, img.width()))
+
+
+def test_group_badge_absent_for_singletons(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, n=30, groups=[f"L1#{i}" for i in range(30)])
+    w.show_screen()
+    assert all(_badge_pixels(t.pixmap()) == 0 for t in w._tiles[:len(w._screen)])
+
+
+def test_group_badge_stays_while_hovered_and_stamped(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, n=40, groups=grouped())
+    w.show_screen()
+    w.stamp(0)
+    w._hover = 0
+    w._render_tile(0)
+    assert _badge_pixels(w._tiles[0].pixmap()) > 20

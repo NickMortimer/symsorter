@@ -46,6 +46,7 @@ HELP = ("click stamp (again: unstamp) · Shift-click range · right-click group 
         "click a reference above to stamp with its label")
 X_BADGE = QColor(220, 30, 30)  # a tile whose group has a sighting marked "reject this one only"
 ACTIVE_OUTLINE = "#ffb000"
+GROUP_BADGE = QColor(255, 176, 0)  # amber chip, bottom left: how many sightings the group has
 SHOWN_OUTLINE = "#2d8cff"
 
 
@@ -145,6 +146,23 @@ def _draw_x_badge(pm: QPixmap) -> None:
     k = side // 4
     p.drawLine(r.left() + k, r.top() + k, r.right() - k, r.bottom() - k)
     p.drawLine(r.left() + k, r.bottom() - k, r.right() - k, r.top() + k)
+    p.end()
+
+
+def _draw_group_badge(pm: QPixmap, n: int) -> None:
+    """Small amber chip with "×n" in black, bottom left (the ✕ badge is top right)."""
+    h = max(16, pm.width() // 7)
+    f = QFont()
+    f.setBold(True)
+    f.setPixelSize(max(11, h - 5))
+    p = QPainter(pm)
+    p.setFont(f)
+    text = f"\u00d7{n}"
+    w = p.fontMetrics().horizontalAdvance(text) + 8
+    r = QRect(3, pm.height() - h - 3, w, h)
+    p.fillRect(r, GROUP_BADGE)
+    p.setPen(QColor(0, 0, 0))
+    p.drawText(r, Qt.AlignCenter, text)
     p.end()
 
 
@@ -862,6 +880,9 @@ class ReviewWindow(QDialog):
             _draw_unsure(pm)
         if self._xs and any(m in self._xs for m in self._members_of(i)):
             _draw_x_badge(pm)
+        members = len(self._members_of(i))
+        if members > 1:  # stays under the pointer, unlike the stamp text
+            _draw_group_badge(pm, members)
         tile.setPixmap(pm)
         border = SHOWN_OUTLINE if label is not None else (
             "#e0a000" if c.id in self._unsure else "transparent")
