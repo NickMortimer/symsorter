@@ -8,6 +8,7 @@ from symsorter.review.contract import load_decisions
 from symsorter.review.session import ReviewSession
 from symsorter.slices.session import LocalSettings
 from symsorter.tests.test_review_session import make_flight
+from symsorter.ui import review_window as rw
 from symsorter.ui.review_window import ReviewWindow, fits, grid_for
 
 
@@ -68,7 +69,6 @@ def test_toggled_unsure_tile_is_never_positive(qapp, tmp_path):
     w.toggle(0)
     QTest.keyClick(w, Qt.Key_U)
     w.toggle(1)
-    w.selected_ids()
     QTest.keyClick(w, Qt.Key_T)
     r = rows(fd)[0]
     assert r.positive == (shown[1],) and r.unsure == (shown[0],)
@@ -106,7 +106,7 @@ def test_missing_frame_tile_is_placeholder_and_decidable(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path, with_frames=False)
     w.show_screen()
     assert w._missing == {c.id for c in s.current_screen()}
-    assert w._tiles[0].pixmap() is not None
+    assert w._tiles[0].pixmap().toImage().pixelColor(2, 2).red() == 110  # grey placeholder
     w.toggle(0)
     QTest.keyClick(w, Qt.Key_T)
     assert len(rows(fd)) == 1 and len(rows(fd)[0].positive) == 1
@@ -150,3 +150,75 @@ def test_session_runs_to_end_and_shows_summary(qapp, tmp_path):
     assert "screens" in w.message.text()
     QTest.keyClick(w, Qt.Key_R)  # finished: keys do nothing
     assert len(rows(fd)) == 4
+
+
+def test_blocked_window_unlocks_after_resize(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    QTest.keyClick(w, Qt.Key_R)
+    s2 = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"))
+    w2 = ReviewWindow(s2, load_async=False)
+    w2.grid_area_size = lambda: QSize(300, 200)
+    w2.show()
+    w2.show_screen()
+    assert w2._blocked
+    w2.grid_area_size = lambda: QSize(800, 400)
+    w2.resize(w2.width() + 7, w2.height() + 7)
+    assert not w2._blocked and not w2.message.isVisible()
+    QTest.keyClick(w2, Qt.Key_R)
+    assert len(rows(fd)) == 2
+
+
+def test_new_session_never_locks_when_narrowed(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    w.grid_area_size = lambda: QSize(200, 100)
+    QTest.keyClick(w, Qt.Key_R)
+    QTest.keyClick(w, Qt.Key_R)
+    assert not w._blocked and len(rows(fd)) == 2
+
+
+def test_finished_session_on_small_display_shows_summary(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, n=8)
+    w.show_screen()
+    QTest.keyClick(w, Qt.Key_R)
+    assert s.done
+    s2 = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"))
+    w2 = ReviewWindow(s2, load_async=False)
+    w2.grid_area_size = lambda: QSize(100, 100)
+    w2.show_screen()
+    assert "screens" in w2.message.text() and not w2._blocked
+
+
+def test_unreadable_frame_labelled_differently(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    for p in (tmp_path / "F1" / "images").glob("*.JPG"):
+        p.write_bytes(b"not a jpeg")
+    w.show_screen()
+    assert w._unreadable and w._unreadable == w._missing
+
+
+def test_newest_golden(tmp_path):
+    for n in ("v2", "v10", "v1", "notes"):
+        (tmp_path / n).mkdir()
+    assert rw._newest_golden(tmp_path).name == "v10"
+    with pytest.raises(FileNotFoundError):
+        rw._newest_golden(tmp_path / "none")
+
+
+def test_stored_invalid_settings_ask_again(qapp, tmp_path, monkeypatch):
+    from pathlib import Path
+    from symsorter.review.session import load_review_local, save_review_local
+    save_review_local(tmp_path, LocalSettings([tmp_path / "gone"], "nick"))
+    asked = []
+
+    def fake_ask(parent, roots, reviewer=None):
+        asked.append((roots, reviewer))
+        return [tmp_path], "nick"
+    from symsorter.ui import slice_review
+    monkeypatch.setattr(slice_review, "_ask_settings", fake_ask)
+    local, save = rw._settings_for(None, tmp_path)
+    assert asked == [([tmp_path / "gone"], "nick")] and save and local.survey_roots == [tmp_path]
+    save_review_local(tmp_path, local)
+    asked.clear()
+    assert rw._settings_for(None, tmp_path)[1] is False and not asked

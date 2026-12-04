@@ -1,6 +1,7 @@
 """Review session window: a fixed grid of candidate tiles, golden strip, T/R/U/Z keys."""
 from __future__ import annotations
 
+import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -35,30 +36,37 @@ def fits(grid: Tuple[int, int], width: int, height: int, min_tile: int = MIN_TIL
     return width // grid[0] >= min_tile and height // grid[1] >= min_tile
 
 
-def _load_context(path: str, box) -> QImage:
-    """Context crop of a frame (decoded off the UI thread); null image on failure."""
+def _load_context(resolve, box) -> Tuple[QImage, str]:
+    """Resolve and decode the context crop of a frame (off the UI thread when async).
+    Returns (image, status) with status ok / missing / unreadable."""
+    try:
+        path = resolve()
+    except Exception:  # noqa: BLE001
+        path = None
+    if path is None:
+        return QImage(), "missing"
     try:
         with Image.open(path) as im:
-            crop = im.convert("RGB").crop(context_rect(box))
+            crop = im.crop(context_rect(box)).convert("RGB")
         w, h = crop.size
-        return QImage(crop.tobytes(), w, h, w * 3, QImage.Format_RGB888).copy()
+        return QImage(crop.tobytes(), w, h, w * 3, QImage.Format_RGB888).copy(), "ok"
     except Exception:  # noqa: BLE001
-        return QImage()
+        return QImage(), "unreadable"
 
 
 class _Signals(QObject):
-    loaded = Signal(str, QImage)
+    loaded = Signal(str, QImage, str)
 
 
 class _Load(QRunnable):
-    def __init__(self, key: str, path: str, box, signals: _Signals) -> None:
+    def __init__(self, key: str, resolve, box, signals: _Signals) -> None:
         super().__init__()
-        self.key, self._path, self._box, self._signals = key, path, box, signals
+        self.key, self._resolve, self._box, self._signals = key, resolve, box, signals
 
     def run(self) -> None:
-        img = _load_context(self._path, self._box)
+        img, status = _load_context(self._resolve, self._box)
         try:
-            self._signals.loaded.emit(self.key, img)
+            self._signals.loaded.emit(self.key, img, status)
         except RuntimeError:  # window closed while decoding
             pass
 
@@ -91,9 +99,11 @@ class ReviewWindow(QDialog):
         self._selected: Set[str] = set()
         self._unsure: Set[str] = set()
         self._missing: Set[str] = set()
+        self._unreadable: Set[str] = set()
+        self._resolve_lock = threading.Lock()
         self._blocked = False  # resume grid does not fit this display: all keys off
         self._finished = False
-        self._checked = False
+        self._resumed: Optional[bool] = None
         self._images: "OrderedDict[str, QImage]" = OrderedDict()
         self._pending: Set[str] = set()
         self._workers: Set[_Load] = set()
@@ -139,19 +149,50 @@ class ReviewWindow(QDialog):
     def grid_area_size(self) -> QSize:
         return self.grid_host.size()
 
+    def _fit_window_to_grid(self, g: Tuple[int, int]) -> None:
+        """Grow the window (never beyond the screen) so the saved grid can fit."""
+        s = self.grid_area_size()
+        need_w, need_h = g[0] * MIN_TILE_NEW, g[1] * MIN_TILE_NEW
+        new_w = self.width() + max(0, need_w - s.width())
+        new_h = self.height() + max(0, need_h - s.height())
+        scr = self.screen()
+        if scr is not None:
+            avail = scr.availableGeometry()
+            new_w, new_h = min(new_w, avail.width()), min(new_h, avail.height())
+        if new_w > self.width() or new_h > self.height():
+            self.resize(max(new_w, self.width()), max(new_h, self.height()))
+
     def _check_resume(self) -> bool:
-        """On resume the saved grid must still fit this display."""
+        """A resumed session's saved grid must fit this display (re-checked until it does).
+        A new session never locks: its grid is chosen from this display at the first screen."""
+        if self._resumed is None:
+            self._resumed = self.session.grid is not None
+            if self._resumed:
+                self._fit_window_to_grid(self.session.grid)
+        if not self._resumed:
+            return True
+        if self.session.done:  # a finished session shows its summary on any display
+            return True
         g = self.session.grid
-        if self._checked or g is None:
-            return not self._blocked
-        self._checked = True
         s = self.grid_area_size()
         if fits(g, s.width(), s.height()):
+            self._resumed = False
+            self._blocked = False
             return True
         self._blocked = True
-        self._show_message(f"This session uses a {g[0]}×{g[1]} grid; this screen is too small "
+        self._show_message(f"This session uses a {g[0]}\u00d7{g[1]} grid; this screen is too small "
                            "for it. Use a larger display.")
         return False
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._blocked:
+            self.show_screen()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._blocked:
+            self.show_screen()
 
     # ---- screen ---------------------------------------------------------------------
     def show_screen(self) -> None:
@@ -260,28 +301,33 @@ class ReviewWindow(QDialog):
             self._fill_strip()
 
     # ---- images ---------------------------------------------------------------------
+    def _resolver_for(self, c):
+        def resolve():
+            with self._resolve_lock:
+                return self.session.frame_path(c)
+        return resolve
+
     def _request(self, c) -> None:
         if c.id in self._images or c.id in self._pending or c.id in self._missing:
             return
-        path = self.session.frame_path(c)
-        if path is None:
-            self._missing.add(c.id)
-            return
+        resolve = self._resolver_for(c)
         if not self._load_async:
-            img = _load_context(str(path), c.box)
-            self._on_loaded(c.id, img)
+            img, status = _load_context(resolve, c.box)
+            self._on_loaded(c.id, img, status)
             return
         self._pending.add(c.id)
-        w = _Load(c.id, str(path), c.box, self._signals)
+        w = _Load(c.id, resolve, c.box, self._signals)
         w.setAutoDelete(False)
         self._workers.add(w)
         QThreadPool.globalInstance().start(w)
 
-    def _on_loaded(self, key: str, img: QImage) -> None:
+    def _on_loaded(self, key: str, img: QImage, status: str = "ok") -> None:
         self._pending.discard(key)
         self._workers = {w for w in self._workers if w.key != key}
-        if img.isNull():
+        if status != "ok" or img.isNull():
             self._missing.add(key)
+            if status == "unreadable":
+                self._unreadable.add(key)
         else:
             self._images[key] = img
             while len(self._images) > _CACHE_MAX:
@@ -299,7 +345,8 @@ class ReviewWindow(QDialog):
             pm.fill(QColor(110, 110, 110))
             p = QPainter(pm)
             p.setPen(QColor(235, 235, 235))
-            text = "frame not found" if c.id in self._missing else "loading…"
+            text = (("frame unreadable" if c.id in self._unreadable else "frame not found")
+                    if c.id in self._missing else "loading…")
             p.drawText(pm.rect(), Qt.AlignCenter | Qt.TextWordWrap, text)
             p.end()
             return pm
@@ -411,6 +458,27 @@ def _newest_golden(root: Path) -> Path:
     return max(versions, key=lambda p: int(p.name[1:]))
 
 
+def _settings_for(parent, root: Path) -> Optional[Tuple[LocalSettings, bool]]:
+    """Stored review.local.json, validated; asks (prefilled) when absent or no longer usable.
+    Returns (settings, needs_save) or None if the user cancelled."""
+    from symsorter.slices.session import validate_local
+    from symsorter.ui.slice_review import _ask_settings
+
+    local = load_review_local(root)
+    if local is not None:
+        try:
+            return validate_local(local.survey_roots, local.reviewer), False
+        except ValueError:
+            roots, reviewer = list(local.survey_roots), local.reviewer
+    else:
+        from symsorter.ui.frame_settings import load_frame_settings
+        roots, reviewer = load_frame_settings().survey_roots, None
+    got = _ask_settings(parent, roots, reviewer)
+    if got is None:
+        return None
+    return LocalSettings(got[0], got[1]), True
+
+
 def open_review_session_dialog(parent, flight_dir: Optional[Path] = None, cls: str = "turtle",
                                golden_dir: Optional[Path] = None) -> Optional[ReviewWindow]:
     if flight_dir is None:
@@ -427,15 +495,10 @@ def open_review_session_dialog(parent, flight_dir: Optional[Path] = None, cls: s
         return existing
     try:
         root = flight_dir.parent
-        local = load_review_local(root)
-        fresh = local is None
-        if fresh:
-            from symsorter.ui.frame_settings import load_frame_settings
-            from symsorter.ui.slice_review import _ask_settings
-            got = _ask_settings(parent, load_frame_settings().survey_roots)
-            if got is None:
-                return None
-            local = LocalSettings(got[0], got[1])
+        got_local = _settings_for(parent, root)
+        if got_local is None:
+            return None
+        local, save = got_local
         if golden_dir is None:
             golden_dir = _newest_golden(root / "golden" / cls)
         holder: dict = {}
@@ -446,7 +509,7 @@ def open_review_session_dialog(parent, flight_dir: Optional[Path] = None, cls: s
                                 else (1, 1))
         win = ReviewWindow(session, parent)
         holder["w"] = win
-        if fresh:
+        if save:
             save_review_local(root, local)
         win.show()  # shown first so the grid area has its real size
     except Exception as exc:  # noqa: BLE001
