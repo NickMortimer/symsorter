@@ -23,8 +23,14 @@ MIN_TILE_NEW = 160
 MIN_TILE_RESUME = 120
 STRIP_THUMB = 72
 _CACHE_MAX = 600
+# hover zoom: side (px) of the centre square shown while the pointer is over a tile;
+# the wheel steps through these (up = closer). Display only, never logged.
+HOVER_LEVELS = (192, 160, 128, 112, 96, 80, 64, 48, 32)
+HOVER_DEFAULT = 4
+BOX_COLOUR = QColor(255, 220, 0)
 
-HELP = ("Click toggle select · T selected are turtles (none selected: all) · "
+HELP = ("Click toggle select (Shift-click range) · hover zooms, wheel sets how far · "
+        "hold Space show box · T selected are turtles (none selected: all) · "
         "R selected are rejects (none selected: all rejected) · U mark selected unsure · "
         "Z undo last screen · +/- centre zoom")
 
@@ -82,7 +88,23 @@ class _Tile(QLabel):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
-            self._window.toggle(self.index)
+            if event.modifiers() & Qt.ShiftModifier:
+                self._window.select_range(self.index)
+            else:  # plain, Ctrl or Cmd click: toggle this tile, keep the rest
+                self._window.toggle(self.index)
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._window.hover(self.index)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        if self._window._hover == self.index:
+            self._window.hover(None)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        dy = event.angleDelta().y()
+        if dy:
+            self._window.wheel_zoom(self.index, 1 if dy > 0 else -1)
+        event.accept()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -111,6 +133,10 @@ class ReviewWindow(QDialog):
         self._signals = _Signals(self)
         self._signals.loaded.connect(self._on_loaded)
         self._grid_cells: Tuple[int, int] = (0, 0)
+        self._hover: Optional[int] = None
+        self._hover_level = HOVER_DEFAULT
+        self._show_box = False
+        self._anchor: Optional[int] = None  # last clicked tile, for Shift-click ranges
 
         layout = QVBoxLayout(self)
         self.header = QLabel("")
@@ -208,6 +234,7 @@ class ReviewWindow(QDialog):
         self.message.hide()
         self._screen = self.session.current_screen()
         self._selected.clear()
+        self._anchor = None
         self._unsure.clear()
         cols, rows = self.session.grid or self.session._prov or (1, 1)
         self._build_grid(cols, rows)
@@ -281,7 +308,47 @@ class ReviewWindow(QDialog):
             self._selected.discard(cid)
         else:
             self._selected.add(cid)
+        self._anchor = tile_index
         self._render_tile(tile_index)
+
+    def select_range(self, tile_index: int) -> None:
+        """Shift-click: select every tile from the last clicked one to this one (reading order)."""
+        if self._blocked or self._finished or not 0 <= tile_index < len(self._screen):
+            return
+        if self._anchor is None or self._anchor >= len(self._screen):
+            self.toggle(tile_index)
+            return
+        lo, hi = sorted((self._anchor, tile_index))
+        for i in range(lo, hi + 1):
+            cid = self._screen[i].id
+            self._unsure.discard(cid)
+            self._selected.add(cid)
+            self._render_tile(i)
+
+    # ---- display zoom and box -------------------------------------------------------
+    def tile_zoom(self, i: int) -> Optional[int]:
+        """Centre zoom a tile is drawn at: the hover level under the pointer, else the session's."""
+        if i == self._hover:
+            return HOVER_LEVELS[self._hover_level]
+        return self.session.zoom
+
+    def hover(self, i: Optional[int]) -> None:
+        old, self._hover = self._hover, i
+        for k in {old, i} - {None}:
+            self._render_tile(k)
+
+    def wheel_zoom(self, i: int, step: int) -> None:
+        self._hover_level = min(len(HOVER_LEVELS) - 1, max(0, self._hover_level + step))
+        if self._hover != i:
+            self.hover(i)
+        else:
+            self._render_tile(i)
+
+    def _set_box(self, show: bool) -> None:
+        if show != self._show_box:
+            self._show_box = show
+            for k in range(len(self._screen)):
+                self._render_tile(k)
 
     def _mark_unsure(self) -> None:
         if not self._selected:
@@ -345,7 +412,7 @@ class ReviewWindow(QDialog):
                 self._render_tile(i)
         self._fill_strip_thumb(key)
 
-    def _candidate_pixmap(self, c, size: QSize) -> QPixmap:
+    def _candidate_pixmap(self, c, size: QSize, zoom=None, box: bool = False) -> QPixmap:
         side = max(1, min(size.width(), size.height()))
         pm = QPixmap(side, side)
         img = self._images.get(c.id)
@@ -358,14 +425,16 @@ class ReviewWindow(QDialog):
             p.drawText(pm.rect(), Qt.AlignCenter | Qt.TextWordWrap, text)
             p.end()
             return pm
-        zx1, zy1, zx2, zy2 = zoom_rect(self.session.zoom, img.width())
+        zx1, zy1, zx2, zy2 = zoom_rect(zoom, img.width())
         part = img.copy(QRect(zx1, zy1, zx2 - zx1, zy2 - zy1)).scaled(
             side, side, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         pm = QPixmap.fromImage(part)
+        if not box:
+            return pm
         cx1, cy1, _, _ = context_rect(c.box)
         k = side / max(1, zx2 - zx1)
         p = QPainter(pm)
-        p.setPen(QPen(QColor(255, 220, 0), 1))
+        p.setPen(QPen(BOX_COLOUR, 1))
         p.drawRect(QRect(round((c.box[0] - cx1 - zx1) * k), round((c.box[1] - cy1 - zy1) * k),
                          round((c.box[2] - c.box[0]) * k), round((c.box[3] - c.box[1]) * k)))
         p.end()
@@ -376,7 +445,8 @@ class ReviewWindow(QDialog):
             return
         tile, c = self._tiles[i], self._screen[i]
         size = tile.size() - QSize(6, 6)
-        pm = self._candidate_pixmap(c, size if size.width() > 1 else QSize(MIN_TILE_NEW, MIN_TILE_NEW))
+        pm = self._candidate_pixmap(c, size if size.width() > 1 else QSize(MIN_TILE_NEW, MIN_TILE_NEW),
+                                    self.tile_zoom(i), self._show_box)
         if c.id in self._unsure:
             p = QPainter(pm)
             f = QFont()
@@ -425,11 +495,16 @@ class ReviewWindow(QDialog):
             return
         for c in self.session.seed_candidates():
             if c.id == key:
-                lab.setPixmap(self._candidate_pixmap(c, QSize(STRIP_THUMB, STRIP_THUMB)))
+                lab.setPixmap(self._candidate_pixmap(c, QSize(STRIP_THUMB, STRIP_THUMB),
+                                                     self.session.zoom))
 
     # ---- keys -----------------------------------------------------------------------
     def keyPressEvent(self, event) -> None:  # noqa: N802
         k, mods = event.key(), event.modifiers()
+        if k == Qt.Key_Space:
+            if not event.isAutoRepeat():
+                self._set_box(True)
+            return
         plain = not mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
         if k in (Qt.Key_Plus, Qt.Key_Equal) and (plain or mods & Qt.ControlModifier):
             self._step_zoom(+1)
@@ -452,6 +527,12 @@ class ReviewWindow(QDialog):
                 self._mark_unsure()
                 return
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_Space and not event.isAutoRepeat():
+            self._set_box(False)
+            return
+        super().keyReleaseEvent(event)
 
 
 _OPEN: dict = {}

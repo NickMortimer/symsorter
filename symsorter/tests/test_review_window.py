@@ -363,3 +363,54 @@ def test_grid_follows_resize_until_first_screen_is_decided(qapp, tmp_path):
     area[0] = QSize(640, 320)  # after the first decision the grid is fixed
     w.resize(w.width() + 10, w.height() + 10)
     assert w._grid_cells == (8, 4) and len(w._screen) == 32
+
+
+def _has_box_colour(pm) -> bool:
+    img = pm.toImage()
+    return any(img.pixelColor(x, y).getRgb()[:3] == (255, 220, 0)
+               for y in range(img.height()) for x in range(img.width()))
+
+
+def test_box_hidden_unless_space_held(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    assert not _has_box_colour(w._tiles[0].pixmap())
+    QTest.keyPress(w, Qt.Key_Space)
+    assert _has_box_colour(w._tiles[0].pixmap())
+    QTest.keyRelease(w, Qt.Key_Space)
+    assert not _has_box_colour(w._tiles[0].pixmap())
+
+
+def test_hover_zooms_tile_and_wheel_sets_hover_zoom(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    assert w.tile_zoom(2) == s.zoom
+    w.hover(2)
+    assert w.tile_zoom(2) == rw.HOVER_LEVELS[rw.HOVER_DEFAULT]
+    assert w.tile_zoom(1) == s.zoom
+    z0 = w.tile_zoom(2)
+    w.wheel_zoom(2, +1)  # wheel up: closer
+    assert w.tile_zoom(2) < z0
+    w.wheel_zoom(2, -1)
+    w.wheel_zoom(2, -1)
+    assert w.tile_zoom(2) > z0
+    z1 = w.tile_zoom(2)
+    w.hover(None)
+    assert w.tile_zoom(2) == s.zoom
+    w.hover(3)
+    assert w.tile_zoom(3) == z1  # the wheel level is remembered for the next hover
+    QTest.keyClick(w, Qt.Key_R)  # hover never reaches the log
+    assert rows(fd)[0].zoom is None
+
+
+def test_shift_click_selects_range_and_ctrl_click_adds(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    ids = [c.id for c in w._screen]
+    QTest.mouseClick(w._tiles[1], Qt.LeftButton)
+    QTest.mouseClick(w._tiles[4], Qt.LeftButton, Qt.ShiftModifier)
+    assert w.selected_ids() == set(ids[1:5])
+    QTest.mouseClick(w._tiles[6], Qt.LeftButton, Qt.ControlModifier)
+    assert w.selected_ids() == set(ids[1:5]) | {ids[6]}
+    QTest.mouseClick(w._tiles[6], Qt.LeftButton, Qt.ControlModifier)
+    assert ids[6] not in w.selected_ids()

@@ -396,13 +396,15 @@ symsorter review-build dets.jsonl --flight FLIGHT --survey-id AU/SITE/FLIGHT --s
 
 **On the laptop** (runs the GUI): `scripts/review-sync pull`, then in `symsorter-gui` choose File > **Open Review Session...**. The dialog asks only for the flight folder; a new flight uses the newest golden library `<flight>/../golden/<class>/v<newest>`, and a flight already started reopens on the golden version its decisions log started with. The first open asks for survey roots and a reviewer name (`review.local.json` beside the flight folders, laptop only). Decisions are appended to `<flight>/<class>/decisions.jsonl` on every screen; `summary.json` is written beside it when the flight finishes. Then `scripts/review-sync push`.
 
-Each candidate is shown once. Click tiles to select them, then:
+Each candidate is shown once. Click tiles to select them (each click adds or removes one tile; `Shift`-click selects the range from the last clicked tile), then:
 
 - `T` selected are turtles, the rest of the screen are rejects (no selection: all turtles)
 - `R` selected are rejects, the rest are turtles (no selection: all rejects)
 - `U` mark the selected unsure (unsure tiles are neither turtle nor reject; `U` does not end the screen; clicking an unsure tile clears the mark)
 - `Z` undo the last screen
 - `+` / `-` (or `Shift+Ctrl+=` / `Shift+Ctrl+-`) change the centre zoom of the tiles (full context, 192, 128, 64 px)
+- hover over a tile to see its centre close up; the mouse wheel over a tile sets how close (192 down to 32 px, remembered for the next hover; display only, not logged)
+- hold `Space` to show the detection box (hidden otherwise)
 
 `T` and `R` do nothing while any tile on the screen still shows "loading…"; tiles marked "frame not found" or "frame unreadable" can be decided.
 
