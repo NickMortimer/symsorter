@@ -132,7 +132,7 @@ Item ids are `<frame_stem>#<k>` (k = detection index in that frame after sorting
 ### Golden library
 
 - **In scope for this plan**: a session can't start without a golden version.
-- Built on deepthinker from the **train side** of `~/proj/slices/split.json` only (8 surveys): never val (5), locked (2), sealed or dropped surveys, never LAKE. Source: confirmed turtle thumbnails (outline work, `thumb_roi.csv`).
+- Built on deepthinker from the **train side** of `~/proj/slices/split.json` only, **excluding GRAV** (mating aggregation, very untypical: Nick, 4 December), so 6 surveys (MANGB ×5, NEDS ×1): never val (5), locked (2), sealed or dropped surveys, never LAKE. Source: confirmed turtle thumbnails (outline work, `thumb_roi.csv`).
 - `symsorter review-golden shortlist`: k-means on embeddings (k ≈ 12), most central item per cluster, plus a coverage check across surface/deep, sand/seagrass, glint, small/distant and main sites. Written as a SymSorter folder (`shortlist_v<N>/`: thumbs, encoding npz, classes.yaml with one class `golden`) so Nick picks the final 6–10 in the normal grid; his picks are that folder's `classifications.json`.
 - `symsorter review-golden finalise` reads the picks and writes `golden/<class>/v<N>/`: manifest (source frame, box, survey, encoder), small thumbnails (they ship with the library because there are only a handful and the laptop may not hold every source survey), embeddings.
 - One shared set for all sites. Each decision row records the version. Changing the set means a new version, made between flights, never mid-session.

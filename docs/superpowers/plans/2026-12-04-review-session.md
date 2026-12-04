@@ -24,7 +24,7 @@
 - Keys: `T`, `R`, `U` (toggle unsure on selection, does not end screen), `Z` (undo last screen, one level). Click toggles selection.
 - Never show detector scores or coordinates in the UI or summary.
 - Builder refuses sealed surveys (flight in `sealed_surveys.txt`; default `~/proj/slices/sealed_surveys.txt`). Dropped surveys (e.g. LAKE) are allowed.
-- Golden sources: `split.json` side `train` only (default `~/proj/slices/split.json`), rows of `thumb_roi.csv` with `view ∈ {surface, deep}` and `status == "ok"`, never sealed flights.
+- Golden sources: `split.json` side `train` only (default `~/proj/slices/split.json`), rows of `thumb_roi.csv` with `view ∈ {surface, deep}` and `status == "ok"`, never sealed flights, and never site `GRAV` (Nick, 4 December: very untypical). Site = flight name before the first `_`.
 - The worktree has no `.venv`: use the main checkout's venv with the worktree first on the path. Run tests with `QT_QPA_PLATFORM=offscreen PYTHONPATH=$PWD ../symsorter/.venv/bin/python -m pytest symsorter/tests -q` from the worktree root (`/home/mor582/code/symsorter-review-session`).
 - Commit after every task on branch `feat/review-session`; push at the end of each task (`git push`). Never force-push.
 - Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
@@ -262,10 +262,10 @@ def test_encode_frames_chunked_missing_frame_names_it(tmp_path): ...
 **Interfaces:**
 - Consumes: `crop_pair`, `Encoder`, `GOLDEN_SCHEMA`, `combined`, `save_embeddings`/`load_embeddings`; `SurveyLists`, `read_id_list`, `flights_from_ids` (`symsorter/outline/survey_lists.py`); `FrameResolver` (`symsorter/outline/frames.py`).
 - Produces:
-  - `shortlist(thumb_roi: Path, split_json: Path, sealed: Path, survey_roots: list[Path], out_dir: Path, encoder: Encoder, k: int = 12, side: str = "train") -> dict` — returns counts `{"rows", "used", "frame_missing", "selected"}`; writes `out_dir/thumbs/<id>.jpg` (context crop), `out_dir/shortlist.json` (`{encoder, items: [{id, thumb, flight, frame_stem, box, view, reason}]}`), `out_dir/embeddings.npz` (all used rows), `out_dir/classes.yaml` (one class `golden`, class_id 1, keystroke "1"). `id = <frame_stem>#g<row index>`.
+  - `shortlist(thumb_roi: Path, split_json: Path, sealed: Path, survey_roots: list[Path], out_dir: Path, encoder: Encoder, k: int = 12, side: str = "train", exclude_sites: Collection[str] = ("GRAV",)) -> dict` — returns counts `{"rows", "used", "frame_missing", "selected"}`; writes `out_dir/thumbs/<id>.jpg` (context crop), `out_dir/shortlist.json` (`{encoder, items: [{id, thumb, flight, frame_stem, box, view, reason}]}`), `out_dir/embeddings.npz` (all used rows), `out_dir/classes.yaml` (one class `golden`, class_id 1, keystroke "1"). `id = <frame_stem>#g<row index>`.
   - `finalise(shortlist_dir: Path, out_root: Path, cls: str = "turtle") -> Path` — reads `shortlist_dir/classifications.json` (SymSorter COCO: `images[].file_name`, `annotations[].image_id/category_id`, `categories[].name`); picks = thumbs annotated with category `golden`; `ValueError` if none; `warnings.warn` if outside 6–10; writes `out_root/<cls>/v<N>/` (N = next free from 1) with `manifest.json` (`{schema, version: "v<N>", class, encoder, items: [...from shortlist]}`), `thumbs/`, `embeddings.npz` (picks only). Returns the version dir.
   - `@dataclass(frozen=True) Golden(version: str, cls: str, encoder: str, ids: tuple[str, ...], emb: np.ndarray, thumbs: tuple[Path, ...])`; `load_golden(version_dir: Path) -> Golden` (ContractError on wrong schema or ids ≠ embeddings ids).
-  - CLI: `symsorter review-golden-shortlist --thumb-roi P --out DIR [--split ~/proj/slices/split.json] [--sealed ~/proj/slices/sealed_surveys.txt] [--survey-root P ...] [--k 12]`; `symsorter review-golden-finalise SHORTLIST_DIR --out-root DIR [--class turtle]`.
+  - CLI: `symsorter review-golden-shortlist --thumb-roi P --out DIR [--split ~/proj/slices/split.json] [--sealed ~/proj/slices/sealed_surveys.txt] [--survey-root P ...] [--k 12] [--exclude-site GRAV ...]` (default excludes GRAV); `symsorter review-golden-finalise SHORTLIST_DIR --out-root DIR [--class turtle]`.
 
 Selection rule (ruling: spec's coverage check, automated only where data exists; sand/seagrass and glint are judged by Nick in the grid): KMeans(`k`, `n_init=10`, `random_state=0`) on `combined` embeddings, take the item nearest each centre (`reason "cluster <i>"`); then for each group — `view=surface`, `view=deep`, each site (flight name before the first `_`), and `small` (longer box side ≤ 25th percentile) — if no selected item is in the group, add the group member nearest that group's mean embedding (`reason "coverage <group>"`).
 
@@ -274,6 +274,9 @@ Selection rule (ruling: spec's coverage check, automated only where data exists;
 ```python
 def test_shortlist_uses_train_side_only_and_skips_sealed(tmp_path):
     # counts["used"] == number of train, non-sealed, status ok rows; no val/sealed flight in shortlist.json
+
+def test_shortlist_excludes_grav_by_default(tmp_path):
+    # a train-side GRAV_... flight contributes no rows; with exclude_sites=() it does
 
 def test_shortlist_coverage_adds_missing_groups(tmp_path):
     # k=1 -> at least one surface and one deep item selected, reasons include "coverage"
