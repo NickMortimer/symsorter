@@ -183,8 +183,8 @@ def test_refuses_changed_candidates_and_new_class_and_encoder(tmp_path):
     fd, gd = make_flight(tmp_path, 30)
     open_session(tmp_path, fd, gd).commit({})
     add_class(tmp_path, "algae")
-    with pytest.raises(ContractError, match="golden library changed"):
-        reopen(tmp_path, fd, gd)
+    b = reopen(tmp_path, fd, gd)  # a class added mid-review is ignored on resume
+    assert b.golden_versions == {"turtle": "v1"} and {r.cls for r in b.refs} == {"turtle"}
     shutil.rmtree(gd / "algae")
     make_flight(tmp_path, 31)
     with pytest.raises(ContractError, match="candidates changed"):

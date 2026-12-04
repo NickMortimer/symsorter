@@ -68,8 +68,13 @@ class ReviewSession:
             self.golden_root, first.golden_versions if first else None)
         if not self.refs:
             raise ValueError(f"no golden references under {self.golden_root}")
-        if first is not None and self.golden_versions != first.golden_versions:
-            raise ContractError("golden library changed since this session started")
+        if first is not None:
+            # the strip is the logged classes only; a class added since is ignored
+            self.refs = [r for r in self.refs if r.cls in first.golden_versions]
+            self.golden_versions = {c: v for c, v in self.golden_versions.items()
+                                    if c in first.golden_versions}
+            if self.golden_versions != first.golden_versions:
+                raise ContractError("golden library changed since this session started")
         self._check_encoders(enc)
         self._by_ref = {r.id: r for r in self.refs}
         scores = np.array([np.nan if c.score is None else c.score for c in self.candidates.items])
