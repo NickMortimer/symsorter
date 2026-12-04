@@ -406,16 +406,23 @@ Keys and clicks:
 
 | Action | How |
 |---|---|
-| stamp a tile with the active label (again: unstamp; with another active label: restamp) | click |
+| stamp a tile with the brush (again: clear; stamped with another label or reject: restamp) | click |
 | stamp a range of tiles (reading order, from the last clicked) | `Shift`-click |
+| swap the brush and the previous brush; the reference follows the brush | `X` |
+| brush = reject (the old brush becomes previous, so `X` toggles back) | `R` |
+| fill every unmarked tile with the brush | `A` |
 | look at the whole group; mark single sightings ✕ "reject this sighting only" | right-click (two-finger click on a Mac) opens the group in photo order; click a sighting to toggle ✕; `Esc` or a click outside closes it |
 | mark the tile under the pointer unsure (again: clear) | `U` |
-| clear every stamp, unsure mark and ✕ on the screen | `Delete` (`delete`/Backspace on a Mac) |
-| commit the screen | `Enter`, or double-click anywhere on the grid (the double-click's first click does not stamp) |
+| clear every stamp, reject mark, unsure mark and ✕ on the screen | `Delete` (`delete`/Backspace on a Mac) |
+| commit the screen (only when every tile is marked; it also commits by itself 1 s after the last tile is marked) | `Enter`, or double-click anywhere on the grid (the double-click's first click does not stamp) |
 | undo the last screen | `Z` |
 | show the detection box (yellow) and other candidates in the tile (dashed cyan) | hold `Space` |
 | centre zoom of the tiles (full context, 192, 128, 64 px) | `+` / `-` (or `Shift+Ctrl+=` / `Shift+Ctrl+-`) |
 | look closer | hover; the wheel over a tile sets how close (192 down to 32 px, remembered; display only, not logged) |
+
+**Brush.** Like the two colour swatches in Paint, the window has a **brush** (what a click stamps: a label, or reject) and a **previous brush**. The reference cell shows the brush in its bottom band (red for reject) and the previous brush as a small swatch above it. Picking a reference sets the brush to its label; the old brush becomes previous. `X` swaps the two, and the reference follows: the reference last used for the new brush's label becomes active, and re-ranks exactly as a pick in the popup would (an unmarked screen at once, otherwise the next screen after Enter). Reject has no reference, so `X` to reject leaves the reference alone. A brush change never relabels tiles already stamped. The brush and previous brush are not logged; a session opens (or resumes) with the active reference's label and no previous brush.
+
+**Every tile must be marked** (stamped with any label, marked reject, or unsure) before a screen leaves. `Enter` or double-click on a screen with unmarked tiles does nothing except flash those tiles red and say "N tiles not marked". Once the last tile is marked the screen commits by itself after 1 second; any change in that second restarts the wait (or cancels it if a tile is unmarked again), and `Z` undoes an automatic commit as usual. A reject-marked tile (red ✕ and red frame) is logged exactly as an unstamped tile: its whole group is rejected.
 
 **Enter** commits: a stamped tile labels its whole group (the other sightings are recorded as carried), every unstamped tile rejects its whole group, an unsure tile marks its group unsure, and a ✕ rejects only that sighting (the rest of the group comes back later with its next-best sighting). A stamp and an unsure mark never sit on one tile: `U` on a stamped tile replaces the stamp, a click on an unsure tile stamps it, and a ✕ on the tile's own sighting clears both. A stamped tile shows a blue veil and its label in white capitals; under the pointer it shows plain. A tile whose group has a ✕ shows a small red ✕ badge (top right). A tile whose group has more than one sighting shows an amber ×N badge (N = all its sightings) at the bottom left; it stays visible under the pointer. The header shows the screen, the groups left and the turtle groups so far (groups stamped with a label of a `turtle` reference).
 

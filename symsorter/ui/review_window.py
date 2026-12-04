@@ -1,7 +1,8 @@
 """Review session window (v2): one per flight; the grid's top-left cell shows the active
-reference (a click opens the reference popup: every class's references, its seed and its
-sort switch), click-to-stamp tiles (one per group) fill the other cells, group popup, Enter
-commits."""
+reference and the brush (a click opens the reference popup: every class's references, its
+seed and its sort switch), click-to-stamp tiles (one per group) fill the other cells, group
+popup. Every tile must be marked before a screen commits (Enter, double-click, or on its own
+AUTO_COMMIT_MS after the last tile is marked)."""
 from __future__ import annotations
 
 import threading
@@ -10,13 +11,16 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 from PIL import Image
-from PySide6.QtCore import QObject, QPoint, QRect, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import (
+    QObject, QPoint, QRect, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal,
+)
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
     QRadioButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from symsorter.review.brush import REJECT, Brush, brush_name, uncovered
 from symsorter.review.crops import ZOOM_LEVELS, context_rect, zoom_rect
 from symsorter.review.contract import SORTS
 from symsorter.review.session import (
@@ -36,6 +40,10 @@ HOVER_DEFAULT = 4
 BOX_COLOUR = QColor(255, 220, 0)
 SELECT_VEIL = QColor(10, 40, 110, 165)
 NEIGHBOUR_COLOUR = QColor(0, 230, 255)  # other candidates in the same tile (shown with the box)
+AUTO_COMMIT_MS = 1000  # once every tile is marked, the screen commits after this delay
+FLASH_MS = 600         # how long Enter on an incomplete screen highlights the unmarked tiles
+FLASH_OUTLINE = "#ff3030"
+REJECT_OUTLINE = "#dc1e1e"  # frame of a tile marked reject (same red as X_BADGE)
 
 
 def neighbours_in_crop(c, items) -> list:
@@ -45,11 +53,13 @@ def neighbours_in_crop(c, items) -> list:
             and o.box[2] > x1 and o.box[0] < x2 and o.box[3] > y1 and o.box[1] < y2]
 
 
-HELP = ("click stamp (again: unstamp) · Shift-click range · right-click group (click a sighting: "
-        "✕ reject it only) · U unsure · Delete clear · Enter or double-click commit "
-        "(unstamped = rejected) · Z undo · Space boxes · hover/wheel zoom · +/- centre zoom · "
-        "click the top-left reference cell to pick the reference to stamp and rank by, "
-        "or set a class's sort (high / low / look)")
+HELP = ("click stamp with the brush (again: clear) · Shift-click range · X swap brush and previous "
+        "(the reference follows) "
+        "· R reject brush · A fill unmarked tiles with the brush · right-click group (click a "
+        "sighting: ✕ reject it only) · U unsure · Delete clear · every tile must be marked: the "
+        "screen then commits by itself, or Enter / double-click · Z undo · Space boxes · "
+        "hover/wheel zoom · +/- centre zoom · click the top-left reference cell to pick the "
+        "reference to stamp and rank by, or set a class's sort (high / low / look)")
 X_BADGE = QColor(220, 30, 30)  # a tile whose group has a sighting marked "reject this one only"
 ACTIVE_OUTLINE = "#ffb000"
 GROUP_BADGE = QColor(255, 176, 0)  # amber chip, bottom left: how many sightings the group has
@@ -241,8 +251,13 @@ class _GridHost(QWidget):
             self._window._double_click(None)
 
 
-def _draw_band(p: QPainter, r: QRect, text: str, bold: bool) -> None:
-    p.fillRect(r, QColor(0, 0, 0, 170))
+def _brush_fill(label: str) -> QColor:
+    return QColor(X_BADGE) if label == REJECT else QColor(SELECT_VEIL.rgb())
+
+
+def _draw_band(p: QPainter, r: QRect, text: str, bold: bool,
+               fill: QColor = QColor(0, 0, 0, 170)) -> None:
+    p.fillRect(r, fill)
     f = QFont()
     f.setBold(bold)
     f.setPixelSize(max(10, min(18, r.height() - 6)))
@@ -252,15 +267,27 @@ def _draw_band(p: QPainter, r: QRect, text: str, bold: bool) -> None:
                p.fontMetrics().elidedText(text, Qt.ElideRight, r.width() - 8))
 
 
+def _draw_swatch(p: QPainter, r: QRect, label: str) -> None:
+    """The previous brush, small (bottom right, above the brush band): its colour and name."""
+    p.fillRect(r, _brush_fill(label))
+    p.setPen(QPen(QColor(255, 255, 255), 1))
+    p.drawRect(r.adjusted(0, 0, -1, -1))
+    f = QFont()
+    f.setPixelSize(max(8, min(12, r.height() // 3)))
+    p.setFont(f)
+    p.drawText(r.adjusted(2, 0, -2, 0), Qt.AlignCenter | Qt.TextWordWrap, brush_name(label))
+
+
 class _RefCell(QLabel):
     """The grid's top-left cell: the active reference (or the seed shown in its place), its
-    class and sort on top, the stamp caption below. Never a candidate; a click opens the
-    reference popup."""
+    class and sort on top, the brush (what a click stamps, or "reject") below and the previous
+    brush as a small swatch above it. Never a candidate; a click opens the reference popup."""
 
     def __init__(self, window: "ReviewWindow") -> None:
         super().__init__()
         self._window = window
         self.lines: Tuple[str, str, str] = ("", "", "")  # (class, sort, caption) as drawn
+        self.brush: Tuple[Optional[str], Optional[str]] = (None, None)  # (brush, previous) shown
         self.seed: Optional[str] = None
         self.setObjectName("refcell")
         self.setAlignment(Qt.AlignCenter)
@@ -514,11 +541,21 @@ class ReviewWindow(QDialog):
         self.resize(1300, 900)
         self._tiles: List[_Tile] = []
         self._screen: list = []
-        self._stamps: Dict[str, str] = {}  # shown sighting id -> label
+        self._stamps: Dict[str, str] = {}  # shown sighting id -> label, or REJECT
         self._unsure: Set[str] = set()
         self._xs: Set[str] = set()  # sightings marked "reject this sighting only"
         self._group_ids: Dict[str, List[str]] = {}  # shown id -> its group's member ids
         self._marks_gen = 0  # bumped on every change of stamps / unsure / ✕
+        self._brush: Optional[Brush] = None  # made from the active reference when first needed
+        self._ref_for_label: Dict[str, str] = {}  # brush label -> reference X brings back
+        self._auto_timer = QTimer(self)  # armed while every tile is marked
+        self._auto_timer.setSingleShot(True)
+        self._auto_timer.timeout.connect(self._auto_commit)
+        self._cover_message = False  # the message on view is "N tiles not marked"
+        self._flash: Set[int] = set()  # unmarked tiles highlighted after a refused commit
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setSingleShot(True)
+        self._flash_timer.timeout.connect(self._end_flash)
         self._before_click: Optional[tuple] = None  # marks before the last click, for double-click
         self._popup = None  # the open _GroupPopup or _RefPopup
         self._missing: Set[str] = set()
@@ -646,6 +683,9 @@ class ReviewWindow(QDialog):
         self._xs.clear()
         self._group_ids = {}
         self._marks_gen += 1
+        self._auto_timer.stop()
+        self._flash.clear()
+        self._flash_timer.stop()
         self._before_click = None
         self._anchor = None
         cols, rows = self.session.grid or self.session._prov or (1, 1)
@@ -692,12 +732,13 @@ class ReviewWindow(QDialog):
         self.header.setText(f"{self.session.candidates.flight} · screen {eng.screen_no} · "
                             f"groups left {eng.groups_left} · "
                             f"turtle groups so far {len(self.session.turtle_group_ids())} · "
-                            f"stamping {self.session.active_ref().label} · "
+                            f"stamping {brush_name(self._brushes().current)} · "
                             f"sort {self.session.active_sort()}")
 
     def _show_message(self, text: str) -> None:
         self.message.setText(text)
         self.message.show()
+        self._cover_message = False
 
     def _finish(self) -> None:
         s = self.session.write_summary()
@@ -712,9 +753,18 @@ class ReviewWindow(QDialog):
             f"{s['unsure_groups']} unsure.")
         self._finished = True
 
-    # ---- marks: stamps, unsure, ✕ ---------------------------------------------------
+    # ---- marks: stamps, reject, unsure, ✕ -------------------------------------------
     def stamps(self) -> Dict[str, str]:
-        return dict(self._stamps)
+        """Stamped tiles and their labels (reject marks are not labels)."""
+        return {cid: label for cid, label in self._stamps.items() if label != REJECT}
+
+    def rejects(self) -> Set[str]:
+        """Tiles marked with the reject brush (logged as unstamped: group rejected)."""
+        return {cid for cid, label in self._stamps.items() if label == REJECT}
+
+    def uncovered(self) -> List[int]:
+        """Tiles with no stamp, reject mark or unsure mark."""
+        return uncovered([c.id for c in self._screen], self._stamps, self._unsure)
 
     def unsure_ids(self) -> Set[str]:
         return set(self._unsure)
@@ -742,21 +792,26 @@ class ReviewWindow(QDialog):
             self._render_tile(i)
         if self._popup is not None:
             self._popup.refresh()
+        self._check_cover()
+
+    def _mark(self, cid: str, label: str) -> None:
+        """Stamp (or reject-mark) one tile with ``label``; it is no longer unsure. A labelled
+        shown sighting can't also be rejected on its own; a reject mark keeps its ✕."""
+        self._unsure.discard(cid)
+        self._stamps[cid] = label
+        if label != REJECT:
+            self._xs.discard(cid)
 
     def stamp(self, i: int) -> None:
-        """Click: stamp with the active label; same label again unstamps; another restamps.
-        A click on an unsure tile stamps it (never both)."""
+        """Click: stamp with the brush; the brush's own label again clears; another label (or
+        reject) is replaced. A click on an unsure tile stamps it (never both)."""
         if not self._editable(i):
             return
-        cid, label = self._screen[i].id, self.session.active_ref().label
-        if cid in self._unsure:
-            self._unsure.discard(cid)
-            self._stamps[cid] = label
-        elif self._stamps.get(cid) == label:
+        cid, label = self._screen[i].id, self._brushes().current
+        if cid not in self._unsure and self._stamps.get(cid) == label:
             del self._stamps[cid]
         else:
-            self._stamps[cid] = label
-        self._xs.discard(cid)  # a stamped shown sighting can't also be rejected on its own
+            self._mark(cid, label)
         self._anchor = i
         self._changed(i)
 
@@ -767,14 +822,21 @@ class ReviewWindow(QDialog):
         if self._anchor is None or self._anchor >= len(self._screen):
             self.stamp(i)
             return
-        label = self.session.active_ref().label
+        label = self._brushes().current
         lo, hi = sorted((self._anchor, i))
         for k in range(lo, hi + 1):
-            cid = self._screen[k].id
-            self._unsure.discard(cid)
-            self._xs.discard(cid)
-            self._stamps[cid] = label
+            self._mark(self._screen[k].id, label)
         self._changed(*range(lo, hi + 1))
+
+    def fill_uncovered(self) -> None:
+        """A: every unmarked tile gets the brush (reject included)."""
+        if self._blocked or self._finished:
+            return
+        todo = self.uncovered()
+        label = self._brushes().current
+        for k in todo:
+            self._mark(self._screen[k].id, label)
+        self._changed(*todo)
 
     def toggle_unsure(self, i: int) -> None:
         """U: mark the tile unsure (clears its stamp and ✕); again: clear the mark."""
@@ -790,7 +852,7 @@ class ReviewWindow(QDialog):
         self._changed(i)
 
     def clear_screen(self) -> None:
-        """Delete: every stamp, unsure mark and ✕ on the screen."""
+        """Delete: every stamp, reject mark, unsure mark and ✕ on the screen."""
         if self._blocked or self._finished:
             return
         self._stamps.clear()
@@ -809,7 +871,8 @@ class ReviewWindow(QDialog):
         else:
             self._xs.add(member_id)
             if member_id == cid:  # ✕ on the shown sighting: it is no longer stamped or unsure
-                self._stamps.pop(cid, None)
+                if self._stamps.get(cid) != REJECT:  # a reject mark is no label: it stays
+                    self._stamps.pop(cid, None)
                 self._unsure.discard(cid)
         self._changed(i)
 
@@ -856,6 +919,52 @@ class ReviewWindow(QDialog):
         if pop is not None:
             pop.close()
 
+    # ---- brush ----------------------------------------------------------------------
+    def _brushes(self) -> Brush:
+        if self._brush is None:  # on open and resume: the active reference's label
+            ref = self.session.active_ref()
+            self._brush = Brush(ref.label)
+            self._ref_for_label[ref.label] = ref.id
+        return self._brush
+
+    def _brush_to_ref(self, ref_id: str) -> None:
+        """The brush takes this reference's label, and X will come back to this reference."""
+        label = self._refs_by_id[ref_id].label
+        self._brushes().pick(label)
+        self._ref_for_label[label] = ref_id
+
+    def brush(self) -> Tuple[str, Optional[str]]:
+        """(brush, previous brush): what a click stamps (a label or REJECT), and the other."""
+        b = self._brushes()
+        return b.current, b.previous
+
+    def _brush_changed(self) -> None:
+        self._render_cell()
+        self._update_header()
+
+    def swap_brush(self) -> None:
+        """X: brush and previous brush trade places, and the reference follows the brush: the
+        one last used for its label becomes active, re-ranking as a popup pick would (an
+        unmarked screen at once, otherwise the next screen after Enter). Reject has no
+        reference: the active one stays."""
+        if self._blocked or self._finished:
+            return
+        b = self._brushes()
+        b.swap()
+        ref = self._ref_for_label.get(b.current)
+        if ref is not None and ref != self.session.active_ref().id:
+            self._strip().select(ref)
+            self._activate(ref)
+        else:
+            self._brush_changed()
+
+    def reject_brush(self) -> None:
+        """R: the brush becomes reject; the old one is previous (X toggles back)."""
+        if self._blocked or self._finished:
+            return
+        self._brushes().reject()
+        self._brush_changed()
+
     # ---- references -----------------------------------------------------------------
     def _has_marks(self) -> bool:
         return bool(self._stamps or self._unsure or self._xs)
@@ -865,6 +974,7 @@ class ReviewWindow(QDialog):
         if self._blocked or self._finished:
             return
         self._strip().select(ref_id)
+        self._brush_to_ref(ref_id)
         self._activate(ref_id)
 
     def pick_ref(self, ref_id: str) -> None:
@@ -922,13 +1032,19 @@ class ReviewWindow(QDialog):
 
     # ---- commit / undo --------------------------------------------------------------
     def commit(self):
-        """Enter: stamped tiles get their labels, unstamped tiles are rejected. Ignored while
-        a tile is loading or when the screen is empty. Returns the logged row, or None."""
+        """Enter: stamped tiles get their labels, reject-marked tiles are rejected. Ignored
+        while a tile is loading or when the screen is empty; refused (the unmarked tiles
+        flash) while any tile is unmarked. Returns the logged row, or None."""
         if self._blocked or self._finished or not self._screen or self.loading():
             return None
+        todo = self.uncovered()
+        if todo:
+            self._flash_uncovered(todo)
+            return None
+        self._auto_timer.stop()
         unsure = [c.id for c in self._screen if c.id in self._unsure]
         try:
-            row = self.session.commit(dict(self._stamps), unsure, sorted(self._xs))
+            row = self.session.commit(self.stamps(), unsure, sorted(self._xs))
         except (OSError, ValueError) as exc:
             self._show_message(f"This screen was not saved: {exc}")
             return None
@@ -936,6 +1052,37 @@ class ReviewWindow(QDialog):
         self._strip().seeded(row.seeds_added)
         self.show_screen()
         return row
+
+    def _check_cover(self) -> None:
+        """Every tile marked: (re)arm the auto-commit; otherwise disarm it."""
+        if self._screen and not self._blocked and not self._finished and not self.uncovered():
+            self._auto_timer.start(AUTO_COMMIT_MS)
+            if self._cover_message:
+                self.message.hide()
+        else:
+            self._auto_timer.stop()
+
+    def _auto_commit(self) -> None:
+        """The delay ran out with every tile marked. Waits (re-arms) while a tile is loading
+        or a popup is open."""
+        if self.loading() or self._popup is not None:
+            self._auto_timer.start(AUTO_COMMIT_MS)
+            return
+        self.commit()
+
+    def _flash_uncovered(self, todo: List[int]) -> None:
+        self._flash = set(todo)
+        self._flash_timer.start(FLASH_MS)
+        for i in todo:
+            self._render_tile(i)
+        self._show_message(f"{len(todo)} tiles not marked")
+        self._cover_message = True
+
+    def _end_flash(self) -> None:
+        old, self._flash = self._flash, set()
+        self._flash_timer.stop()
+        for i in old:
+            self._render_tile(i)
 
     def _undo(self) -> None:
         try:
@@ -950,6 +1097,8 @@ class ReviewWindow(QDialog):
                 self._sync_sorts()
             else:  # a screen from before this window opened: derive it from the history
                 self._strip_state = None
+            # the brush goes back to the undone screen's reference (the old one is previous)
+            self._brush_to_ref(self.session.active_ref().id)
             self.show_screen()  # re-reads the reference and sort the undone screen was shown with
 
     # ---- display zoom and box -------------------------------------------------------
@@ -1077,7 +1226,10 @@ class ReviewWindow(QDialog):
                                     self.tile_zoom(i), self._show_box)
         label = self._stamps.get(c.id)
         if label is not None and i != self._hover:  # under the pointer the tile shows plain
-            _draw_stamp(pm, stamp_text(label))
+            if label == REJECT:
+                _draw_big_x(pm)
+            else:
+                _draw_stamp(pm, stamp_text(label))
         if c.id in self._unsure:
             _draw_unsure(pm)
         if self._xs and any(m in self._xs for m in self._members_of(i)):
@@ -1086,9 +1238,13 @@ class ReviewWindow(QDialog):
         if members > 1:  # stays under the pointer, unlike the stamp text
             _draw_group_badge(pm, members)
         tile.setPixmap(pm)
-        border = SHOWN_OUTLINE if label is not None else (
-            "#e0a000" if c.id in self._unsure else "transparent")
-        tile.setStyleSheet(f"border: {5 if label is not None else 3}px solid {border};")
+        if i in self._flash:
+            border, width = FLASH_OUTLINE, 5
+        elif label is not None:
+            border, width = (REJECT_OUTLINE if label == REJECT else SHOWN_OUTLINE), 5
+        else:
+            border, width = ("#e0a000" if c.id in self._unsure else "transparent"), 3
+        tile.setStyleSheet(f"border: {width}px solid {border};")
 
     # ---- reference state and cell -----------------------------------------------------
     def _strip(self) -> StripState:
@@ -1136,15 +1292,25 @@ class ReviewWindow(QDialog):
                 p = QPainter(pm)
                 p.drawPixmap((side - pic.width()) // 2, (side - pic.height()) // 2, pic)
                 p.end()
+        b = self._brushes()
+        # the brush below: the reference's caption while it stamps the active label
+        caption = x.caption if b.current == self._refs_by_id[x.ref_id].label else brush_name(
+            b.current)
         band = max(16, side // 8)
         p = QPainter(pm)
         _draw_band(p, QRect(0, 0, side, band), f"{x.cls} · {x.sort}", True)
-        _draw_band(p, QRect(0, side - band, side, band), x.caption, False)
+        _draw_band(p, QRect(0, side - band, side, band), caption, True, _brush_fill(b.current))
+        if b.previous is not None:
+            sw = max(24, side // 3)
+            _draw_swatch(p, QRect(side - sw - 3, side - band - sw // 2 - 3, sw, sw // 2),
+                         b.previous)
         p.end()
         self.ref_cell.setPixmap(pm)
-        self.ref_cell.lines = (x.cls, x.sort, x.caption)
+        self.ref_cell.lines = (x.cls, x.sort, caption)
+        self.ref_cell.brush = (brush_name(b.current), brush_name(b.previous))
         self.ref_cell.seed = x.seed
-        self.ref_cell.setToolTip(f"{x.cls} · sort {x.sort} · stamps {x.caption}"
+        prev = f" (X: {brush_name(b.previous)})" if b.previous is not None else ""
+        self.ref_cell.setToolTip(f"{x.cls} · sort {x.sort} · stamps {caption}{prev}"
                                  " · click: pick a reference or change the sort")
 
     # ---- keys -----------------------------------------------------------------------
@@ -1177,6 +1343,15 @@ class ReviewWindow(QDialog):
                 return
             if k in (Qt.Key_Delete, Qt.Key_Backspace):  # Backspace is the Mac "delete" key
                 self.clear_screen()
+                return
+            if k == Qt.Key_X:
+                self.swap_brush()
+                return
+            if k == Qt.Key_R:
+                self.reject_brush()
+                return
+            if k == Qt.Key_A:
+                self.fill_uncovered()
                 return
         super().keyPressEvent(event)
 
