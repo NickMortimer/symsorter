@@ -1,5 +1,6 @@
 import os
 import shutil
+import sys
 import subprocess
 from pathlib import Path
 
@@ -14,7 +15,8 @@ def _run(mode, env_extra):
 
 
 def _argv(mode, tmp_path):
-    r = _run(mode, {"RSYNC_DRYRUN_ECHO": "1", "REVIEW_DIR": str(tmp_path / "local")})
+    r = _run(mode, {"RSYNC_DRYRUN_ECHO": "1", "REVIEW_DIR": str(tmp_path / "local"),
+                    "REVIEW_PYTHON": sys.executable, "PYTHONPATH": str(SCRIPT.parents[1])})
     assert r.returncode == 0, r.stderr
     return r.stdout.split()
 
@@ -27,15 +29,17 @@ def test_pull_argv(tmp_path):
                  "--include=golden/**/thumbs/*.jpg", "--include=*/", "--exclude=_work/",
                  "--exclude=old_v*/", "--exclude=*", "deepthinker:proj/review/"):
         assert want in a, want
-    assert "--include=decisions.jsonl" not in a
+    assert "--include=/*/*/decisions.jsonl" not in a
+    assert "--backup" in a and "--suffix=.prev" in a
     assert a.index("--exclude=_work/") < a.index("--include=*/")
 
 
 def test_push_argv(tmp_path):
     (tmp_path / "local").mkdir()
     a = _argv("push", tmp_path)
-    for want in ("--include=decisions.jsonl", "--include=summary.json",
-                 "--include=classifications.json", "--exclude=_work/", "--exclude=old_v*/"):
+    for want in ("--include=/*/*/decisions.jsonl", "--include=/*/*/summary.json",
+                 "--include=/golden/*/shortlist_v*/classifications.json",
+                 "--exclude=_work/", "--exclude=old_v*/"):
         assert want in a, want
     assert "--include=candidates.json" not in a
     assert a[-1] == "deepthinker:proj/review/"
@@ -62,6 +66,12 @@ def test_real_rsync_roundtrip(tmp_path):
     assert r.returncode == 0, r.stderr
     got = {str(p.relative_to(local)) for p in local.rglob("*") if p.is_file()}
     assert got == set(files_pull)
+    (remote / "F1/candidates.json").write_text("rebuilt")
+    assert _run("pull", env).returncode == 0
+    assert (local / "F1/candidates.json").read_text() == "rebuilt"
+    assert (local / "F1/candidates.json.prev").read_text() == "x"
+    (local / "F1/candidates.json.prev").unlink()
+    (local / "F1/candidates.json").write_text("x")
 
     for rel, name in (("F1/turtle/decisions.jsonl", "d"), ("F1/turtle/summary.json", "s"),
                       ("golden/turtle/shortlist_v1/classifications.json", "c"),
@@ -70,10 +80,67 @@ def test_real_rsync_roundtrip(tmp_path):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(name)
     (remote / "F1/turtle/decisions.jsonl").unlink()
+    for rel in ("F1/classifications.json", "golden/turtle/v1/thumbs/classifications.json",
+                "F1/turtle/classifications.json"):
+        (local / rel).parent.mkdir(parents=True, exist_ok=True)
+        (local / rel).write_text("nope")
+    (local / "F1/candidates.json").write_text("CHANGED")
+    (local / "F1/embeddings.npz").write_text("CHANGED")
+    env["REVIEW_PYTHON"] = "true"  # fixture files are not real contract files; guard tested below
     r = _run("push", env)
     assert r.returncode == 0, r.stderr
+    assert (remote / "F1/candidates.json").read_text() == "rebuilt"
+    assert (remote / "F1/embeddings.npz").read_text() == "x"
+    assert not (remote / "F1/classifications.json").exists()
+    assert not (remote / "golden/turtle/v1/thumbs/classifications.json").exists()
+    assert not (remote / "F1/turtle/classifications.json").exists()
     assert (remote / "F1/turtle/decisions.jsonl").read_text() == "d"
     assert (remote / "F1/turtle/summary.json").exists()
     assert (remote / "golden/turtle/shortlist_v1/classifications.json").exists()
     assert not (remote / "F1/old_v1/turtle").exists()
     assert not (remote / "F1/_work/decisions.jsonl").exists()
+
+
+def test_empty_host_requires_absolute_remote(tmp_path):
+    r = _run("pull", {"REVIEW_HOST": "", "REVIEW_REMOTE": "rel/path", "REVIEW_DIR": str(tmp_path)})
+    assert r.returncode == 1 and "absolute" in r.stderr
+
+
+def _flight(root, log_version):
+    from symsorter.review.contract import (Candidate, Candidates, DecisionRow, append_decision,
+                                            write_candidates)
+    c = write_candidates(root / "F1" / "candidates.json", Candidates(
+        "F1", "AU/X/F1", "runC", "/w.pth", 0.2, "dinov3:dinov2-base",
+        (Candidate("a#0", "a", (1, 2, 3, 4), 0.9),)))
+    append_decision(root / "F1" / "turtle" / "decisions.jsonl", DecisionRow(
+        flight="F1", cls="turtle", candidates_version=log_version or c.version, golden_version="g",
+        blend=0.5, grid=(4, 5), reviewer="n", time="2026-12-04T10:00:00", screen=1, key="T",
+        shown=("a#0",), positive=("a#0",), unsure=(), seed_added=None))
+    return c
+
+
+def test_stale_logs(tmp_path):
+    from symsorter.review.syncguard import stale_logs
+    _flight(tmp_path, None)
+    assert stale_logs(tmp_path) == []
+    (tmp_path / "F2" / "turtle").mkdir(parents=True)  # no candidates.json: ignored
+    (tmp_path / "F2" / "turtle" / "decisions.jsonl").write_text("garbage")
+    assert stale_logs(tmp_path) == []
+    shutil.rmtree(tmp_path / "F1")
+    _flight(tmp_path, "oldversion")
+    assert stale_logs(tmp_path) == [tmp_path / "F1" / "turtle" / "decisions.jsonl"]
+
+
+def test_push_aborts_on_stale_log(tmp_path):
+    local = tmp_path / "local"
+    _flight(local, "oldversion")
+    env = {"RSYNC_DRYRUN_ECHO": "1", "REVIEW_DIR": str(local), "REVIEW_PYTHON": sys.executable,
+           "PYTHONPATH": str(SCRIPT.parents[1])}
+    r = _run("push", env)
+    assert r.returncode == 1
+    assert "aborted" in r.stderr and "decisions.jsonl" in r.stderr
+    assert "rsync" not in r.stdout
+    shutil.rmtree(local / "F1")
+    _flight(local, None)
+    r = _run("push", env)
+    assert r.returncode == 0 and "rsync" in r.stdout

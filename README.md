@@ -388,31 +388,35 @@ Sort a flight's detector candidates into turtle / reject (and unsure) by seeing 
 symsorter review-golden-shortlist --thumb-roi thumb_roi.csv --survey-root ROOT --out ~/proj/review/golden/turtle/shortlist_v1
 #    laptop: open shortlist_v1/grid.npz in the SymSorter grid, load classes.yaml, press 1 on the picks, save classifications.json
 symsorter review-golden-finalise ~/proj/review/golden/turtle/shortlist_v1 --out-root ~/proj/review/golden   # writes golden/turtle/v<N>
-# 2. Candidates and embeddings for one flight (use --new-version to archive reviewed output to old_v<N>)
+# 2. Candidates and embeddings for one flight
 symsorter review-build dets.jsonl --flight FLIGHT --out ~/proj/review/FLIGHT
 ```
 
-**On the laptop** (runs the GUI): `review-sync pull`, then File > **Open Review Session...** (or `symsorter-gui`), pick the flight folder and the golden library (newest `v<N>` is used). The first open asks for survey roots and a reviewer name (`review.local.json`, laptop only). Decisions are appended to `<flight>/<class>/decisions.jsonl` on every screen; `summary.json` is written beside it. Then `review-sync push`.
+**On the laptop** (runs the GUI): `scripts/review-sync pull`, then in `symsorter-gui` choose File > **Open Review Session...**. The dialog asks only for the flight folder; the golden library is found at `<flight>/../golden/<class>/v<newest>`. The first open asks for survey roots and a reviewer name (`review.local.json` beside the flight folders, laptop only). Decisions are appended to `<flight>/<class>/decisions.jsonl` on every screen; `summary.json` is written beside it when the flight finishes. Then `scripts/review-sync push`.
 
 Each candidate is shown once. Click tiles to select them, then:
 
-- `T` selected are turtles (none selected: the whole screen is turtles)
-- `R` selected are rejects (none selected: the whole screen is rejected)
-- `U` mark the selected unsure
+- `T` selected are turtles, the rest of the screen are rejects (no selection: all turtles)
+- `R` selected are rejects, the rest are turtles (no selection: all rejects)
+- `U` mark the selected unsure (unsure tiles are neither turtle nor reject; `U` does not end the screen; clicking an unsure tile clears the mark)
 - `Z` undo the last screen
 - `+` / `-` (or `Shift+Ctrl+=` / `Shift+Ctrl+-`) change the centre zoom of the tiles (full context, 192, 128, 64 px)
 
-The screen grid is fixed from the screen served when a session starts (tiles at least 160 px). Resuming on a smaller screen is allowed while tiles stay at least 120 px; below that the window refuses to resume and tells you to use a larger screen. A candidate set or golden library that changed since the log started is refused.
+The screen grid is fixed at the first screen of a session (tiles at least 160 px). Resuming on a smaller display is allowed while tiles stay at least 120 px; below that the window waits (and grows if it can) until the grid fits. A candidate set or golden library that changed since the log started is refused.
 
 Sync (run on the laptop; each file has one writer):
 
 ```bash
 scripts/review-sync pull   # candidates.json, embeddings.npz, golden/** (manifest, embeddings, thumbs, shortlist.json, classes.yaml, grid.npz)
-scripts/review-sync push   # <class>/decisions.jsonl, <class>/summary.json, golden/*/shortlist_v*/classifications.json
+scripts/review-sync push   # <flight>/<class>/decisions.jsonl, <flight>/<class>/summary.json, golden/*/shortlist_v*/classifications.json
 scripts/review-sync both
 ```
 
-Settings: `REVIEW_HOST` (default `deepthinker`), `REVIEW_REMOTE` (default `proj/review`), `REVIEW_DIR` (default `~/review`). `_work/` and `old_v*/` never sync. Keep the golden library under `golden/` in that folder so it syncs with the flights.
+Settings: `REVIEW_HOST` (default `deepthinker`; empty means a local path, then `REVIEW_REMOTE` must be absolute), `REVIEW_REMOTE` (default `proj/review`), `REVIEW_DIR` (default `~/review`), `REVIEW_PYTHON` (default `python3`; must be able to import `symsorter`, used by the push check). `_work/` and `old_v*/` never sync. Keep the golden library under `golden/` in that folder so it syncs with the flights.
+
+Pull keeps any replaced `candidates.json` / `embeddings.npz` as `*.prev`. Push first checks every `<flight>/<class>/decisions.jsonl` against its flight's `candidates.json` and aborts, listing the files, if a log was written for different candidates.
+
+**Rebuilding a flight** (`review-build --new-version` on deepthinker archives the reviewed output to `old_v<N>`). Finish with the laptop first: `scripts/review-sync push` the old decisions, rebuild, then on the laptop move `<flight>/<class>/` into `<flight>/old_v<N>/` (the same `N` deepthinker used) and only then `scripts/review-sync pull`. Pulling before that leaves the old log beside the new candidates, and push will refuse it.
 
 ## Dropcam (best frame per burst, per station)
 

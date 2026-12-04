@@ -6,6 +6,7 @@
 #   review-sync both   # pull, then push
 #
 # Each file has one writer, so a direction only ever sends the files its side writes.
+# Pull keeps any replaced candidates.json/embeddings.npz as *.prev. Push refuses stale decision logs.
 # Frame images never cross; _work/ and old_v*/ folders never cross either way.
 #
 # Settings (environment variables):
@@ -18,7 +19,14 @@ set -euo pipefail
 host="${REVIEW_HOST-deepthinker}"
 remote="${REVIEW_REMOTE:-proj/review}"
 local_dir="${REVIEW_DIR:-$HOME/review}"
-if [ -n "$host" ]; then remote_spec="$host:$remote"; else remote_spec="$remote"; fi
+if [ -n "$host" ]; then
+  remote_spec="$host:$remote"
+else
+  case "$remote" in
+    /*) remote_spec="$remote" ;;
+    *) echo "review-sync: with an empty REVIEW_HOST, REVIEW_REMOTE must be an absolute path" >&2; exit 1 ;;
+  esac
+fi
 
 # -a keep times, -z compress (the link is slow), -m skip empty dirs.
 # rsync writes to a temp file and renames it, so a reader never sees half a file.
@@ -31,6 +39,7 @@ run() {
 pull() {
   mkdir -p "$local_dir"
   run "${RSYNC[@]}" \
+    --backup --suffix=.prev \
     --exclude='_work/' \
     --exclude='old_v*/' \
     --include='*/' \
@@ -47,13 +56,19 @@ pull() {
 
 push() {
   [ -d "$local_dir" ] || { echo "review-sync: $local_dir does not exist; run 'review-sync pull' first" >&2; exit 1; }
+  if ! stale=$("${REVIEW_PYTHON:-python3}" -m symsorter.review.syncguard "$local_dir"); then
+    echo "review-sync: push aborted. These decision logs do not match their flight's candidates.json" >&2
+    echo "(candidates were rebuilt; archive them into old_v<N>/ first, see README):" >&2
+    echo "$stale" >&2
+    exit 1
+  fi
   run "${RSYNC[@]}" \
     --exclude='_work/' \
     --exclude='old_v*/' \
     --include='*/' \
-    --include='decisions.jsonl' \
-    --include='summary.json' \
-    --include='classifications.json' \
+    --include='/*/*/decisions.jsonl' \
+    --include='/*/*/summary.json' \
+    --include='/golden/*/shortlist_v*/classifications.json' \
     --exclude='*' \
     "$local_dir/" "$remote_spec/"
 }
