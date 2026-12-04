@@ -41,8 +41,10 @@ class ScreenResult:
 class ReviewEngine:
     """Candidates fall into groups (``groups[i] is None`` -> own group). Each screen shows the
     top ``tiles`` eligible groups for the active reference, one tile per group: the group's
-    highest-score undecided sighting. A candidate without a score (None/NaN) ranks below every
-    scored one and is outside every score range."""
+    highest-score undecided sighting. A candidate without a score (None/NaN) is picked last
+    within its group and is outside every score range; groups whose shown sighting has no score
+    come after every scored group on a screen, ordered among themselves by similarity alone.
+    The blended rank (score_pct and sim_pct) is computed over the scored eligible groups."""
 
     def __init__(self, ids: Sequence[str], scores: Sequence[Optional[float]], emb: np.ndarray,
                  groups: Sequence[Optional[str]], refs: Sequence[RefSpec], tiles: int, active: str):
@@ -173,12 +175,20 @@ class ReviewEngine:
             shown = shown[(sc >= lo) & (sc <= hi)]  # NaN compares False: outside every range
         if len(shown) == 0:
             return [], ref.id  # not cached: another reference may find groups
-        sim = self._ref_sim[ref.id][shown]
+        sim = self._ref_sim[ref.id]
         if ref.label in self._seed_sim:
-            sim = np.maximum(sim, self._seed_sim[ref.label][shown])
+            sim = np.maximum(sim, self._seed_sim[ref.label])
+        scored = ~np.isnan(self._score[shown])
+        top, rest = shown[scored], shown[~scored]
         w = float(ref.weight)
-        rank = w * self._score_pct[shown] + (1 - w) * rankdata(sim, method="average") / len(shown)
-        idx = [int(k) for k in shown[np.argsort(-rank, kind="stable")[: self._tiles]]]
+        order = []
+        if len(top):
+            rank = (w * self._score_pct[top]
+                    + (1 - w) * rankdata(sim[top], method="average") / len(top))
+            order += list(top[np.argsort(-rank, kind="stable")])
+        # unscored groups always come after every scored one, ordered by sim alone
+        order += list(rest[np.argsort(-sim[rest], kind="stable")])
+        idx = [int(k) for k in order[: self._tiles]]
         self._cache = (idx, ref.id)
         return self._cache
 

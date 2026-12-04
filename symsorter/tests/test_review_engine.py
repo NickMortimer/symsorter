@@ -203,8 +203,11 @@ def _expected_screen(scores, emb, groups, decided, ref_emb, seed_embs, w, rng, t
     sim = emb[elig] @ ref_emb
     for s in seed_embs:
         sim = np.maximum(sim, emb[elig] @ s)
-    rank = w * score_pct[elig] + (1 - w) * rankdata(sim, method="average") / len(elig)
-    return [f"c{k}" for k in elig[np.argsort(-rank, kind="stable")[:tiles]]]
+    has = np.array([scores[k] is not None for k in elig])
+    top, rest = elig[has], elig[~has]
+    rank = w * score_pct[top] + (1 - w) * rankdata(sim[has], method="average") / len(top)
+    order = list(top[np.argsort(-rank, kind="stable")]) + list(rest[np.argsort(-sim[~has], kind="stable")])
+    return [f"c{k}" for k in order[:tiles]]
 
 
 def _decide_groups(decided, groups, shown):
@@ -245,6 +248,22 @@ def test_none_score_ranks_last_and_is_outside_every_range():
     assert e.current_screen() == ["c1"]
     e = engine(groups=["g", "g"], scores=[None, 0.1], tiles=1)
     assert e.current_screen() == ["c1"]
+
+
+def test_none_score_ranks_last_at_default_weight():
+    # c0 has no score but is the closest match to the reference: still last on screen
+    emb = np.stack([_vec(1)] + [_vec(k % 3 - 1, 1, 0.5) for k in range(1, 20)])
+    scores = [None] + [0.01 * k for k in range(1, 20)]
+    e = engine(scores=scores, tiles=20, emb=emb, refs=[ref("t", "turtle_deep", emb=_vec(1))])
+    screen = e.current_screen()
+    assert len(screen) == 20 and screen[-1] == "c0"
+
+
+def test_unscored_groups_ranked_among_themselves_by_sim():
+    emb = np.stack([_vec(0, 1), _vec(1, 1), _vec(1), _vec(1, 1)])
+    e = engine(scores=[None, None, 0.1, None], tiles=4, emb=emb,
+               refs=[ref("t", "turtle_deep", emb=_vec(1))])
+    assert e.current_screen() == ["c2", "c1", "c3", "c0"]   # c1/c3 tie on sim: candidate order
 
 
 def test_commit_validation():
