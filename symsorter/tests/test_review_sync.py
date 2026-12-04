@@ -9,9 +9,10 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "review-sync"
 
 
-def _run(mode, env_extra):
-    env = {**os.environ, **env_extra}
-    return subprocess.run([str(SCRIPT), mode], env=env, capture_output=True, text=True)
+def _run(mode, env_extra, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("REVIEW_")}
+    env = {"REVIEW_SYNC_CONF": "/nonexistent/review-sync.conf", **env, **env_extra}
+    return subprocess.run([str(SCRIPT), mode, *args], env=env, capture_output=True, text=True)
 
 
 def _argv(mode, tmp_path):
@@ -196,3 +197,50 @@ def test_push_check_failed_when_symsorter_not_importable(tmp_path):
     assert r.returncode == 1
     assert "No module named" in r.stderr
     assert "push check failed" in r.stderr and "do not match" not in r.stderr
+
+
+def _dry(tmp_path, mode="push", *args, **env):
+    base = {"RSYNC_DRYRUN_ECHO": "1", "REVIEW_PYTHON": sys.executable,
+            "PYTHONPATH": str(SCRIPT.parents[1])}
+    r = _run(mode, {**base, **env}, *args)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.split(), r.stderr
+
+
+def test_config_file_sets_host_and_env_wins(tmp_path):
+    (tmp_path / "local").mkdir()
+    conf = tmp_path / "rs.conf"
+    conf.write_text(f"# laptop\nREVIEW_HOST=deep\nREVIEW_DIR={tmp_path / 'local'}\n")
+    a, _ = _dry(tmp_path, REVIEW_SYNC_CONF=str(conf))
+    assert a[-1] == "deep:proj/review/"
+    a, _ = _dry(tmp_path, REVIEW_SYNC_CONF=str(conf), REVIEW_HOST="other")
+    assert a[-1] == "other:proj/review/"
+
+
+def test_config_command_writes_and_replaces(tmp_path):
+    conf = tmp_path / "cfg" / "rs.conf"
+    env = {"REVIEW_SYNC_CONF": str(conf)}
+    assert _run("config", env, "REVIEW_HOST=deep").returncode == 0
+    assert _run("config", env, "REVIEW_HOST=deep2", "REVIEW_PYTHON=/x/python").returncode == 0
+    assert conf.read_text().splitlines() == ["REVIEW_HOST=deep2", "REVIEW_PYTHON=/x/python"]
+    r = _run("config", env, "BOGUS=1")
+    assert r.returncode == 2 and "unknown setting" in r.stderr
+
+
+def test_folder_argument_sets_both_ends_and_says_so(tmp_path):
+    hyb = tmp_path / "review_hybrid"
+    hyb.mkdir()
+    a, err = _dry(tmp_path, "push", str(hyb) + "/", REVIEW_HOST="deep")
+    assert a[-2] == f"{hyb}/" and a[-1] == "deep:proj/review_hybrid/"
+    assert f"push {hyb} -> deep:proj/review_hybrid" in err
+
+
+def test_folder_argument_keeps_remote_given_in_env_not_in_config(tmp_path):
+    hyb = tmp_path / "review_hybrid"
+    hyb.mkdir()
+    conf = tmp_path / "rs.conf"
+    conf.write_text("REVIEW_REMOTE=proj/review\n")
+    a, _ = _dry(tmp_path, "push", str(hyb), REVIEW_SYNC_CONF=str(conf))
+    assert a[-1] == "deepthinker:proj/review_hybrid/"
+    a, _ = _dry(tmp_path, "push", str(hyb), REVIEW_REMOTE="proj/elsewhere")
+    assert a[-1] == "deepthinker:proj/elsewhere/"

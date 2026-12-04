@@ -429,6 +429,10 @@ scripts/review-sync push   # <flight>/decisions.jsonl, <flight>/summary.json, go
 scripts/review-sync both
 ```
 
+Several flight folders on the laptop: give the folder, e.g. `scripts/review-sync push ~/review_hybrid`; the deepthinker side is then `proj/review_hybrid` (unless `REVIEW_REMOTE` is set in the environment). Every run prints which folders it syncs.
+
+Settings stick with `scripts/review-sync config REVIEW_HOST=deep` (written to `~/.config/review-sync.conf`, or `REVIEW_SYNC_CONF`; `scripts/review-sync config` shows them). Environment variables still win over the file.
+
 Settings: `REVIEW_HOST` (default `deepthinker`; empty means a local path, then `REVIEW_REMOTE` must be absolute), `REVIEW_REMOTE` (default `proj/review`), `REVIEW_DIR` (default `~/review`), `REVIEW_PYTHON` (default `python3`; must be able to import `symsorter`, used by the push check). `_work/` and `old_v*/` never sync. Keep the golden library under `golden/` in that folder so it syncs with the flights.
 
 Pull keeps a `*.prev` copy of any pulled file it replaces (candidates, embeddings, manifest, `grid.npz`, thumbs too). Push first checks every `<flight>/decisions.jsonl` against its flight's `candidates.json` and aborts, listing the files, if a log was written for different candidates.
