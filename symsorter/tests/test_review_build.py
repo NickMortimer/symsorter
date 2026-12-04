@@ -11,7 +11,8 @@ from symsorter.tests.test_review_crops import FakeEncoder
 def _setup(tmp_path, sealed_ids=""):
     frames = []
     for n in range(2):
-        p = tmp_path / f"fr{n}.jpg"
+        p = tmp_path / "F1" / f"fr{n}.jpg"
+        p.parent.mkdir(exist_ok=True)
         Image.new("RGB", (400, 400), (60 * n + 30,) * 3).save(p)
         frames.append(p)
     dets = tmp_path / "dets.jsonl"
@@ -120,3 +121,82 @@ def test_stale_chunks_without_fingerprint_are_dropped(tmp_path):
     enc = FakeEncoder()
     build_flight(dets, out, "F1", enc, sealed=sealed)
     assert enc.calls > 0
+
+
+def _bare_dets(tmp_path, names=("fr0.jpg", "fr1.jpg")):
+    dets = tmp_path / "bare.jsonl"
+    with open(dets, "w") as f:
+        for name in names:
+            f.write(json.dumps({"frame": name, "dets": [[10, 10, 50, 50, 0.9]]}) + "\n")
+    return dets
+
+
+def test_line_and_frame_index_are_null_until_the_chase(tmp_path):
+    _, dets, sealed = _setup(tmp_path)
+    c = build_flight(dets, tmp_path / "out", "F1", FakeEncoder(), sealed=sealed)
+    assert all(i.line is None and i.frame_index is None for i in c.items)
+    raw = json.loads((tmp_path / "out" / "candidates.json").read_text())
+    assert all(i["line"] is None and i["frame_index"] is None for i in raw["items"])
+
+
+def test_bare_frame_names_resolved_via_survey_roots(tmp_path):
+    _, _, sealed = _setup(tmp_path)
+    roots = tmp_path / "surveys"
+    for n in range(2):
+        p = roots / "AU" / "F1" / "F1" / f"fr{n}.JPG"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (400, 400), (90,) * 3).save(p)
+    dets = _bare_dets(tmp_path)
+    c = build_flight(dets, tmp_path / "out", "F1", FakeEncoder(), sealed=sealed,
+                     survey_roots=[roots])
+    assert [i.id for i in c.items] == ["fr0#0", "fr1#0"]
+
+
+def test_unresolved_frames_fail_before_archive(tmp_path):
+    _, dets, sealed = _setup(tmp_path)
+    out = tmp_path / "out"
+    build_flight(dets, out, "F1", FakeEncoder(), sealed=sealed)
+    (out / "turtle").mkdir()
+    (out / "turtle" / "decisions.jsonl").write_text("{}\n")
+    before = (out / "candidates.json").read_bytes()
+    bare = _bare_dets(tmp_path, ("fr0.jpg", "gone1.jpg", "gone2.jpg"))
+    enc = FakeEncoder()
+    with pytest.raises(ValueError, match=r"2 frames.*gone1"):
+        build_flight(bare, out, "F1", enc, sealed=sealed, survey_roots=[tmp_path],
+                     new_version=True)
+    assert enc.calls == 0
+    assert not (out / "old_v1").exists()
+    assert (out / "candidates.json").read_bytes() == before
+    assert (out / "turtle" / "decisions.jsonl").exists()
+
+
+def test_build_refuses_sealed_survey_id(tmp_path):
+    _, dets, sealed = _setup(tmp_path, "AU/SITE/SEALEDFLIGHT\n")
+    with pytest.raises(ValueError, match="sealed"):
+        build_flight(dets, tmp_path / "out", "F1", FakeEncoder(), sealed=sealed,
+                     survey_id="AU/SITE/SEALEDFLIGHT")
+
+
+def test_absolute_frame_in_wrong_flight_folder_refused(tmp_path):
+    _, _, sealed = _setup(tmp_path)
+    other = tmp_path / "F2" / "fr9.jpg"
+    other.parent.mkdir()
+    Image.new("RGB", (400, 400)).save(other)
+    dets = tmp_path / "abs.jsonl"
+    dets.write_text(json.dumps({"frame": str(other), "dets": [[10, 10, 50, 50, 0.9]]}) + "\n")
+    with pytest.raises(ValueError, match="F1"):
+        build_flight(dets, tmp_path / "out", "F1", FakeEncoder(), sealed=sealed)
+    assert not (tmp_path / "out").exists()
+
+
+def test_cli_review_build_reports_unresolved_frames(tmp_path):
+    from typer.testing import CliRunner
+
+    from symsorter.cli import app
+    _, _, sealed = _setup(tmp_path)
+    dets = _bare_dets(tmp_path, ("gone.jpg",))
+    res = CliRunner().invoke(app, ["review-build", str(dets), "--flight", "F1", "--out",
+                                   str(tmp_path / "out"), "--sealed", str(sealed),
+                                   "--survey-root", str(tmp_path)])
+    assert res.exit_code == 1 and "1 frames not found" in res.output and "gone" in res.output
+    assert not (tmp_path / "out").exists()

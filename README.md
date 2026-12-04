@@ -389,10 +389,12 @@ symsorter review-golden-shortlist --thumb-roi thumb_roi.csv --survey-root ROOT -
 #    laptop: open shortlist_v1/grid.npz in the SymSorter grid, load classes.yaml, press 1 on the picks, save classifications.json
 symsorter review-golden-finalise ~/proj/review/golden/turtle/shortlist_v1 --out-root ~/proj/review/golden   # writes golden/turtle/v<N>
 # 2. Candidates and embeddings for one flight
-symsorter review-build dets.jsonl --flight FLIGHT --out ~/proj/review/FLIGHT
+symsorter review-build dets.jsonl --flight FLIGHT --survey-id AU/SITE/FLIGHT --survey-root ROOT --out ~/proj/review/FLIGHT
 ```
 
-**On the laptop** (runs the GUI): `scripts/review-sync pull`, then in `symsorter-gui` choose File > **Open Review Session...**. The dialog asks only for the flight folder; the golden library is found at `<flight>/../golden/<class>/v<newest>`. The first open asks for survey roots and a reviewer name (`review.local.json` beside the flight folders, laptop only). Decisions are appended to `<flight>/<class>/decisions.jsonl` on every screen; `summary.json` is written beside it when the flight finishes. Then `scripts/review-sync push`.
+`review-build` finds each frame in `dets.jsonl` by its stem under the `--survey-root` folders (repeatable), only in folders named for the flight: `ROOT/FLIGHT/images/`, `ROOT/FLIGHT/`, `ROOT/<country>/<site>/FLIGHT/`, or `ROOT/` itself when ROOT is the flight folder. It never searches a survey root recursively. An absolute frame path is used only if it exists in a folder named `FLIGHT`. Every frame is found before anything is archived or encoded; if any are missing it stops and lists the first few stems. It refuses a flight or `--survey-id` on the sealed list.
+
+**On the laptop** (runs the GUI): `scripts/review-sync pull`, then in `symsorter-gui` choose File > **Open Review Session...**. The dialog asks only for the flight folder; a new flight uses the newest golden library `<flight>/../golden/<class>/v<newest>`, and a flight already started reopens on the golden version its decisions log started with. The first open asks for survey roots and a reviewer name (`review.local.json` beside the flight folders, laptop only). Decisions are appended to `<flight>/<class>/decisions.jsonl` on every screen; `summary.json` is written beside it when the flight finishes. Then `scripts/review-sync push`.
 
 Each candidate is shown once. Click tiles to select them, then:
 

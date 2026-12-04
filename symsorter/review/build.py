@@ -5,9 +5,10 @@ import hashlib
 import json
 import shutil
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
-from symsorter.outline.survey_lists import SurveyLists
+from symsorter.outline.frames import FrameResolver
+from symsorter.outline.survey_lists import SurveyLists, flights_from_ids, read_id_list
 from symsorter.review.contract import Candidate, Candidates, make_id, save_embeddings, write_candidates
 from symsorter.review.encode import Encoder, encode_frames_chunked
 
@@ -21,14 +22,15 @@ def _jsonl(path: Path):
 
 
 def read_detections(path: Path, floor: float) -> Frames:
+    """Frames as written in the JSONL (resolve them with resolve_frames).
+    ``line`` / ``frame_index`` stay None: the spec reserves them for the chase."""
     out: Frames = []
-    for line_no, rec in enumerate(_jsonl(path)):
+    for rec in _jsonl(path):
         frame = Path(rec["frame"])
         dets = sorted(rec["dets"], key=lambda d: -float(d[4]))  # stable for ties
         items = [
             Candidate(id=make_id(frame.stem, k), frame_stem=frame.stem,
-                      box=tuple(float(v) for v in d[:4]), score=float(d[4]),
-                      line=line_no, frame_index=len(out))
+                      box=tuple(float(v) for v in d[:4]), score=float(d[4]))
             for k, d in enumerate(dets) if float(d[4]) >= floor
         ]
         if items:
@@ -50,6 +52,42 @@ def read_extras(path: Path) -> Frames:
         ]
         out.append((frame, items))
     return out
+
+
+def resolve_frames(frames: Frames, flight: str, survey_roots: Sequence[Path]) -> Frames:
+    """Map every frame to a file on disk, or raise before anything is written.
+
+    An absolute path is used only if it exists in a folder named for the flight; any other
+    entry is looked up by stem with the strict resolver (never a recursive walk)."""
+    resolver = FrameResolver([Path(r) for r in survey_roots], strict=True)
+    out: Frames = []
+    unresolved: List[str] = []
+    for frame, items in frames:
+        if frame.is_absolute():
+            if frame.parent.name != flight:
+                raise ValueError(f"frame {frame} is not in a folder named {flight!r}")
+            found: Optional[Path] = frame if frame.is_file() else None
+        else:
+            found = resolver.find(flight, frame.stem)
+        if found is None:
+            unresolved.append(frame.stem)
+        else:
+            out.append((found, items))
+    if unresolved:
+        head = ", ".join(unresolved[:5]) + (", ..." if len(unresolved) > 5 else "")
+        raise ValueError(f"{len(unresolved)} frames not found for flight {flight!r} "
+                         f"under the survey roots: {head}")
+    return out
+
+
+def _refuse_sealed(sealed: Path, flight: str, survey_id: Optional[str]) -> None:
+    lists, _ = SurveyLists.from_files(Path(sealed), None, strict=True)
+    if lists.status_for_flight(flight) == "sealed":
+        raise ValueError(f"flight {flight!r} is sealed; refusing to build candidates")
+    if survey_id is not None:
+        ids = read_id_list(Path(sealed))
+        if survey_id.strip().rstrip("/") in ids or flights_from_ids([survey_id]) & lists.sealed:
+            raise ValueError(f"survey {survey_id!r} is sealed; refusing to build candidates")
 
 
 def _archive(out_dir: Path) -> None:
@@ -77,20 +115,20 @@ def _fingerprint(groups, encoder_name: str) -> str:
 def build_flight(dets: Path, out_dir: Path, flight: str, encoder: Encoder, *, sealed: Path,
                  survey_id: Optional[str] = None, floor: float = 0.2, detector: str = "",
                  weights: str = "", extras: Optional[Path] = None,
-                 new_version: bool = False) -> Candidates:
+                 new_version: bool = False, survey_roots: Sequence[Path] = ()) -> Candidates:
     out_dir = Path(out_dir)
-    lists, _ = SurveyLists.from_files(Path(sealed), None, strict=True)
-    if lists.status_for_flight(flight) == "sealed":
-        raise ValueError(f"flight {flight!r} is sealed; refusing to build candidates")
+    _refuse_sealed(Path(sealed), flight, survey_id)
+    frames = read_detections(Path(dets), floor)
+    if extras is not None:
+        frames += read_extras(Path(extras))
+    frames = resolve_frames(frames, flight, survey_roots)
+
     existing = sorted(out_dir.glob("*/decisions.jsonl"))
     if existing:
         if not new_version:
             raise FileExistsError(f"{existing[0]} exists; use --new-version to archive and rebuild")
         _archive(out_dir)
 
-    frames = read_detections(Path(dets), floor)
-    if extras is not None:
-        frames += read_extras(Path(extras))
     items = [c for _, cs in frames for c in cs]
     groups = [(p, [(c.id, c.box) for c in cs]) for p, cs in frames]
 

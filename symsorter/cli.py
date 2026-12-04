@@ -540,12 +540,18 @@ def review_build(
     detector: str = typer.Option("", "--detector", help="Detector name"),
     weights: str = typer.Option("", "--weights", help="Detector weights path"),
     new_version: bool = typer.Option(False, "--new-version", help="Archive existing reviewed output to old_v<N>"),
+    survey_root: List[Path] = typer.Option([], "--survey-root", help="Survey root to find frames in by stem, folders named for the flight only (repeatable)"),
 ):
     """Build review candidates and embeddings for one flight."""
     from .review.build import build_flight
     from .review.encode import DinoEncoder
-    c = build_flight(dets, out, flight, DinoEncoder(), sealed=sealed, survey_id=survey_id, floor=floor,
-                     detector=detector, weights=weights, extras=extras, new_version=new_version)
+    try:
+        c = build_flight(dets, out, flight, DinoEncoder(), sealed=sealed, survey_id=survey_id,
+                         floor=floor, detector=detector, weights=weights, extras=extras,
+                         new_version=new_version, survey_roots=list(survey_root))
+    except (ValueError, FileExistsError) as exc:
+        typer.echo(f"review-build: {exc}", err=True)
+        raise typer.Exit(1)
     frames = len({i.frame_stem for i in c.items})
     typer.echo(f"{len(c.items)} candidates in {frames} frames")
     typer.echo(f"{out / 'candidates.json'}\n{out / 'embeddings.npz'}")

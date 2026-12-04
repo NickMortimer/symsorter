@@ -21,16 +21,23 @@ class DinoEncoder:
     name = "dinov3:dinov2-base"
 
     def __init__(self, device: str | None = None, batch: int = 256):
+        """The model loads on first use, so callers can validate inputs first."""
+        self._device = device
+        self.batch = batch
+        self.model = self.processor = None
+
+    def _load(self) -> None:
         import torch
         from symsorter.clip_encode import load_dinov3_model
 
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.batch = batch
+        self.device = self._device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model, self.processor = load_dinov3_model("dinov2-base", self.device)
 
     def __call__(self, images: List[Image.Image]) -> np.ndarray:
         import torch
 
+        if self.model is None:
+            self._load()
         out = []
         with torch.no_grad():
             for i in range(0, len(images), self.batch):
