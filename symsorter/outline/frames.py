@@ -185,13 +185,13 @@ class FrameResolver:
                 found = _first_named(spot, stem)
                 if found is not None:
                     return found
-            found = _survey_match(root, flight, stem)
-            if found is not None:
-                return found
-            if root.name == flight:
+            if root.name == flight:  # root is the flight folder itself: check it before scanning its entries
                 found = _first_named(root, stem)
                 if found is not None:
                     return found
+            found = _survey_match(root, flight, stem)
+            if found is not None:
+                return found
             if self._strict:
                 continue
             indexed = self._stem_index(root).get(stem)
