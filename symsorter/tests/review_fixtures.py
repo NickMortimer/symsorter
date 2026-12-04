@@ -39,3 +39,36 @@ def make_lib(root: Path, cls: str, version: str, items: list, *, score_range="__
     save_embeddings(vdir / "embeddings.npz", ids, unit(rng.normal(size=(len(ids), 8))),
                     unit(rng.normal(size=(len(ids), 8))), encoder)
     return vdir
+
+
+def _synthetic_poses_and_looks(photos, objects):
+    """photos: [(stem, e, n, yaw, time)]; objects: [(e, n)] fixed ground points seen in every photo.
+    Looks are placed via the inverse of a nadir camera, then projected back with `project`."""
+    from symsorter.review.grouping import Look
+    from symsorter.review.pose import Pose, project
+    poses, looks = {}, []
+    h, f, cx, cy = 50.0, 1000.0, 500.0, 400.0
+    for stem, e, n, yaw, t in photos:
+        p = Pose(stem, e, n, h, yaw, 0.0, 0.0, f, f, cx, cy, 0.0, 0.0, 0.0, t)
+        poses[stem] = p
+        a = np.radians(yaw)
+        for k, (oe, on) in enumerate(objects):
+            de, dn = oe - e, on - n
+            right = de * np.cos(a) - dn * np.sin(a)
+            fwd = de * np.sin(a) + dn * np.cos(a)
+            ge, gn = project(p, cx + f * right / h, cy - f * fwd / h)
+            looks.append(Look(f"{stem}#{k}", stem, ge, gn, 0.9))
+    return poses, looks
+
+
+def synthetic_line(n_photos=4, step=14.0, objects=((0.0, 0.0),)):
+    """Photos on a straight northward track, 2 s apart; objects at fixed ground points."""
+    photos = [(f"p{i}", 0.0, -1.5 * step + i * step, 0.0, 2.0 * i) for i in range(n_photos)]
+    return _synthetic_poses_and_looks(photos, list(objects))
+
+
+def synthetic_two_lines():
+    """One flight: a northward line, a 10 s turn, then a southward line 6 m east over the same object."""
+    up = [(f"u{i}", 0.0, i * 14.0, 0.0, 2.0 * i) for i in range(4)]
+    down = [(f"d{i}", 6.0, (3 - i) * 14.0, 180.0, 16.0 + 2.0 * i) for i in range(4)]
+    return _synthetic_poses_and_looks(up + down, [(3.0, 20.0)])
