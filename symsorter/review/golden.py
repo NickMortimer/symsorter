@@ -18,7 +18,7 @@ from symsorter.outline.survey_lists import SurveyLists, flights_from_ids
 from symsorter.review.contract import (
     GOLDEN_SCHEMA, ContractError, combined, load_embeddings, save_embeddings,
 )
-from symsorter.review.crops import crop_pair
+from symsorter.review.crops import CONTEXT_PX, crop_pair
 from symsorter.review.encode import Encoder
 
 VIEWS = ("surface", "deep")
@@ -154,6 +154,11 @@ def shortlist(thumb_roi: Path, split_json: Path, sealed: Path, survey_roots: Lis
         items.append({**m, "thumb": thumb, "reason": reasons[i]})
     (out_dir / "shortlist.json").write_text(
         json.dumps({"encoder": encoder.name, "items": items}, indent=1), encoding="utf-8")
+    from symsorter.clip_encode import save_folder_embeddings
+    row_of = {m["id"]: i for i, m in enumerate(meta)}
+    save_folder_embeddings(
+        out_dir / "grid.npz", {it["thumb"]: emb[row_of[it["id"]]] for it in items},
+        {it["thumb"]: (CONTEXT_PX, CONTEXT_PX) for it in items}, model_type="dinov3")
     (out_dir / "classes.yaml").write_text(
         f"classes:\n  - name: {GOLDEN_CLASS}\n    class_id: 1\n    keystroke: \"1\"\n",
         encoding="utf-8")

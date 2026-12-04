@@ -504,12 +504,17 @@ def review_golden_shortlist(
     k: int = typer.Option(12, "--k", help="Number of clusters"),
     exclude_site: List[str] = typer.Option(["GRAV"], "--exclude-site", help="Site to exclude (repeatable)"),
 ):
-    """Shortlist golden-library candidates from train-side thumbs, for picking in the grid."""
+    """Shortlist golden-library candidates from train-side thumbs.
+
+Then, in the SymSorter grid, open OUT/grid.npz and load OUT/classes.yaml from the menu; mark the
+golden picks (key 1), then run review-golden-finalise OUT."""
     from .review.encode import DinoEncoder
     from .review.golden import shortlist
     counts = shortlist(thumb_roi, split, sealed, list(survey_root), out, DinoEncoder(),
                        k=k, exclude_sites=tuple(exclude_site))
     typer.echo(json.dumps(counts))
+    typer.echo(f"Next: open {out / 'grid.npz'} in the SymSorter grid, load {out / 'classes.yaml'} "
+               f"from the menu, mark picks with key 1, then run: symsorter review-golden-finalise {out} --out-root DIR")
 
 
 @app.command(name="review-golden-finalise")

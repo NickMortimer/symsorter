@@ -147,3 +147,28 @@ def test_finalise_refuses_no_picks(tmp_path):
         "images": [{"id": 0, "file_name": _items(sl)[0]["thumb"]}], "annotations": []}))
     with pytest.raises(ValueError):
         finalise(sl, tmp_path / "lib")
+
+
+def test_grid_npz_loads_in_grid_format(tmp_path):
+    from symsorter.clip_encode import load_existing_embeddings
+    _, sl = _run(tmp_path, k=3)
+    emb, _, meta = load_existing_embeddings(sl / "grid.npz")
+    assert set(emb) == {it["thumb"] for it in _items(sl)}
+    assert all((sl / f).exists() for f in emb)
+    assert meta["model_type"] == "dinov3"
+
+
+def test_finalise_reads_grid_written_classifications(tmp_path):
+    from symsorter.clip_encode import load_existing_embeddings
+    from symsorter.io.classifications import build_coco_data
+    _, sl = _run(tmp_path, k=3)
+    emb, _, _ = load_existing_embeddings(sl / "grid.npz")
+    names = sorted(emb)[:2]
+    coco = build_coco_data(
+        sl, emb, {}, ["golden"], {0: "1"}, {}, {n: {"class_id": 1, "class_name": "golden"} for n in names},
+        class_ids={0: 1})
+    assert len(coco["annotations"]) == 2
+    (sl / "classifications.json").write_text(json.dumps(coco))
+    with pytest.warns(UserWarning):
+        v = finalise(sl, tmp_path / "lib")
+    assert sorted(f"thumbs/{p.name}" for p in load_golden(v).thumbs) == names
