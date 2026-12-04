@@ -66,7 +66,7 @@ def test_keys_end_screens_and_write_log(qapp, tmp_path):
     QTest.keyClick(w, Qt.Key_R)
     r = rows(fd)
     assert len(r) == 2 and r[1].positive == ()
-    assert "screen 3" in w.header.text() and "turtles 1" in w.header.text()
+    assert "screen 3" in w.header.text() and "found 1" in w.header.text()
 
 
 def test_unsure_and_reverse_reject(qapp, tmp_path):
@@ -414,3 +414,64 @@ def test_shift_click_selects_range_and_ctrl_click_adds(qapp, tmp_path):
     assert w.selected_ids() == set(ids[1:5]) | {ids[6]}
     QTest.mouseClick(w._tiles[6], Qt.LeftButton, Qt.ControlModifier)
     assert ids[6] not in w.selected_ids()
+
+
+def _add_class(tmp_path, groot, cls):
+    import shutil
+    dst = tmp_path / "golden" / cls / "v1"
+    shutil.copytree(groot / "v1", dst)
+    m = json.loads((dst / "manifest.json").read_text())
+    m["class"] = cls
+    (dst / "manifest.json").write_text(json.dumps(m))
+
+
+def test_golden_classes_lists_classes_with_a_version(tmp_path):
+    fd, groot = _golden_tree(tmp_path)
+    _add_class(tmp_path, groot, "waves")
+    (tmp_path / "golden" / "empty").mkdir()
+    assert rw.golden_classes(tmp_path) == ["turtle", "waves"]
+
+
+def test_dialog_asks_for_class_and_opens_it_beside_turtle(qapp, tmp_path, monkeypatch):
+    fd, groot = _golden_tree(tmp_path)
+    _add_class(tmp_path, groot, "waves")
+    monkeypatch.setattr(rw, "_settings_for", lambda parent, root: (LocalSettings([tmp_path], "nick"), False))
+    asked = []
+
+    def pick(parent, title, label, items, current, editable):
+        asked.append((list(items), current))
+        return "waves", True
+    monkeypatch.setattr(rw.QInputDialog, "getItem", pick)
+    w = rw.open_review_session_dialog(None, fd)
+    _MADE.append(w)
+    assert asked == [(["turtle", "waves"], 0)]
+    assert w.session.cls == "waves" and w.session.golden.version == "v1"
+    assert "waves" in w.header.text() and "turtles" not in w.header.text()
+    QThreadPool.globalInstance().waitForDone(5000)
+    QCoreApplication.processEvents()
+    assert not w.loading()
+    QTest.keyClick(w, Qt.Key_R)
+    assert (fd / "waves" / "decisions.jsonl").is_file()
+    assert not (fd / "turtle" / "decisions.jsonl").exists()
+    # the turtle session of the same flight opens in its own window
+    monkeypatch.setattr(rw.QInputDialog, "getItem", lambda *a: ("turtle", True))
+    w2 = rw.open_review_session_dialog(None, fd)
+    _MADE.append(w2)
+    assert w2 is not w and w2.session.cls == "turtle"
+
+
+def test_dialog_cancel_at_class_choice_opens_nothing(qapp, tmp_path, monkeypatch):
+    fd, groot = _golden_tree(tmp_path)
+    _add_class(tmp_path, groot, "waves")
+    monkeypatch.setattr(rw, "_settings_for", lambda parent, root: (LocalSettings([tmp_path], "nick"), False))
+    monkeypatch.setattr(rw.QInputDialog, "getItem", lambda *a: ("", False))
+    assert rw.open_review_session_dialog(None, fd) is None
+
+
+def test_single_class_opens_without_asking(qapp, tmp_path, monkeypatch):
+    fd, groot = _golden_tree(tmp_path)
+    monkeypatch.setattr(rw, "_settings_for", lambda parent, root: (LocalSettings([tmp_path], "nick"), False))
+    monkeypatch.setattr(rw.QInputDialog, "getItem", lambda *a: pytest.fail("asked"))
+    w = rw.open_review_session_dialog(None, fd)
+    _MADE.append(w)
+    assert w.session.cls == "turtle"

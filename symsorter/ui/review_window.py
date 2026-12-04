@@ -10,7 +10,7 @@ from PIL import Image
 from PySide6.QtCore import QObject, QRect, QRunnable, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QScrollArea,
+    QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QScrollArea,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -30,7 +30,7 @@ HOVER_DEFAULT = 4
 BOX_COLOUR = QColor(255, 220, 0)
 
 HELP = ("Click toggle select (Shift-click range) · hover zooms, wheel sets how far · "
-        "hold Space show box · T selected are turtles (none selected: all) · "
+        "hold Space show box · T selected are {cls} (none selected: all) · "
         "R selected are rejects (none selected: all rejected) · U mark selected unsure · "
         "Z undo last screen · +/- centre zoom")
 
@@ -168,7 +168,7 @@ class ReviewWindow(QDialog):
         self.message.setAlignment(Qt.AlignCenter)
         self.message.hide()
         layout.addWidget(self.message)
-        help_label = QLabel(HELP)
+        help_label = QLabel(HELP.format(cls=session.cls))
         help_label.setWordWrap(True)
         layout.addWidget(help_label)
 
@@ -267,10 +267,10 @@ class ReviewWindow(QDialog):
 
     def _update_header(self) -> None:
         eng = self.session.engine
-        turtles = sum(len(h.positive) for h in eng.history)
+        found = sum(len(h.positive) for h in eng.history)
         self.header.setText(f"{self.session.candidates.flight} · {self.session.cls} · "
                             f"screen {eng.screen_no} · pool left {eng.remaining} · "
-                            f"turtles {turtles}")
+                            f"found {found}")
 
     def _show_message(self, text: str) -> None:
         self.message.setText(text)
@@ -283,7 +283,7 @@ class ReviewWindow(QDialog):
         self.header.setText(f"{s['flight']} · {s['class']} · finished")
         self._show_message(
             f"Finished: {s['screens']} screens, {s['tiles_shown']} tiles shown, "
-            f"{s['positives']} turtles, {s['unsure']} unsure, {s['rejects']} rejects.")
+            f"{s['positives']} {s['class']}, {s['unsure']} unsure, {s['rejects']} rejects.")
         self._finished = True
 
     # ---- selection ------------------------------------------------------------------
@@ -545,6 +545,15 @@ def _newest_golden(root: Path) -> Path:
     return max(versions, key=lambda p: int(p.name[1:]))
 
 
+def golden_classes(root: Path) -> List[str]:
+    """Classes with at least one golden version under <root>/golden/<class>/v<N>."""
+    base = Path(root) / "golden"
+    if not base.is_dir():
+        return []
+    return sorted(d.name for d in base.iterdir()
+                  if d.is_dir() and any(p.is_dir() and p.name[1:].isdigit() for p in d.glob("v*")))
+
+
 def _golden_for(flight_dir: Path, cls: str) -> Path:
     """The golden version a flight's decisions log started on; the newest for a new flight."""
     root = Path(flight_dir).parent / "golden" / cls
@@ -580,7 +589,7 @@ def _settings_for(parent, root: Path) -> Optional[Tuple[LocalSettings, bool]]:
     return LocalSettings(got[0], got[1]), True
 
 
-def open_review_session_dialog(parent, flight_dir: Optional[Path] = None, cls: str = "turtle",
+def open_review_session_dialog(parent, flight_dir: Optional[Path] = None, cls: Optional[str] = None,
                                golden_dir: Optional[Path] = None) -> Optional[ReviewWindow]:
     if flight_dir is None:
         chosen = QFileDialog.getExistingDirectory(parent, "Open review flight folder")
@@ -588,7 +597,16 @@ def open_review_session_dialog(parent, flight_dir: Optional[Path] = None, cls: s
             return None
         flight_dir = Path(chosen)
     flight_dir = Path(flight_dir)
-    key = str(flight_dir.resolve())
+    if cls is None:
+        classes = golden_classes(flight_dir.parent) or ["turtle"]
+        if len(classes) == 1:
+            cls = classes[0]
+        else:
+            cls, ok = QInputDialog.getItem(parent, "Review session", "Class to review:", classes,
+                                           classes.index("turtle") if "turtle" in classes else 0, False)
+            if not ok or not cls:
+                return None
+    key = f"{flight_dir.resolve()}::{cls}"  # one window per flight and class
     existing = _OPEN.get(key)
     if existing is not None and existing.isVisible():
         existing.raise_()
