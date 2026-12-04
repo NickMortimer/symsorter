@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Sync review-session files between this laptop and deepthinker.
+#
+#   review-sync pull   # deepthinker -> laptop: candidates, embeddings, golden library, shortlist grid + thumbs
+#   review-sync push   # laptop -> deepthinker: <class>/decisions.jsonl, <class>/summary.json, shortlist classifications.json
+#   review-sync both   # pull, then push
+#
+# Each file has one writer, so a direction only ever sends the files its side writes.
+# Frame images never cross; _work/ and old_v*/ folders never cross either way.
+#
+# Settings (environment variables):
+#   REVIEW_HOST    ssh host alias for deepthinker   (default: deepthinker; empty = local path, for tests)
+#   REVIEW_REMOTE  folder on deepthinker            (default: proj/review, relative to home)
+#   REVIEW_DIR     folder on this laptop            (default: ~/review)
+#   RSYNC_DRYRUN_ECHO=1  print the rsync command instead of running it (tests)
+set -euo pipefail
+
+host="${REVIEW_HOST-deepthinker}"
+remote="${REVIEW_REMOTE:-proj/review}"
+local_dir="${REVIEW_DIR:-$HOME/review}"
+if [ -n "$host" ]; then remote_spec="$host:$remote"; else remote_spec="$remote"; fi
+
+# -a keep times, -z compress (the link is slow), -m skip empty dirs.
+# rsync writes to a temp file and renames it, so a reader never sees half a file.
+RSYNC=(rsync -azm --itemize-changes)
+
+run() {
+  if [ -n "${RSYNC_DRYRUN_ECHO:-}" ]; then echo "$@"; else "$@"; fi
+}
+
+pull() {
+  mkdir -p "$local_dir"
+  run "${RSYNC[@]}" \
+    --exclude='_work/' \
+    --exclude='old_v*/' \
+    --include='*/' \
+    --include='candidates.json' \
+    --include='embeddings.npz' \
+    --include='manifest.json' \
+    --include='shortlist.json' \
+    --include='classes.yaml' \
+    --include='grid.npz' \
+    --include='golden/**/thumbs/*.jpg' \
+    --exclude='*' \
+    "$remote_spec/" "$local_dir/"
+}
+
+push() {
+  [ -d "$local_dir" ] || { echo "review-sync: $local_dir does not exist; run 'review-sync pull' first" >&2; exit 1; }
+  run "${RSYNC[@]}" \
+    --exclude='_work/' \
+    --exclude='old_v*/' \
+    --include='*/' \
+    --include='decisions.jsonl' \
+    --include='summary.json' \
+    --include='classifications.json' \
+    --exclude='*' \
+    "$local_dir/" "$remote_spec/"
+}
+
+case "${1:-}" in
+  pull) pull ;;
+  push) push ;;
+  both) pull; push ;;
+  *) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

@@ -377,6 +377,43 @@ rsync -av --exclude project.local.json deepthinker:/home/mor582/proj/slices/slic
 rsync -av --exclude project.local.json ./slices_r01/review.jsonl deepthinker:/home/mor582/proj/slices/slices_r01/
 ```
 
+## Review session (view-once)
+
+Sort a flight's detector candidates into turtle / reject (and unsure) by seeing each candidate once, in screens of grid tiles, with a strip of golden-library turtles for comparison. Work is split across two machines.
+
+**On deepthinker** (builds the data, run from a folder outside the repos):
+
+```bash
+# 1. Golden library: shortlist train-side thumbs, then pick in the normal grid, then finalise
+symsorter review-golden-shortlist --thumb-roi thumb_roi.csv --survey-root ROOT --out ~/proj/review/golden/turtle/shortlist_v1
+#    laptop: open shortlist_v1/grid.npz in the SymSorter grid, load classes.yaml, press 1 on the picks, save classifications.json
+symsorter review-golden-finalise ~/proj/review/golden/turtle/shortlist_v1 --out-root ~/proj/review/golden   # writes golden/turtle/v<N>
+# 2. Candidates and embeddings for one flight (use --new-version to archive reviewed output to old_v<N>)
+symsorter review-build dets.jsonl --flight FLIGHT --out ~/proj/review/FLIGHT
+```
+
+**On the laptop** (runs the GUI): `review-sync pull`, then File > **Open Review Session...** (or `symsorter-gui`), pick the flight folder and the golden library (newest `v<N>` is used). The first open asks for survey roots and a reviewer name (`review.local.json`, laptop only). Decisions are appended to `<flight>/<class>/decisions.jsonl` on every screen; `summary.json` is written beside it. Then `review-sync push`.
+
+Each candidate is shown once. Click tiles to select them, then:
+
+- `T` selected are turtles (none selected: the whole screen is turtles)
+- `R` selected are rejects (none selected: the whole screen is rejected)
+- `U` mark the selected unsure
+- `Z` undo the last screen
+- `+` / `-` (or `Shift+Ctrl+=` / `Shift+Ctrl+-`) change the centre zoom of the tiles (full context, 192, 128, 64 px)
+
+The screen grid is fixed from the screen served when a session starts (tiles at least 160 px). Resuming on a smaller screen is allowed while tiles stay at least 120 px; below that the window refuses to resume and tells you to use a larger screen. A candidate set or golden library that changed since the log started is refused.
+
+Sync (run on the laptop; each file has one writer):
+
+```bash
+scripts/review-sync pull   # candidates.json, embeddings.npz, golden/** (manifest, embeddings, thumbs, shortlist.json, classes.yaml, grid.npz)
+scripts/review-sync push   # <class>/decisions.jsonl, <class>/summary.json, golden/*/shortlist_v*/classifications.json
+scripts/review-sync both
+```
+
+Settings: `REVIEW_HOST` (default `deepthinker`), `REVIEW_REMOTE` (default `proj/review`), `REVIEW_DIR` (default `~/review`). `_work/` and `old_v*/` never sync. Keep the golden library under `golden/` in that folder so it syncs with the flights.
+
 ## Dropcam (best frame per burst, per station)
 
 For drop-camera folders. A **burst** is the frames sharing a group number in the filename (regex,
