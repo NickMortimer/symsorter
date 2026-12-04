@@ -404,7 +404,9 @@ Each candidate is shown once. Click tiles to select them, then:
 - `Z` undo the last screen
 - `+` / `-` (or `Shift+Ctrl+=` / `Shift+Ctrl+-`) change the centre zoom of the tiles (full context, 192, 128, 64 px)
 
-The screen grid is fixed at the first screen of a session (tiles at least 160 px). Resuming on a smaller display is allowed while tiles stay at least 120 px; below that the window waits (and grows if it can) until the grid fits. A candidate set or golden library that changed since the log started is refused.
+`T` and `R` do nothing while any tile on the screen still shows "loading…"; tiles marked "frame not found" or "frame unreadable" can be decided.
+
+The screen grid is fixed when the first screen is decided (tiles at least 160 px); until then it follows the window size, so maximising before the first key takes effect. Resuming on a smaller display is allowed while tiles stay at least 120 px; below that the window waits (and grows if it can) until the grid fits. A candidate set or golden library that changed since the log started is refused.
 
 Sync (run on the laptop; each file has one writer):
 

@@ -284,3 +284,49 @@ def test_reopen_with_missing_started_golden_version_says_so(qapp, tmp_path):
     shutil.rmtree(groot / "v1")
     with pytest.raises(FileNotFoundError, match="v1"):
         rw._golden_for(fd, "turtle")
+
+
+def test_t_and_r_ignored_while_a_tile_is_loading(qapp, tmp_path):
+    from PySide6.QtGui import QImage
+    fd, gd, s, w = build(tmp_path, with_frames=False)
+    w.show_screen()
+    cid = s.current_screen()[0].id
+    w._missing.discard(cid)
+    w._pending.add(cid)  # as if its frame were still being decoded
+    assert w.loading()
+    QTest.keyClick(w, Qt.Key_T)
+    QTest.keyClick(w, Qt.Key_R)
+    assert rows(fd) == []
+    w._on_loaded(cid, QImage(), "missing")  # resolved as not found: decidable
+    assert not w.loading()
+    QTest.keyClick(w, Qt.Key_R)
+    assert len(rows(fd)) == 1
+
+
+def test_async_load_blocks_keys_until_tiles_arrive(qapp, tmp_path):
+    import threading
+    import time
+    fd, gd = make_flight(tmp_path, 30, frames_root=tmp_path)
+    s = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"), tiles_for=lambda: (4, 2))
+    gate = threading.Event()
+    real = s.frame_path
+    s.frame_path = lambda c: (gate.wait(5), real(c))[1]  # decoding held until the gate opens
+    w = ReviewWindow(s, load_async=True)
+    try:
+        w.show_screen()
+        assert w.loading()
+        QTest.keyClick(w, Qt.Key_R)
+        assert rows(fd) == []
+        gate.set()
+        deadline = time.monotonic() + 5
+        while w.loading() and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert not w.loading()
+        QTest.keyClick(w, Qt.Key_R)
+        assert len(rows(fd)) == 1
+    finally:
+        gate.set()
+        rw.QThreadPool.globalInstance().waitForDone(5000)
+        w.close()
+        w.deleteLater()

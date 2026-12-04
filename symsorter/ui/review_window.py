@@ -264,6 +264,11 @@ class ReviewWindow(QDialog):
     def unsure_ids(self) -> Set[str]:
         return set(self._unsure)
 
+    def loading(self) -> bool:
+        """True while any tile on this screen is still loading (not found / unreadable
+        tiles are resolved and do not count)."""
+        return any(c.id in self._pending for c in self._screen)
+
     def toggle(self, tile_index: int) -> None:
         if self._blocked or self._finished or not 0 <= tile_index < len(self._screen):
             return
@@ -437,11 +442,9 @@ class ReviewWindow(QDialog):
                 return
             if self._blocked or self._finished:
                 return
-            if k == Qt.Key_T:
-                self._end("T")
-                return
-            if k == Qt.Key_R:
-                self._end("R")
+            if k in (Qt.Key_T, Qt.Key_R):
+                if not self.loading():  # never decide a screen before every tile is seen
+                    self._end("T" if k == Qt.Key_T else "R")
                 return
             if k == Qt.Key_U:
                 self._mark_unsure()
