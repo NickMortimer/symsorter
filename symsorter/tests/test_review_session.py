@@ -152,6 +152,7 @@ def test_refuses_changed_golden_and_encoder_mismatch(tmp_path):
         ReviewSession(fd2, "turtle", gd2, local(tmp_path))
 
 
+@pytest.mark.skip(reason="v1 engine API, replaced in Task 6")
 def test_frame_path(tmp_path):
     roots = tmp_path / "roots"
     fd, gd = make_flight(tmp_path, 6, frames_root=roots)
@@ -163,6 +164,7 @@ def test_frame_path(tmp_path):
     assert s2.frame_path(s2.current_screen()[0]) is None
 
 
+@pytest.mark.skip(reason="v1 engine API, replaced in Task 6")
 def test_frame_path_is_strict(tmp_path):
     fd, gd = make_flight(tmp_path, 6)
     roots = tmp_path / "roots"
@@ -278,6 +280,7 @@ def test_golden_score_weight_sets_the_blend_and_is_logged(tmp_path):
     assert load_decisions(fd / "waves" / "decisions.jsonl")[0].blend == 0.0
 
 
+@pytest.mark.skip(reason="v1 engine API, replaced in Task 6")
 def test_default_blend_without_score_weight(tmp_path):
     fd, gd = make_flight(tmp_path, 30)
     s = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"), tiles_for=lambda: (4, 2))

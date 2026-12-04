@@ -72,3 +72,33 @@ def synthetic_two_lines():
     up = [(f"u{i}", 0.0, i * 14.0, 0.0, 2.0 * i) for i in range(4)]
     down = [(f"d{i}", 6.0, (3 - i) * 14.0, 180.0, 16.0 + 2.0 * i) for i in range(4)]
     return _synthetic_poses_and_looks(up + down, [(3.0, 20.0)])
+
+
+D = 8  # embedding width for engine tests
+
+
+def _seeded_unit(n: int, seed: int) -> np.ndarray:
+    return unit(np.random.default_rng(seed).normal(size=(n, D))).astype(np.float32)
+
+
+def ref(rid: str, label: str, score_range=None, weight: float = 0.8, emb=None):
+    """A RefSpec with a small random unit embedding fixed by its id."""
+    from symsorter.review.engine import RefSpec
+    if emb is None:
+        emb = _seeded_unit(1, 1000 + sum(map(ord, rid)))[0]
+    return RefSpec(rid, label, np.asarray(emb, dtype=np.float32), score_range, weight)
+
+
+def engine(groups=None, scores=None, refs=None, tiles=2, active=None, emb=None, seed=0):
+    """A ReviewEngine over candidates c0..c{n-1}; default one turtle_deep reference, no range."""
+    from symsorter.review.engine import ReviewEngine
+    n = len(scores if scores is not None else groups)
+    if scores is None:
+        scores = list(np.random.default_rng(seed).random(n))
+    if groups is None:
+        groups = [None] * n
+    if refs is None:
+        refs = [ref("t", "turtle_deep")]
+    emb = _seeded_unit(n, seed) if emb is None else np.asarray(emb, dtype=np.float32)
+    return ReviewEngine([f"c{k}" for k in range(n)], scores, emb, groups, refs, tiles,
+                        (refs[0].id if refs else "t") if active is None else active)

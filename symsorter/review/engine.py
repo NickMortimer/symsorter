@@ -1,8 +1,9 @@
-"""Qt-free ranking engine for the review session (view-once screens, seeds, undo, replay)."""
+"""Qt-free group engine for the review session: one tile per group, labels from references,
+score ranges, per-label seeds, undo and replay."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Collection, List, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.stats import rankdata
@@ -10,45 +11,101 @@ from scipy.stats import rankdata
 from .contract import ContractError, DecisionRow
 
 BLEND = 0.8
+REJECTED = "rejected"
+UNSURE = "unsure"
+
+
+@dataclass(frozen=True)
+class RefSpec:
+    id: str
+    label: str
+    emb: np.ndarray
+    score_range: Optional[Tuple[float, float]]
+    weight: float
 
 
 @dataclass(frozen=True)
 class ScreenResult:
     screen: int
-    key: str
+    active_ref: str
+    active_range: Optional[Tuple[float, float]]
+    blend: float
     shown: Tuple[str, ...]
-    positive: Tuple[str, ...]
+    labels: Dict[str, str]
     unsure: Tuple[str, ...]
-    seed_added: Optional[str]
+    single_rejects: Tuple[str, ...]
+    carried: Dict[str, str]
+    seeds_added: Dict[str, str]
 
 
 class ReviewEngine:
+    """Candidates fall into groups (``groups[i] is None`` -> own group). Each screen shows the
+    top ``tiles`` eligible groups for the active reference, one tile per group: the group's
+    highest-score undecided sighting. A candidate without a score (None/NaN) ranks below every
+    scored one and is outside every score range."""
+
     def __init__(self, ids: Sequence[str], scores: Sequence[Optional[float]], emb: np.ndarray,
-                 golden: np.ndarray, tiles: int, blend: float = BLEND):
+                 groups: Sequence[Optional[str]], refs: Sequence[RefSpec], tiles: int, active: str):
         emb = np.asarray(emb, dtype=np.float32)
-        golden = np.asarray(golden, dtype=np.float32)
-        if len(golden) == 0:
-            raise ValueError("golden set is empty")
-        if len(ids) != len(emb) or len(ids) != len(scores):
-            raise ValueError("ids, scores and emb must have the same length")
+        n = len(ids)
+        if len(scores) != n or len(groups) != n or emb.ndim != 2 or len(emb) != n:
+            raise ValueError("ids, scores, groups and emb must have the same length")
+        if len(set(ids)) != n:
+            raise ValueError("candidate ids must be unique")
         if tiles < 1:
             raise ValueError("tiles must be >= 1")
+        if not refs:
+            raise ValueError("no references")
+        self._refs: Dict[str, RefSpec] = {}
+        for r in refs:
+            if r.id in self._refs:
+                raise ValueError(f"duplicate reference id {r.id!r}")
+            if np.shape(r.emb) != (emb.shape[1],):
+                raise ValueError(f"reference {r.id!r}: embedding width differs from candidates")
+            self._refs[r.id] = r
+        if active not in self._refs:
+            raise ValueError(f"unknown active reference {active!r}")
+
         self._ids = list(ids)
         self._index = {i: k for k, i in enumerate(self._ids)}
         self._emb = emb
         self._tiles = int(tiles)
-        self._blend = float(blend)
-        n = len(self._ids)
-        s = np.array([0.0 if v is None else float(v) for v in scores], dtype=np.float64)
-        self._score_pct = rankdata(s, method="average") / n if n else s
-        self._maxsim = (emb @ golden.T).max(axis=1) if n else np.zeros(0, dtype=np.float32)
-        self._in_pool = np.ones(n, dtype=bool)
-        self._seeds: List[str] = []
+        self._score = np.array([np.nan if v is None else float(v) for v in scores], dtype=np.float64)
+        self._key = np.where(np.isnan(self._score), -np.inf, self._score)
+        self._score_pct = rankdata(self._key, method="average") / n if n else self._key
+
+        slot: Dict[str, int] = {}
+        members: List[List[int]] = []
+        self._group_of = np.empty(n, dtype=np.int64)
+        for k, g in enumerate(groups):
+            if g is None or g not in slot:
+                if g is not None:
+                    slot[g] = len(members)
+                members.append([])
+            gi = len(members) - 1 if g is None else slot[g]
+            members[gi].append(k)
+            self._group_of[k] = gi
+        self._members = [np.array(m, dtype=np.int64) for m in members]
+
+        self._ref_sim = {r.id: emb @ np.asarray(r.emb, dtype=np.float32) for r in refs}
+        self._label_sim: Dict[str, np.ndarray] = {}
+        for r in refs:
+            s = self._ref_sim[r.id]
+            self._label_sim[r.label] = (s if r.label not in self._label_sim
+                                        else np.maximum(self._label_sim[r.label], s))
+
+        self._active = active
+        self._decided = np.zeros(n, dtype=bool)
+        self._shown = np.array([self._pick(m) for m in self._members], dtype=np.int64)
+        self._seeds: Dict[str, List[str]] = {}
+        self._seed_sim: Dict[str, np.ndarray] = {}
         self._history: List[ScreenResult] = []
         self._screen_no = 1
-        self._cache: Optional[List[int]] = None
+        self._cache: Optional[Tuple[List[int], str]] = None
         self._snapshot = None
         self._prev_snapshot = None
+
+    # --- state ------------------------------------------------------------------------------
 
     @property
     def screen_no(self) -> int:
@@ -56,72 +113,28 @@ class ReviewEngine:
 
     @property
     def remaining(self) -> int:
-        return int(self._in_pool.sum())
+        """Undecided candidates."""
+        return int((~self._decided).sum())
+
+    @property
+    def groups_left(self) -> int:
+        return int((self._shown >= 0).sum())
 
     @property
     def done(self) -> bool:
-        return self.remaining == 0
+        return self.groups_left == 0
 
     @property
-    def seeds(self) -> List[str]:
-        return list(self._seeds)
+    def active(self) -> str:
+        return self._active
 
     @property
     def history(self) -> List[ScreenResult]:
         return list(self._history)
 
-    def _screen_idx(self) -> List[int]:
-        if self._cache is None:
-            pool = np.flatnonzero(self._in_pool)
-            if len(pool) == 0:
-                self._cache = []
-            else:
-                r = (self._blend * self._score_pct[pool]
-                     + (1 - self._blend) * rankdata(self._maxsim[pool], method="average") / len(pool))
-                self._cache = [int(k) for k in pool[np.argsort(-r, kind="stable")[: self._tiles]]]
-        return self._cache
-
-    def current_screen(self) -> List[str]:
-        return [self._ids[k] for k in self._screen_idx()]
-
-    def end_screen(self, key: str, selected: Collection[str] = (),
-                   unsure: Collection[str] = ()) -> ScreenResult:
-        if key not in ("T", "R"):
-            raise ValueError(f"key must be 'T' or 'R', got {key!r}")
-        idx = self._screen_idx()
-        shown = tuple(self._ids[k] for k in idx)
-        on = set(shown)
-        selected, unsure = set(selected), set(unsure)
-        if not selected <= on or not unsure <= on:
-            raise ValueError("selected/unsure ids must be on the current screen")
-        if key == "T":
-            pos = [i for i in shown if (i in selected if selected else True) and i not in unsure]
-        elif selected:
-            pos = [i for i in shown if i not in selected and i not in unsure]
-        else:
-            pos = []
-        uns = tuple(i for i in shown if i in unsure)
-        return self._commit(key, shown, tuple(pos), uns)
-
-    def _commit(self, key: str, shown: Tuple[str, ...], pos: Tuple[str, ...],
-                uns: Tuple[str, ...]) -> ScreenResult:
-        idx = self._screen_idx()
-        seed = None
-        if pos:
-            sims = [self._maxsim[self._index[i]] for i in pos]
-            seed = pos[int(np.argmin(sims))]
-        self._prev_snapshot = self._snapshot
-        self._snapshot = (self._maxsim.copy(), self._in_pool.copy(), list(self._seeds))
-        if seed is not None:
-            k = self._index[seed]
-            self._maxsim = np.maximum(self._maxsim, self._emb @ self._emb[k])
-            self._seeds.append(seed)
-        self._in_pool[idx] = False
-        res = ScreenResult(self._screen_no, key, shown, pos, uns, seed)
-        self._history.append(res)
-        self._screen_no += 1
-        self._cache = None
-        return res
+    @property
+    def seeds(self) -> Dict[str, List[str]]:
+        return {label: list(v) for label, v in self._seeds.items()}
 
     @property
     def undo_target(self) -> Optional[int]:
@@ -130,8 +143,133 @@ class ReviewEngine:
             return None
         return self._history[-1].screen
 
+    def set_active(self, ref_id: str) -> None:
+        """Rank the next screen by this reference; the screen on view stays."""
+        if ref_id not in self._refs:
+            raise ValueError(f"unknown reference {ref_id!r}")
+        self._active = ref_id
+
+    def members(self, cid: str) -> List[str]:
+        """Every sighting of cid's group, decided or not, in candidate order."""
+        if cid not in self._index:
+            raise ValueError(f"unknown candidate {cid!r}")
+        return [self._ids[m] for m in self._members[self._group_of[self._index[cid]]]]
+
+    # --- ranking ----------------------------------------------------------------------------
+
+    def _pick(self, m: np.ndarray) -> int:
+        """Shown sighting of a group: highest-score undecided member (ties: candidate order)."""
+        m = m[~self._decided[m]]
+        return int(m[np.argmax(self._key[m])]) if len(m) else -1
+
+    def _screen(self) -> Tuple[List[int], str]:
+        if self._cache is not None:
+            return self._cache
+        ref = self._refs[self._active]
+        shown = np.sort(self._shown[self._shown >= 0])
+        if ref.score_range is not None:
+            lo, hi = ref.score_range
+            sc = self._score[shown]
+            shown = shown[(sc >= lo) & (sc <= hi)]  # NaN compares False: outside every range
+        if len(shown) == 0:
+            return [], ref.id  # not cached: another reference may find groups
+        sim = self._ref_sim[ref.id][shown]
+        if ref.label in self._seed_sim:
+            sim = np.maximum(sim, self._seed_sim[ref.label][shown])
+        w = float(ref.weight)
+        rank = w * self._score_pct[shown] + (1 - w) * rankdata(sim, method="average") / len(shown)
+        idx = [int(k) for k in shown[np.argsort(-rank, kind="stable")[: self._tiles]]]
+        self._cache = (idx, ref.id)
+        return self._cache
+
+    def current_screen(self) -> List[str]:
+        return [self._ids[k] for k in self._screen()[0]]
+
+    # --- commit -----------------------------------------------------------------------------
+
+    def commit(self, labels: Mapping[str, str], unsure: Collection[str] = (),
+               single_rejects: Collection[str] = ()) -> ScreenResult:
+        idx, ref_id = self._screen()
+        if not idx:
+            raise ValueError("no tiles on screen for the active reference")
+        shown = tuple(self._ids[k] for k in idx)
+        on = set(shown)
+        labels, unsure, xs = dict(labels), set(unsure), set(single_rejects)
+        if not set(labels) <= on or not unsure <= on:
+            raise ValueError("labelled/unsure ids must be on the current screen")
+        if set(labels) & unsure:
+            raise ValueError("a tile can't be both labelled and unsure")
+        known = {r.label for r in self._refs.values()}
+        bad = {v for v in labels.values() if v not in known}
+        if bad:
+            raise ValueError(f"labels without a reference: {sorted(bad)}")
+        groups_on = {int(self._group_of[k]) for k in idx}
+        for x in xs:
+            k = self._index.get(x)
+            if k is None or int(self._group_of[k]) not in groups_on or self._decided[k]:
+                raise ValueError(f"{x!r} is not an undecided sighting of a group on screen")
+            if x in labels or x in unsure:
+                raise ValueError(f"{x!r} is stamped or unsure and can't be rejected on its own")
+
+        res_labels: Dict[str, str] = {}
+        carried: Dict[str, str] = {}
+        rejects: List[str] = []
+        decide: List[int] = []
+        for k in idx:
+            sid = self._ids[k]
+            m = self._members[self._group_of[k]]
+            und = [int(j) for j in m[~self._decided[m]]]
+            gx = [j for j in und if self._ids[j] in xs]
+            rest = [j for j in und if j != k and self._ids[j] not in xs]
+            rejects += [self._ids[j] for j in gx]
+            if sid in labels:
+                res_labels[sid] = labels[sid]
+                fate: Optional[str] = labels[sid]
+            elif sid in unsure:
+                fate = UNSURE
+            elif not gx:
+                fate = REJECTED
+            else:
+                fate = None  # only the single-rejected sightings are decided; the group stays
+            if fate is None:
+                decide += gx
+            else:
+                carried.update((self._ids[j], fate) for j in rest)
+                decide += und
+
+        seeds_added: Dict[str, str] = {}
+        for label in dict.fromkeys(res_labels.values()):
+            stamped = [k for k in idx if res_labels.get(self._ids[k]) == label]
+            target = self._label_sim[label][stamped]
+            if label in self._seed_sim:
+                target = np.maximum(target, self._seed_sim[label][stamped])
+            seeds_added[label] = self._ids[stamped[int(np.argmin(target))]]
+
+        ref = self._refs[ref_id]
+        self._prev_snapshot = self._snapshot
+        self._snapshot = (self._decided.copy(), self._shown.copy(),
+                          {lb: list(v) for lb, v in self._seeds.items()}, dict(self._seed_sim))
+        self._decided[decide] = True
+        for g in {int(self._group_of[k]) for k in decide}:
+            self._shown[g] = self._pick(self._members[g])
+        for label, sid in seeds_added.items():
+            s = self._emb @ self._emb[self._index[sid]]
+            self._seed_sim[label] = (s if label not in self._seed_sim
+                                     else np.maximum(self._seed_sim[label], s))
+            self._seeds.setdefault(label, []).append(sid)
+
+        res = ScreenResult(self._screen_no, ref.id, ref.score_range, float(ref.weight), shown,
+                           res_labels, tuple(i for i in shown if i in unsure), tuple(rejects),
+                           carried, seeds_added)
+        self._history.append(res)
+        self._screen_no += 1
+        self._cache = None
+        return res
+
+    # --- undo / replay ----------------------------------------------------------------------
+
     def rollback(self) -> None:
-        """Take back the last end_screen() as if it never happened (undo stays available
+        """Take back the last commit() as if it never happened (undo stays available
         for the screen before it). Used when its log row could not be written."""
         prev = self._prev_snapshot
         if self.undo() is None:
@@ -140,38 +278,45 @@ class ReviewEngine:
         self._prev_snapshot = None
 
     def undo(self) -> Optional[int]:
+        """Take back the last screen; it comes back ranked by the reference it was shown with."""
         if self._snapshot is None or not self._history:
             return None
-        self._maxsim, self._in_pool, self._seeds = self._snapshot
+        self._decided, self._shown, self._seeds, self._seed_sim = self._snapshot
         self._snapshot = None
         last = self._history.pop()
         self._screen_no = last.screen
+        self._active = last.active_ref
         self._cache = None
         return last.screen
 
     def apply(self, row: DecisionRow) -> None:
         if row.undo is not None:
-            if not self._history or row.undo != self._history[-1].screen:
-                raise ContractError(f"undo row targets screen {row.undo}, "
-                                    f"last screen is {self._history[-1].screen if self._history else None}")
+            last = self._history[-1].screen if self._history else None
+            if row.undo != last:
+                raise ContractError(f"undo row targets screen {row.undo}, last screen is {last}")
             if self.undo() is None:
                 raise ContractError(f"undo row for screen {row.undo}: nothing left to undo")
             return
         if row.screen != self._screen_no:
             raise ContractError(f"row is screen {row.screen}, engine is at screen {self._screen_no}")
+        if row.active_ref not in self._refs:
+            raise ContractError(f"screen {row.screen}: unknown reference {row.active_ref!r}")
+        prev_active, prev_cache = self._active, self._cache
+        self._active, self._cache = row.active_ref, None
+
+        def fail(msg: str) -> None:
+            self._active, self._cache = prev_active, prev_cache
+            raise ContractError(f"screen {row.screen}: {msg}")
+
         if tuple(row.shown) != tuple(self.current_screen()):
-            raise ContractError(f"screen {row.screen}: logged tiles differ from the ranking")
-        shown, pos, uns = tuple(row.shown), tuple(row.positive), tuple(row.unsure)
-        if row.key not in ("T", "R"):
-            raise ContractError(f"screen {row.screen}: bad key {row.key!r}")
-        on = set(shown)
-        if not (set(pos) <= on and set(uns) <= on and not set(pos) & set(uns)):
-            raise ContractError(f"screen {row.screen}: positive/unsure inconsistent with shown")
-        pos = tuple(i for i in shown if i in set(pos))
-        uns = tuple(i for i in shown if i in set(uns))
-        if pos != tuple(row.positive) or uns != tuple(row.unsure):
-            raise ContractError(f"screen {row.screen}: positive/unsure not in screen order")
-        res = self._commit(row.key, shown, pos, uns)
-        if res.seed_added != row.seed_added:
-            self.undo()
-            raise ContractError(f"screen {row.screen}: logged seed differs from the ranking")
+            fail("logged tiles differ from the ranking")
+        try:
+            res = self.commit(row.labels, row.unsure, row.single_rejects)
+        except ValueError as e:
+            fail(str(e))
+        if res.carried != dict(row.carried):
+            self.rollback()
+            fail("logged carried decisions differ from the groups")
+        if res.seeds_added != dict(row.seeds_added):
+            self.rollback()
+            fail("logged seeds differ from the ranking")

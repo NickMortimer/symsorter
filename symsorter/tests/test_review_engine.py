@@ -3,207 +3,300 @@ import pytest
 from scipy.stats import rankdata
 
 from symsorter.review.contract import ContractError, DecisionRow
-from symsorter.review.engine import ReviewEngine
+from symsorter.review.engine import BLEND, ScreenResult
+from symsorter.tests.review_fixtures import D, engine, ref
 
 
-def _unit(a):
-    a = np.asarray(a, dtype=np.float32)
-    return a / np.linalg.norm(a, axis=1, keepdims=True)
+def _vec(*xs):
+    v = np.zeros(D, dtype=np.float32)
+    v[: len(xs)] = xs
+    return v / np.linalg.norm(v)
 
 
-def _ang(deg):
-    t = np.radians(deg)
-    return np.stack([np.cos(t), np.sin(t)], axis=1)
+# --- the brief's tests ----------------------------------------------------------------------
+
+def test_one_tile_per_group_highest_score_shown():
+    e = engine(groups=["g1", "g1", "g1", None], scores=[0.3, 0.9, 0.5, 0.4], tiles=4)
+    assert e.current_screen() == ["c1", "c3"]
 
 
-def _eng(n=10, tiles=2, blend=0.8, seed=0, d=2, scores=None):
-    rng = np.random.default_rng(seed)
-    emb = _unit(rng.normal(size=(n, d)))
-    gold = _unit(rng.normal(size=(2, d)))
-    sc = list(rng.random(n)) if scores is None else scores
-    return ReviewEngine([f"i{k}" for k in range(n)], sc, emb, gold, tiles, blend), emb, gold, sc
+def test_stamp_carries_label_reject_takes_group():
+    e = engine(groups=["g1", "g1", "g2", "g2"], scores=[0.9, 0.5, 0.8, 0.4], tiles=2)
+    r = e.commit({"c0": "turtle_deep"})
+    assert r.labels == {"c0": "turtle_deep"}
+    assert r.carried == {"c1": "turtle_deep", "c3": "rejected"}
+    assert e.done
 
 
-def test_score_only_when_blend_one():
-    e, *_ = _eng(4, 2, blend=1.0, scores=[0.1, 0.9, 0.5, 0.7])
-    assert e.current_screen() == ["i1", "i3"]
+def test_single_reject_keeps_rest_of_group():
+    e = engine(groups=["g1", "g1", "g1"], scores=[0.9, 0.5, 0.4], tiles=1)
+    r = e.commit({}, single_rejects=["c0"])
+    assert r.carried == {} and e.current_screen() == ["c1"]
 
 
-def _ref_screen(sc, maxsim, pool, tiles, blend=0.8):
-    n = len(sc)
-    pct = rankdata(np.array([0.0 if v is None else v for v in sc]), method="average") / n
-    pool = np.array(pool)
-    r = blend * pct[pool] + (1 - blend) * rankdata(maxsim[pool], method="average") / len(pool)
-    return list(pool[np.argsort(-r, kind="stable")[:tiles]])
+def test_group_leaves_queue_when_all_sightings_rejected():
+    e = engine(groups=["g1", "g1"], scores=[0.9, 0.5], tiles=1)
+    e.commit({}, single_rejects=["c0"]); e.commit({}, single_rejects=["c1"])
+    assert e.done and e.current_screen() == []
 
 
-def test_blend_formula_matches_reference():
-    e, emb, gold, sc = _eng(200, 10, d=8)
-    maxsim = (emb @ gold.T).max(axis=1)
-    exp = _ref_screen(sc, maxsim, range(200), 10)
-    assert e.current_screen() == [f"i{k}" for k in exp]
-    pick = e.current_screen()[3]
-    res = e.end_screen("T", selected=[pick])
-    assert res.seed_added == pick
-    maxsim = np.maximum(maxsim, emb @ emb[int(pick[1:])])
-    pool = [k for k in range(200) if k not in exp]
-    exp2 = _ref_screen(sc, maxsim, pool, 10)
-    assert e.current_screen() == [f"i{k}" for k in exp2]
+def test_range_filters_and_set_active_waits_for_next_screen():
+    e = engine(scores=[0.9, 0.25, 0.2], refs=[ref("t", "turtle", None), ref("w", "waves", (0.1, 0.3))],
+               tiles=1, active="t")
+    first = e.current_screen(); e.set_active("w")
+    assert e.current_screen() == first                     # screen on view unchanged
+    e.commit({})
+    assert e.current_screen()[0] in {"c1", "c2"}
 
 
-def test_none_score_ranks_as_zero():
-    a, *_ = _eng(4, 4, blend=1.0, scores=[None, 0.5, 0.0, 0.2])
-    b, *_ = _eng(4, 4, blend=1.0, scores=[0.0, 0.5, 0.0, 0.2])
-    assert a.current_screen() == b.current_screen()
-
-
-def _screen4():
-    e, *_ = _eng(4, 4, blend=1.0, scores=[0.4, 0.3, 0.2, 0.1])
-    assert e.current_screen() == ["i0", "i1", "i2", "i3"]
-    return e
-
-
-@pytest.mark.parametrize("key,sel,pos", [
-    ("T", [], ("i0", "i2", "i3")),
-    ("T", ["i0", "i1"], ("i0",)),
-    ("R", [], ()),
-    ("R", ["i0", "i1"], ("i2", "i3")),
-])
-def test_keys_table(key, sel, pos):
-    e = _screen4()
-    r = e.end_screen(key, selected=sel, unsure=["i1"])
-    assert r.positive == pos and r.unsure == ("i1",)
-    assert r.shown == ("i0", "i1", "i2", "i3") and r.key == key and r.screen == 1
-
-
-def test_bad_key():
+def test_no_eligible_groups_for_active_ref():
+    e = engine(scores=[0.9], refs=[ref("w", "waves", (0.1, 0.3))], tiles=1, active="w")
+    assert e.current_screen() == [] and not e.done
     with pytest.raises(ValueError):
-        _screen4().end_screen("X")
+        e.commit({})
 
 
-def test_seed_is_least_similar_positive_and_unsure_never_seeds():
-    emb = _ang([0, 10, 90, 45])
-    gold = _ang([0])
-    e = ReviewEngine(["a", "b", "c", "d"], [0.4, 0.3, 0.2, 0.1], emb, gold, 2, blend=1.0)
-    assert e.current_screen() == ["a", "b"]
-    r = e.end_screen("T")
-    assert r.seed_added == "b" and e.seeds == ["b"]
-    assert e.current_screen() == ["c", "d"]
-    r = e.end_screen("T", unsure=["c", "d"])
-    assert r.positive == () and r.seed_added is None and e.seeds == ["b"]
+def test_seed_per_label_and_unsure_never_seeds():
+    # deep ref along x, surface ref along y; c0 = x (sim 1), c1 at 60 deg from x (sim .5) -> deep seed c1
+    emb = np.stack([_vec(1), _vec(1, 0, np.sqrt(3)), _vec(0, 1), _vec(0, 0, 0, 1), _vec(1, 1)])
+    refs = [ref("d", "turtle_deep", emb=_vec(1)), ref("s", "turtle_surface", emb=_vec(0, 1))]
+    e = engine(scores=[0.9, 0.8, 0.7, 0.6, 0.5], refs=refs, tiles=4, emb=emb)
+    assert e.current_screen() == ["c0", "c1", "c2", "c3"]
+    r = e.commit({"c0": "turtle_deep", "c1": "turtle_deep", "c2": "turtle_surface"}, unsure=["c3"])
+    assert r.seeds_added == {"turtle_deep": "c1", "turtle_surface": "c2"}
+    assert r.unsure == ("c3",)
+    assert e.seeds == {"turtle_deep": ["c1"], "turtle_surface": ["c2"]}
+    r = e.commit({}, unsure=["c4"])
+    assert r.seeds_added == {} and e.seeds == {"turtle_deep": ["c1"], "turtle_surface": ["c2"]}
 
 
-def test_view_once_every_id_shown_exactly_once():
-    e, *_ = _eng(103, 10, d=4)
-    out, n = [], 0
-    while not e.done:
-        out += e.end_screen("R").shown
-        n += 1
-    assert n == 11 and len(out) == 103 and sorted(out) == sorted(f"i{k}" for k in range(103))
-    assert len(e.history[-1].shown) == 3 and e.current_screen() == [] and e.remaining == 0
+def test_undo_restores_groups_exactly():
+    e = engine(groups=["g1", "g1", "g2"], scores=[0.9, 0.5, 0.8], tiles=2)
+    before = e.current_screen()
+    e.commit({"c0": "turtle_deep"}, single_rejects=["c1"]); e.undo()
+    assert e.current_screen() == before and e.remaining == 3 and e.seeds == {}
 
 
-def test_selected_must_be_on_screen():
-    e = _screen4()
-    with pytest.raises(ValueError):
-        e.end_screen("T", selected=["nope"])
-    with pytest.raises(ValueError):
-        e.end_screen("T", unsure=["nope"])
-
-
-def test_constructor_errors():
-    emb = _ang([0, 1])
-    with pytest.raises(ValueError):
-        ReviewEngine(["a", "b"], [1, 2], emb, emb[:0], 1)
-    with pytest.raises(ValueError):
-        ReviewEngine(["a"], [1, 2], emb, emb, 1)
-    with pytest.raises(ValueError):
-        ReviewEngine(["a", "b"], [1, 2], emb, emb, 0)
-
-
-def test_undo_restores_pool_seeds_and_same_screen():
-    e, *_ = _eng(20, 4, d=4)
-    assert e.undo() is None
-    s1 = e.current_screen()
-    e.end_screen("T", selected=[s1[0]])
-    assert e.undo() == 1
-    assert e.current_screen() == s1 and e.seeds == [] and e.screen_no == 1
-    assert e.history == [] and e.remaining == 20
-    assert e.undo() is None
-
-
-def _row(r, **kw):
-    d = dict(flight="F", cls="c", candidates_version="v", golden_version="g", blend=0.8, grid=(2, 2),
-             reviewer="n", time="t", screen=r.screen, key=r.key, shown=r.shown, positive=r.positive,
-             unsure=r.unsure, seed_added=r.seed_added)
+def _row(r: ScreenResult, **kw):
+    d = dict(flight="F", candidates_version="v", golden_versions={"turtle": "v3"}, blend=r.blend,
+             grid=(2, 2), reviewer="n", time="t", screen=r.screen, key="Enter",
+             active_ref=r.active_ref, active_range=r.active_range, shown=r.shown, labels=r.labels,
+             unsure=r.unsure, single_rejects=r.single_rejects, carried=r.carried,
+             seeds_added=r.seeds_added, zoom=None)
     d.update(kw)
     return DecisionRow(**d)
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_replay_apply_rebuilds_state_and_detects_mismatch():
-    a, *_ = _eng(30, 4, d=4)
-    rows = []
-    for key, sel, uns in [("T", 1, 0), ("R", 1, 1), ("T", 0, 0)]:
-        s = a.current_screen()
-        rows.append(_row(a.end_screen(key, [s[0]] if sel else [], [s[1]] if uns else [])))
-    assert a.undo() == 3
-    rows.append(DecisionRow("F", "c", "v", "g", 0.8, (2, 2), "n", "t", 3, "Z", (), (), (), None, undo=3))
+def _undo_row(n):
+    return DecisionRow("F", "v", {"turtle": "v3"}, 0.8, (2, 2), "n", "t", n, "Z", "d", None,
+                       (), {}, (), (), {}, {}, None, undo=n)
 
-    e0, emb, gold, sc = _eng(30, 4, d=4)
-    b = ReviewEngine(e0._ids, sc, emb, gold, 4)
+
+_GROUPS = ["a", "a", "a", "b", "b", None, "c", "c", None, "d", "d", "d", None, None, "e", "e"]
+_REFS2 = [ref("d", "turtle_deep"), ref("s", "turtle_surface"), ref("w", "waves", (0.2, 0.6), 0.5)]
+
+
+def _replay_engine():
+    return engine(groups=_GROUPS, refs=_REFS2, tiles=3, seed=3)
+
+
+def _with_mates(e, n):
+    """The first n ids on screen whose group has another undecided member."""
+    return [s for s in e.current_screen() if len(e.members(s)) > 1][:n]
+
+
+def _drive(a):
+    """Four screens with stamps, unsure and single rejects, active-ref switches, then an undo."""
+    g = _with_mates(a, 2)
+    r1 = a.commit({g[0]: "turtle_deep", g[1]: "turtle_surface"},
+                  single_rejects=[m for m in a.members(g[0]) if m != g[0]][:1])
+    a.set_active("w")
+    s = a.current_screen()
+    r2 = a.commit({s[0]: "turtle_deep"}, unsure=[s[1]])
+    a.set_active("s")
+    s = a.current_screen()
+    g = _with_mates(a, 1)
+    r3 = a.commit({s[0]: "turtle_surface"} if s[0] not in g else {},
+                  single_rejects=[m for m in a.members(g[0]) if m != g[0]][:1])
+    r4 = a.commit({a.current_screen()[0]: "turtle_deep"})
+    assert a.undo() == 4
+    assert r1.carried and r1.single_rejects and r3.single_rejects
+    return [_row(r1), _row(r2), _row(r3), _row(r4), _undo_row(4)]
+
+
+def test_apply_replays_rows():
+    a = _replay_engine()
+    rows = _drive(a)
+    assert [r.active_ref for r in rows[:4]] == ["d", "w", "s", "s"]
+    b = _replay_engine()
     for r in rows:
         b.apply(r)
-    assert b.current_screen() == a.current_screen() and b.seeds == a.seeds
-    assert b.screen_no == a.screen_no == 3
-    # ruling 2: undo works straight after replay
-    c = ReviewEngine(e0._ids, sc, emb, gold, 4)
+    assert b.current_screen() == a.current_screen()
+    assert b.seeds == a.seeds and b.remaining == a.remaining and b.groups_left == a.groups_left
+    assert b.screen_no == a.screen_no == 4 and b.active == a.active == "s"
+    c = _replay_engine()                         # undo works straight after replay
     for r in rows[:3]:
         c.apply(r)
-    assert c.undo() == 3 and c.screen_no == 3
+    assert c.undo() == 3 and c.current_screen() == list(a.history[2].shown) and c.active == "s"
 
-    d = ReviewEngine(e0._ids, sc, emb, gold, 4)
-    bad = _row(a.history[0], shown=tuple(reversed(a.history[0].shown)))
+
+# --- further rules ----------------------------------------------------------------------------
+
+def test_unsure_carries_unsure_and_single_rejects_still_apply():
+    e = engine(groups=["g", "g", "g"], scores=[0.9, 0.5, 0.4], tiles=1)
+    r = e.commit({}, unsure=["c0"], single_rejects=["c2"])
+    assert r.unsure == ("c0",) and r.carried == {"c1": "unsure"} and r.single_rejects == ("c2",)
+    assert e.done and e.remaining == 0
+
+
+def test_stamp_with_single_reject_rejects_only_that_member():
+    e = engine(groups=["g", "g", "g"], scores=[0.9, 0.5, 0.4], tiles=1)
+    r = e.commit({"c0": "turtle_deep"}, single_rejects=["c1"])
+    assert r.carried == {"c2": "turtle_deep"} and r.single_rejects == ("c1",) and e.done
+
+
+def test_single_reject_of_other_member_keeps_unstamped_shown_in_queue():
+    e = engine(groups=["g", "g", "g"], scores=[0.9, 0.5, 0.4], tiles=1)
+    r = e.commit({}, single_rejects=["c1"])
+    assert r.carried == {} and e.current_screen() == ["c0"] and e.remaining == 2
+
+
+def test_members_in_candidate_order_including_decided():
+    e = engine(groups=["g", None, "g", "g"], scores=[0.2, 0.1, 0.9, 0.5], tiles=1)
+    assert e.current_screen() == ["c2"]
+    assert e.members("c2") == ["c0", "c2", "c3"]
+    e.commit({}, single_rejects=["c2"])
+    assert e.current_screen() == ["c3"] and e.members("c3") == ["c0", "c2", "c3"]
+    assert e.members("c1") == ["c1"]
+
+
+def test_counts_and_properties():
+    e = engine(groups=["g", "g", None, None], scores=[0.9, 0.5, 0.8, 0.1], tiles=2)
+    assert (e.remaining, e.groups_left, e.screen_no, e.done) == (4, 3, 1, False)
+    assert e.undo_target is None and e.history == [] and e.active == "t"
+    r = e.commit({"c0": "turtle_deep"})
+    assert (e.remaining, e.groups_left, e.screen_no) == (1, 1, 2)
+    assert e.undo_target == 1 and e.history == [r]
+    assert r.blend == BLEND and r.active_ref == "t" and r.active_range is None and r.screen == 1
+
+
+def test_ties_take_candidate_order():
+    e = engine(groups=["g", "g", None], scores=[0.5, 0.5, 0.5], tiles=3,
+               refs=[ref("t", "turtle_deep", weight=1.0)])
+    assert e.current_screen() == ["c0", "c2"]
+
+
+def _expected_screen(scores, emb, groups, decided, ref_emb, seed_embs, w, rng, tiles):
+    n = len(scores)
+    key = np.array([-np.inf if s is None else s for s in scores])
+    score_pct = rankdata(key, method="average") / n
+    gkey = [("_", k) if g is None else g for k, g in enumerate(groups)]
+    shown = {}
+    for k in range(n):
+        if decided[k]:
+            continue
+        g = gkey[k]
+        if g not in shown or key[k] > key[shown[g]]:
+            shown[g] = k
+    elig = np.array(sorted(k for k in shown.values()
+                           if rng is None or (scores[k] is not None and rng[0] <= scores[k] <= rng[1])))
+    sim = emb[elig] @ ref_emb
+    for s in seed_embs:
+        sim = np.maximum(sim, emb[elig] @ s)
+    rank = w * score_pct[elig] + (1 - w) * rankdata(sim, method="average") / len(elig)
+    return [f"c{k}" for k in elig[np.argsort(-rank, kind="stable")[:tiles]]]
+
+
+def _decide_groups(decided, groups, shown):
+    for k, g in enumerate(groups):
+        if any(int(i[1:]) == k or (g is not None and g == groups[int(i[1:])]) for i in shown):
+            decided[k] = True
+
+
+def test_ranking_formula_with_range_and_seeds():
+    rng_ = np.random.default_rng(7)
+    n = 120
+    groups = [None if k % 3 == 0 else f"g{k // 4}" for k in range(n)]
+    scores = [None if k == 5 else float(v) for k, v in enumerate(rng_.random(n))]
+    refs = [ref("d", "turtle_deep", None, 0.7), ref("w", "waves", (0.3, 0.7), 0.5)]
+    emb = engine(scores=scores, seed=11)._emb
+    e = engine(groups=groups, scores=scores, refs=refs, tiles=6, emb=emb)
+    decided = np.zeros(n, dtype=bool)
+    exp = _expected_screen(scores, emb, groups, decided, refs[0].emb, [], 0.7, None, 6)
+    assert e.current_screen() == exp
+    r = e.commit({exp[0]: "turtle_deep", exp[1]: "turtle_deep"})
+    seed = r.seeds_added["turtle_deep"]
+    _decide_groups(decided, groups, r.shown)
+    e.set_active("w")
+    exp = _expected_screen(scores, emb, groups, decided, refs[1].emb, [], 0.5, (0.3, 0.7), 6)
+    assert e.current_screen() == exp and e.history[-1].active_ref == "d"
+    e.commit({})
+    _decide_groups(decided, groups, exp)
+    e.set_active("d")
+    exp = _expected_screen(scores, emb, groups, decided, refs[0].emb, [emb[int(seed[1:])]],
+                           0.7, None, 6)
+    assert e.current_screen() == exp
+
+
+def test_none_score_ranks_last_and_is_outside_every_range():
+    e = engine(scores=[None, 0.0, 0.2], tiles=3, refs=[ref("t", "turtle_deep", weight=1.0)])
+    assert e.current_screen() == ["c2", "c1", "c0"]
+    e = engine(scores=[None, 0.2], tiles=3, refs=[ref("w", "waves", (0.0, 1.0))])
+    assert e.current_screen() == ["c1"]
+    e = engine(groups=["g", "g"], scores=[None, 0.1], tiles=1)
+    assert e.current_screen() == ["c1"]
+
+
+def test_commit_validation():
+    e = engine(groups=["g", "g", None, None], scores=[0.9, 0.5, 0.8, 0.1], tiles=2)
+    assert e.current_screen() == ["c0", "c2"]
+    for kw in [dict(labels={"c3": "turtle_deep"}), dict(labels={}, unsure=["c1"]),
+               dict(labels={}, single_rejects=["c3"]), dict(labels={"c0": "nope"}),
+               dict(labels={"c0": "turtle_deep"}, unsure=["c0"]),
+               dict(labels={"c0": "turtle_deep"}, single_rejects=["c0"])]:
+        with pytest.raises(ValueError):
+            e.commit(**kw)
+    assert e.screen_no == 1 and e.remaining == 4
+
+
+def test_constructor_errors():
+    with pytest.raises(ValueError):
+        engine(scores=[0.1, 0.2], groups=[None])
+    with pytest.raises(ValueError):
+        engine(scores=[0.1], tiles=0)
+    with pytest.raises(ValueError):
+        engine(scores=[0.1], refs=[])
+    with pytest.raises(ValueError):
+        engine(scores=[0.1], active="nope")
+    with pytest.raises(ValueError):
+        engine(scores=[0.1], refs=[ref("t", "x"), ref("t", "y")])
+    with pytest.raises(ValueError):
+        engine(scores=[0.1]).set_active("nope")
+
+
+def test_rollback_keeps_undo_for_screen_before():
+    e = engine(scores=[0.9, 0.8, 0.7], tiles=1)
+    e.commit({"c0": "turtle_deep"}); s2 = e.current_screen()
+    e.commit({"c1": "turtle_deep"})
+    e.rollback()
+    assert e.current_screen() == s2 and e.seeds == {"turtle_deep": ["c0"]} and e.undo_target == 1
+    assert e.undo() == 1 and e.seeds == {} and e.remaining == 3
+
+
+def test_apply_detects_mismatch_and_leaves_state():
+    a = _replay_engine()
+    rows = _drive(a)
+    h0 = a.history[0]
+    for bad in [_row(h0, shown=tuple(reversed(h0.shown))), _row(h0, screen=2),
+                _row(h0, carried={}), _row(h0, seeds_added={"turtle_deep": "c999"}),
+                _row(h0, active_ref="nope"), _row(h0, labels={"c999": "turtle_deep"})]:
+        b = _replay_engine()
+        with pytest.raises(ContractError):
+            b.apply(bad)
+        assert b.screen_no == 1 and b.remaining == 16 and b.seeds == {} and b.active == "d"
+    b = _replay_engine()
     with pytest.raises(ContractError):
-        d.apply(bad)
+        b.apply(rows[-1])                       # undo with nothing to undo
+    b.apply(rows[0])
     with pytest.raises(ContractError):
-        d.apply(_row(a.history[0], screen=2))
-    with pytest.raises(ContractError):
-        d.apply(_row(a.history[0], seed_added="i999"))
-    d2 = ReviewEngine(e0._ids, sc, emb, gold, 4)
-    with pytest.raises(ContractError):
-        d2.apply(rows[-1])  # undo with nothing to undo
-    d2.apply(rows[0])
-    with pytest.raises(ContractError):
-        d2.apply(_row(a.history[1], positive=()))
-
-
-@pytest.mark.parametrize("key", ["T", "R"])
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_replay_selection_subset_of_unsure(key):
-    a, *_ = _eng(20, 4, d=4)
-    x = a.current_screen()[1]
-    row = _row(a.end_screen(key, [x], [x]))
-    b, *_ = _eng(20, 4, d=4)
-    b.apply(row)
-    assert b.current_screen() == a.current_screen() and b.seeds == a.seeds
-
-
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_second_undo_row_rejected():
-    a, *_ = _eng(20, 2, d=4)
-    rows = [_row(a.end_screen("R")), _row(a.end_screen("R"))]
-    z = lambda n: DecisionRow("F", "c", "v", "g", 0.8, (2, 2), "n", "t", n, "Z", (), (), (), None, undo=n)
-    b, *_ = _eng(20, 2, d=4)
-    for r in rows + [z(2)]:
-        b.apply(r)
-    with pytest.raises(ContractError):
-        b.apply(z(1))
-
-
-def test_pool_smaller_than_screen():
-    e, *_ = _eng(3, 10, d=4)
-    assert len(e.current_screen()) == 3
-    r = e.end_screen("T", selected=[e.current_screen()[0]])
-    assert len(r.shown) == 3 and len(r.positive) == 1
-    assert e.done and e.current_screen() == []
+        b.apply(_undo_row(5))                   # undo of a screen that isn't the last
