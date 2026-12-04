@@ -446,3 +446,28 @@ def test_sort_survives_provisional_rebuild(tmp_path):
     size[0] = (3, 2)
     s.current_screen()
     assert s.active_sort() == "look"
+
+
+def test_log_from_before_the_reference_cell_is_refused_clearly(tmp_path):
+    fd, gd = make_flight(tmp_path, 30)
+    open_session(tmp_path, fd, gd).commit({})
+    lines = (fd / "decisions.jsonl").read_text().splitlines()
+    old = json.loads(lines[0])
+    del old["sort"]  # written by the strip window
+    (fd / "decisions.jsonl").write_text(json.dumps(old) + "\n")
+    with pytest.raises(ContractError, match="before the reference cell.*move decisions.jsonl aside"):
+        reopen(tmp_path, fd, gd)
+
+
+def test_one_cell_grid_is_clamped_to_two_cells(tmp_path):
+    fd, gd = make_flight(tmp_path, 30)
+    s = open_session(tmp_path, fd, gd, tiles=(1, 1))
+    assert len(s.current_screen()) == 1
+    assert s.commit({}).grid == (2, 1)
+    s2 = reopen(tmp_path, fd, gd)
+    with pytest.raises(ValueError):
+        s2.set_grid((1, 1))  # started: the grid is fixed
+    fd2, gd2 = make_flight(tmp_path / "b", 30)
+    s4 = reopen(tmp_path / "b", fd2, gd2)
+    s4.set_grid((1, 1))
+    assert s4.grid == (2, 1) and len(s4.current_screen()) == 1

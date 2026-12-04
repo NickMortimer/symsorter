@@ -952,3 +952,26 @@ def test_group_badge_stays_while_hovered_and_stamped(qapp, tmp_path):
     w._hover = 0
     w._render_tile(0)
     assert _badge_pixels(w._tiles[0].pixmap()) > 20
+
+
+def test_dialog_refuses_a_log_from_before_the_reference_cell(qapp, tmp_path, monkeypatch):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    QTest.keyClick(w, Qt.Key_Return)
+    old = json.loads((fd / "decisions.jsonl").read_text().splitlines()[0])
+    del old["sort"]
+    (fd / "decisions.jsonl").write_text(json.dumps(old) + "\n")
+    monkeypatch.setattr(rw, "_settings_for", lambda parent, root: (local(tmp_path), False))
+    assert rw.open_review_session_dialog(None, fd) is None
+    box = rw._NOTICES[-1]
+    assert box.isVisible() and "before the reference cell" in box.text()
+    assert "move decisions.jsonl aside" in box.text()
+
+
+def test_one_cell_grid_keeps_its_tile_inside_the_grid(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, grid=(1, 1))
+    w.show_screen()
+    assert w._grid_cells == (2, 1) and len(w._tiles) == 1
+    assert w.grid_layout.itemAtPosition(0, 0).widget() is w.ref_cell
+    assert w.grid_layout.itemAtPosition(0, 1).widget() is w._tiles[0]
+    assert w.grid_layout.rowCount() == 1

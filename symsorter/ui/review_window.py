@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from symsorter.review.crops import ZOOM_LEVELS, context_rect, zoom_rect
 from symsorter.review.contract import SORTS
 from symsorter.review.session import (
-    REF_CELLS, ReviewSession, load_review_local, save_review_local,
+    REF_CELLS, ReviewSession, load_review_local, min_grid, save_review_local,
 )
 from symsorter.review.strip import Slot, StripState
 from symsorter.slices.session import LocalSettings
@@ -667,6 +667,7 @@ class ReviewWindow(QDialog):
 
     def _build_grid(self, cols: int, rows: int) -> None:
         """The reference cell at the top left, candidate tiles in the other cells."""
+        cols, rows = min_grid((cols, rows))
         if self._grid_cells == (cols, rows):
             return
         for t in self._tiles:

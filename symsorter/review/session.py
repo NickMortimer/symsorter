@@ -23,6 +23,12 @@ from symsorter.slices.session import LocalSettings, load_local, save_local
 
 REVIEW_LOCAL = "review.local.json"
 REF_CELLS = 1  # the grid's top-left cell shows the active reference, not a candidate
+
+
+def min_grid(grid: Tuple[int, int]) -> Tuple[int, int]:
+    """A grid with room for the reference cell and at least one tile (1x1 -> 2x1)."""
+    cols, rows = max(1, int(grid[0])), max(1, int(grid[1]))
+    return (max(cols, 2), rows) if cols * rows < REF_CELLS + 1 else (cols, rows)
 OVERLAP_RADIUS_M = 15.0
 
 
@@ -64,6 +70,9 @@ class ReviewSession:
         first = rows[0] if rows else None
         if first is not None and first.candidates_version != self.candidates.version:
             raise ContractError("candidates changed since this session started")
+        if first is not None and first.sort is None:
+            raise ContractError("log started before the reference cell (no 'sort'): "
+                                "move decisions.jsonl aside and start again")
         # a started log pins the golden versions it began with (FileNotFoundError if one is gone)
         # the references are the logged classes only; a class added since is not even read
         self.refs, self.golden_versions = load_references(
@@ -101,7 +110,7 @@ class ReviewSession:
 
     def _provisional(self) -> None:
         """Before any screen: (re)read tiles_for() and rebuild the provisional engine."""
-        g = tuple(self._tiles_for())  # type: ignore[misc]
+        g = min_grid(tuple(self._tiles_for()))  # type: ignore[misc,arg-type]
         if g != self._prov or self.engine is None:
             self._prov = g  # type: ignore[assignment]
             self.engine = self._make_engine(g)  # type: ignore[arg-type]
@@ -132,7 +141,7 @@ class ReviewSession:
     def set_grid(self, grid: Tuple[int, int]) -> None:
         if self._started:
             raise ValueError("grid can only be set before the first screen")
-        grid = (int(grid[0]), int(grid[1]))
+        grid = min_grid(grid)
         self.grid = grid
         self._prov = grid
         self.engine = self._make_engine(grid)
@@ -239,7 +248,7 @@ class ReviewSession:
             grid=self.grid, reviewer=self.local.reviewer, time=_now(), screen=n, key="Z",
             active_ref=ref.id, active_range=None, shown=(), labels={}, unsure=(),
             single_rejects=(), carried={}, seeds_added={}, zoom=self.zoom, undo=n,
-            sort=self.active_sort())
+            sort=self.active_sort())  # sort active when Z was pressed; not used by replay
         append_decision(self.log_path, row)  # logged first: a failed write leaves the screen done
         eng.undo()
         self._rows.pop()
