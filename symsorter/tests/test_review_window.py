@@ -661,3 +661,20 @@ def test_dialog_error_is_not_modal(qapp, tmp_path, monkeypatch):
     assert rw.open_review_session_dialog(None, fd) is None  # returns: nothing waits on a click
     box = rw._NOTICES[-1]
     assert box.isVisible() and "candidates.json" in box.text()
+
+
+def test_closed_group_popups_are_freed(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, n=40, groups=grouped())
+    w.show_screen()
+    for i in range(5):
+        pop = w.explode(i % 3)
+        assert not pop.isHidden()
+        if i % 2:
+            QTest.keyClick(pop, Qt.Key_Escape)
+        # even rounds: the next explode() closes the open one
+    w.explode(1)
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert len(w.findChildren(rw._GroupPopup)) == 1
+    w.show_screen()  # a new screen closes the popup too
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert w.findChildren(rw._GroupPopup) == []

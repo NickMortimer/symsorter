@@ -275,6 +275,7 @@ class _GroupPopup(QFrame):
 
     def __init__(self, window: "ReviewWindow", tile_index: int, members: list, side: int) -> None:
         super().__init__(window, Qt.Popup)
+        self.setAttribute(Qt.WA_DeleteOnClose)  # one popup per right-click: freed when closed
         self._window, self.tile_index, self._side = window, tile_index, side
         self._members = list(members)
         self.setObjectName("grouppopup")
