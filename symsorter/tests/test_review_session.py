@@ -1,0 +1,178 @@
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from symsorter.review.contract import (
+    GOLDEN_SCHEMA, Candidate, Candidates, ContractError, load_decisions, save_embeddings,
+    write_candidates,
+)
+from symsorter.review.session import (
+    ReviewSession, load_review_local, save_review_local,
+)
+from symsorter.slices.session import LocalSettings
+
+ENC = "dinov3:dinov2-base"
+FLIGHT = "F1"
+
+
+def _unit(rng, n, d=8):
+    a = rng.normal(size=(n, d)).astype(np.float32)
+    return a / np.linalg.norm(a, axis=1, keepdims=True)
+
+
+def make_flight(tmp_path: Path, n: int, *, n_extra: int = 0, golden_n: int = 4,
+                frames_root: Path | None = None, encoder: str = ENC):
+    """Write candidates.json, embeddings.npz and golden v1; returns (flight_dir, golden_dir)."""
+    rng = np.random.default_rng(0)
+    flight_dir = tmp_path / FLIGHT
+    items = []
+    for k in range(n):
+        items.append(Candidate(f"img{k // 3:03d}#{k % 3}", f"img{k // 3:03d}",
+                               (100.0 + k, 100.0 + k, 140.0 + k, 150.0 + k), 0.9 - 0.01 * k))
+    for k in range(n_extra):
+        items.append(Candidate(f"img000#x{k}", "img000", (50.0, 50.0, 90.0, 90.0), None,
+                               source="human"))
+    write_candidates(flight_dir / "candidates.json", Candidates(
+        FLIGHT, FLIGHT, "det", "w.pt", 0.2, encoder, tuple(items)))
+    ids = [c.id for c in items]
+    save_embeddings(flight_dir / "embeddings.npz", ids, _unit(rng, len(ids)),
+                    _unit(rng, len(ids)), encoder)
+    gdir = tmp_path / "golden" / "v1"
+    (gdir / "thumbs").mkdir(parents=True, exist_ok=True)
+    gids = [f"g{k}" for k in range(golden_n)]
+    for g in gids:
+        Image.new("RGB", (8, 8)).save(gdir / "thumbs" / f"{g}.jpg")
+    (gdir / "manifest.json").write_text(json.dumps({
+        "schema": GOLDEN_SCHEMA, "version": "v1", "class": "turtle", "encoder": encoder,
+        "items": [{"id": g, "thumb": f"thumbs/{g}.jpg", "flight": "G", "frame_stem": g,
+                   "box": [0, 0, 8, 8], "view": "surface"} for g in gids]}))
+    save_embeddings(gdir / "embeddings.npz", gids, _unit(rng, golden_n),
+                    _unit(rng, golden_n), encoder)
+    if frames_root is not None:
+        for stem in sorted({c.frame_stem for c in items}):
+            p = Path(frames_root) / FLIGHT / "images" / f"{stem}.JPG"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (400, 300), (60, 90, 120)).save(p)
+    return flight_dir, gdir
+
+
+def local(tmp_path):
+    return LocalSettings([tmp_path], "nick")
+
+
+def open_session(tmp_path, fd, gd, tiles=(4, 3)):
+    return ReviewSession(fd, "turtle", gd, local(tmp_path), tiles_for=lambda: tiles)
+
+
+def test_review_local_roundtrip(tmp_path):
+    assert load_review_local(tmp_path) is None
+    save_review_local(tmp_path, LocalSettings([Path("/a")], "x"))
+    s = load_review_local(tmp_path)
+    assert s.survey_roots == [Path("/a")] and s.reviewer == "x"
+
+
+def test_new_session_needs_grid_then_writes_rows(tmp_path):
+    fd, gd = make_flight(tmp_path, 30)
+    s = open_session(tmp_path, fd, gd)
+    assert s.grid is None and len(s.current_screen()) == 12
+    row = s.end_screen("R")
+    assert row.grid == (4, 3) and len(row.shown) == 12 and row.reviewer == "nick"
+    assert len((fd / "turtle" / "decisions.jsonl").read_text().splitlines()) == 1
+
+
+def test_no_grid_source_refuses(tmp_path):
+    fd, gd = make_flight(tmp_path, 30)
+    s = ReviewSession(fd, "turtle", gd, local(tmp_path))
+    with pytest.raises(ValueError):
+        s.end_screen("R")
+    s.set_grid((4, 3))
+    assert len(s.current_screen()) == 12
+    s.end_screen("R")
+    with pytest.raises(ValueError):
+        s.set_grid((2, 2))
+
+
+def test_resume_gives_same_next_screen_and_zoom(tmp_path):
+    fd, gd = make_flight(tmp_path, 40)
+    a = open_session(tmp_path, fd, gd)
+    a.zoom = 128
+    a.end_screen("T", selected={a.current_screen()[0].id})
+    a.end_screen("R")
+    b = ReviewSession(fd, "turtle", gd, local(tmp_path))
+    assert [c.id for c in b.current_screen()] == [c.id for c in a.current_screen()]
+    assert b.zoom == 128 and b.grid == (4, 3)
+    assert b.seed_candidates() == a.seed_candidates()
+
+
+def test_undo_after_reopen(tmp_path):
+    fd, gd = make_flight(tmp_path, 40)
+    a = open_session(tmp_path, fd, gd)
+    first = [c.id for c in a.current_screen()]
+    a.end_screen("R")
+    b = ReviewSession(fd, "turtle", gd, local(tmp_path))
+    assert b.undo() is True
+    assert [c.id for c in b.current_screen()] == first
+    rows = load_decisions(fd / "turtle" / "decisions.jsonl")
+    assert rows[-1].key == "Z" and rows[-1].undo == 1
+    assert b.undo() is False
+    c = ReviewSession(fd, "turtle", gd, local(tmp_path))
+    assert [x.id for x in c.current_screen()] == first
+
+
+def test_refuses_changed_candidates(tmp_path):
+    fd, gd = make_flight(tmp_path, 30)
+    open_session(tmp_path, fd, gd).end_screen("R")
+    make_flight(tmp_path, 31)
+    with pytest.raises(ContractError, match="candidates changed"):
+        ReviewSession(fd, "turtle", gd, local(tmp_path))
+
+
+def test_refuses_changed_golden_and_encoder_mismatch(tmp_path):
+    fd, gd = make_flight(tmp_path, 30)
+    open_session(tmp_path, fd, gd).end_screen("R")
+    m = json.loads((gd / "manifest.json").read_text())
+    m["version"] = "v2"
+    (gd / "manifest.json").write_text(json.dumps(m))
+    with pytest.raises(ContractError, match="golden library changed"):
+        ReviewSession(fd, "turtle", gd, local(tmp_path))
+    t = tmp_path / "other"
+    t.mkdir()
+    fd2, _ = make_flight(t, 30)
+    _, gd2 = make_flight(tmp_path / "g2", 5, encoder="other:enc")
+    with pytest.raises(ValueError, match="encoder"):
+        ReviewSession(fd2, "turtle", gd2, local(tmp_path))
+
+
+def test_frame_path(tmp_path):
+    roots = tmp_path / "roots"
+    fd, gd = make_flight(tmp_path, 6, frames_root=roots)
+    s = ReviewSession(fd, "turtle", gd, LocalSettings([roots], "n"), tiles_for=lambda: (2, 2))
+    assert s.frame_path(s.current_screen()[0]).is_file()
+    roots2 = tmp_path / "empty"
+    roots2.mkdir()
+    s2 = ReviewSession(fd, "turtle", gd, LocalSettings([roots2], "n"), tiles_for=lambda: (2, 2))
+    assert s2.frame_path(s2.current_screen()[0]) is None
+
+
+def test_summary_counts_and_by_source(tmp_path):
+    fd, gd = make_flight(tmp_path, 29, n_extra=1)
+    s = open_session(tmp_path, fd, gd, tiles=(4, 3))
+    keys = [("T", True, False), ("R", True, False), ("T", False, True)]
+    n = 0
+    while not s.done:
+        scr = s.current_screen()
+        k, sel, uns = keys[n % 3]
+        n += 1
+        s.end_screen(k, selected=[scr[0].id] if sel else (),
+                     unsure=[scr[1].id] if uns and len(scr) > 1 else ())
+    sm = s.write_summary()
+    assert sm["screens"] == 3 and sm["tiles_shown"] == 30
+    assert sm["positives"] + sm["unsure"] + sm["rejects"] == 30
+    assert sm["by_source"]["human"]["shown"] == 1
+    assert sum(v["shown"] for v in sm["by_source"].values()) == 30
+    assert sum(v["positives"] for v in sm["by_source"].values()) == sm["positives"]
+    assert (fd / "turtle" / "summary.json").exists()
+    assert "score" not in json.dumps(sm)
