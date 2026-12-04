@@ -494,6 +494,35 @@ def outline_merge_drafts(
     return outline_merge_drafts_command(zip_path=zip_path, thumbs=thumbs, redo_drafts=redo_drafts)
 
 
+@app.command(name="review-golden-shortlist")
+def review_golden_shortlist(
+    thumb_roi: Path = typer.Option(..., "--thumb-roi", help="thumb_roi.csv"),
+    out: Path = typer.Option(..., "--out", help="Shortlist folder to write"),
+    split: Path = typer.Option(Path("~/proj/slices/split.json").expanduser(), "--split", help="split.json"),
+    sealed: Path = typer.Option(Path("~/proj/slices/sealed_surveys.txt").expanduser(), "--sealed", help="Sealed survey ids"),
+    survey_root: List[Path] = typer.Option([], "--survey-root", help="Survey root holding <flight>/images (repeatable)"),
+    k: int = typer.Option(12, "--k", help="Number of clusters"),
+    exclude_site: List[str] = typer.Option(["GRAV"], "--exclude-site", help="Site to exclude (repeatable)"),
+):
+    """Shortlist golden-library candidates from train-side thumbs, for picking in the grid."""
+    from .review.encode import DinoEncoder
+    from .review.golden import shortlist
+    counts = shortlist(thumb_roi, split, sealed, list(survey_root), out, DinoEncoder(),
+                       k=k, exclude_sites=tuple(exclude_site))
+    typer.echo(json.dumps(counts))
+
+
+@app.command(name="review-golden-finalise")
+def review_golden_finalise(
+    shortlist_dir: Path = typer.Argument(..., help="Shortlist folder with classifications.json"),
+    out_root: Path = typer.Option(..., "--out-root", help="Golden library root"),
+    cls: str = typer.Option("turtle", "--class", help="Class name"),
+):
+    """Write the picked thumbs as the next golden library version."""
+    from .review.golden import finalise
+    typer.echo(str(finalise(shortlist_dir, out_root, cls)))
+
+
 @app.command(name="remap-npz")
 def remap_npz(
     thumbs: Path = typer.Option(
