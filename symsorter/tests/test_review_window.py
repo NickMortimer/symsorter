@@ -402,6 +402,26 @@ def test_inactive_seed_slot_click_keeps_seed_and_caption_matches_stamp(qapp, tmp
     assert w.stamps()[shown_ids(w)[2]] == "turtle_deep"  # caption and stamp agree
 
 
+def test_resume_after_reference_change_with_marks_keeps_seed(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    w.stamp(0)
+    QTest.mouseClick(w._strip_slots["turtle"], Qt.LeftButton)  # -> turtle_surface, screen stays
+    w.stamp(1)
+    QTest.keyClick(w, Qt.Key_Return)
+    QTest.keyClick(w, Qt.Key_Return)  # ranked by turtle_surface; no stamps
+    assert slots(w)[0] == ("turtle", "seed · turtle_surface", True)
+    s2 = ReviewSession(fd, gd, local(tmp_path))
+    w2 = make_window(s2)
+    w2.grid_area_size = lambda: QSize(800, 400)
+    w2.show_screen()
+    assert w2.strip_slots() == w.strip_slots()
+    QTest.keyClick(w2, Qt.Key_Z)  # resumed window: the strip comes from the history
+    QTest.keyClick(w, Qt.Key_Z)   # live window: the strip saved at that screen
+    assert w2.strip_slots() == w.strip_slots()
+    assert slots(w2)[0] == ("turtle", "seed · turtle_surface", True)
+
+
 def test_undo_of_seeding_screen_clears_the_seed(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()

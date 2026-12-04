@@ -512,6 +512,7 @@ class ReviewWindow(QDialog):
         self._finished = False
         self.message.hide()
         self._screen = self.session.current_screen()
+        self._strip().select(self.session.active_ref().id)  # the engine's active ref decides
         self._strip_at_screen = self._strip().snapshot()
         self._stamps.clear()
         self._unsure.clear()
@@ -731,7 +732,8 @@ class ReviewWindow(QDialog):
 
     def click_slot(self, cls: str) -> None:
         """A class slot was clicked: an inactive class becomes active with its current
-        reference; the active class (or a slot showing a seed) moves on to its next one."""
+        reference (a seed shown there stays); the active class moves on to its next
+        reference and its seed goes."""
         if self._blocked or self._finished:
             return
         self._activate(self._strip().click(cls))
@@ -773,6 +775,7 @@ class ReviewWindow(QDialog):
         if undone:
             if self._strip_undo:  # the strip as it was when the undone screen was ranked
                 self._strip().restore(self._strip_undo.pop())
+                self._strip().select(self.session.active_ref().id)
             else:  # a screen from before this window opened: derive it from the history
                 self._strip_state = None
             self.show_screen()  # re-reads the active reference the undone screen was shown with
@@ -928,9 +931,7 @@ class ReviewWindow(QDialog):
         return self._strip().slots()
 
     def _fill_strip(self) -> None:
-        state = self._strip()
-        state.select(self.session.active_ref().id)  # e.g. after undo, the engine decides
-        wanted = state.slots()
+        wanted = self._strip().slots()
         if [x.cls for x in wanted] != list(self._strip_slots):
             while self.strip_layout.count():
                 w = self.strip_layout.takeAt(0).widget()

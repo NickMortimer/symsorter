@@ -84,3 +84,15 @@ def test_from_history_matches_live():
     live.seeded({"waves": "c3"})                       # screen 3, ranked by w:2
     hist = [H("w:1", {"waves": "c1", "turtle_deep": "c2"}), H("w:1", {}), H("w:2", {"waves": "c3"})]
     assert StripState.from_history(REFS, hist, "w:2").slots() == live.slots()
+
+
+def test_from_history_seeds_land_after_a_reference_change_made_with_marks():
+    live = StripState(REFS)          # screen 1 ranked by t:a1; a tile is stamped
+    live.click("turtle")             # -> t:b1 with marks on: screen 1 stays
+    live.seeded({"turtle_surface": "y"})  # Enter: screen 1 seeds y
+    live.seeded({})                  # screen 2, ranked by t:b1: Enter
+    assert live.slots()[0] == Slot("turtle", "t:b1", "y", "seed · turtle_surface", True)
+    hist = [H("t:a1", {"turtle_surface": "y"}), H("t:b1", {})]
+    assert StripState.from_history(REFS, hist, "t:b1").slots() == live.slots()
+    # the last row's seeds land after the final active reference too
+    assert StripState.from_history(REFS, hist[:1], "t:b1").slots() == live.slots()

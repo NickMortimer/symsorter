@@ -158,6 +158,12 @@ def test_resume_replays_to_same_screen(tmp_path):
     assert ids(b.current_screen()) == ids(a.current_screen())
     assert b.active_ref().id == a.active_ref().id and b.zoom == 128 and b.grid == (2, 2)
     assert b.seed_candidates() == a.seed_candidates()
+    before = ids(b.current_screen())
+    assert b.undo() is True
+    assert ids(b.current_screen()) != before
+    assert ids(reopen(tmp_path, fd, gd).current_screen()) == ids(b.current_screen())
+    rows = load_decisions(fd / "decisions.jsonl")
+    assert rows[-1].key == "Z" and rows[-1].undo is not None
 
 
 def test_set_active_now_reranks_and_resume_replays_it(tmp_path):
@@ -173,12 +179,6 @@ def test_set_active_now_reranks_and_resume_replays_it(tmp_path):
     b = reopen(tmp_path, fd, gd)
     assert ids(b.current_screen()) == ids(a.current_screen())
     assert b.active_ref().id == rock.id and b.seed_candidates() == a.seed_candidates()
-    before = ids(b.current_screen())
-    assert b.undo() is True
-    assert ids(b.current_screen()) != before
-    assert ids(reopen(tmp_path, fd, gd).current_screen()) == ids(b.current_screen())
-    rows = load_decisions(fd / "decisions.jsonl")
-    assert rows[-1].key == "Z" and rows[-1].undo is not None
 
 
 def test_resume_uses_logged_golden_versions(tmp_path):

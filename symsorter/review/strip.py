@@ -33,13 +33,17 @@ class StripState:
 
     @classmethod
     def from_history(cls, refs: Sequence, history: Iterable, active: str) -> "StripState":
-        """The state a live session would have reached: each screen's ranking reference was
-        selected before it was committed, then its seeds took their slots."""
+        """The state a live session would have reached. Each screen's seeds land at its commit,
+        after any reference change made while it was on view, i.e. after the reference that
+        ranks the next screen (``active`` for the last one) was selected."""
         s = cls(refs)
+        pending: Mapping[str, str] = {}
         for h in history:
             s.select(h.active_ref)
-            s.seeded(h.seeds_added)
+            s.seeded(pending)
+            pending = h.seeds_added
         s.select(active)
+        s.seeded(pending)
         return s
 
     @property
