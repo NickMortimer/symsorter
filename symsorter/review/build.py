@@ -66,8 +66,9 @@ def _archive(out_dir: Path) -> None:
             shutil.move(str(d), dest / d.name)
 
 
-def _fingerprint(groups) -> str:
+def _fingerprint(groups, encoder_name: str) -> str:
     h = hashlib.sha256()
+    h.update(encoder_name.encode())
     for path, items in groups:
         h.update(json.dumps([str(path), [[i, [float(v) for v in b]] for i, b in items]]).encode())
     return h.hexdigest()
@@ -94,9 +95,9 @@ def build_flight(dets: Path, out_dir: Path, flight: str, encoder: Encoder, *, se
     groups = [(p, [(c.id, c.box) for c in cs]) for p, cs in frames]
 
     work = out_dir / "_work"
-    fp = _fingerprint(groups)
+    fp = _fingerprint(groups, encoder.name)
     fp_file = work / "fingerprint.txt"
-    if fp_file.exists() and fp_file.read_text() != fp:
+    if not fp_file.exists() or fp_file.read_text() != fp:
         for f in work.glob("chunk_*.npz"):
             f.unlink()
     work.mkdir(parents=True, exist_ok=True)

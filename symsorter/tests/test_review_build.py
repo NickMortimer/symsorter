@@ -91,3 +91,32 @@ def test_rebuild_with_new_floor_drops_stale_chunks(tmp_path):
     c = build_flight(dets, out, "F1", FakeEncoder(), sealed=sealed, floor=0.0)
     ids = load_embeddings(out / "embeddings.npz")[0]
     assert ids == [i.id for i in c.items] and len(ids) == 4
+
+
+class OtherEncoder(FakeEncoder):
+    name = "other"
+
+    def __call__(self, images):
+        return super().__call__(images)[:, ::-1].copy()
+
+
+def test_rebuild_with_different_encoder_reencodes(tmp_path):
+    _, dets, sealed = _setup(tmp_path)
+    out = tmp_path / "out"
+    build_flight(dets, out, "F1", FakeEncoder(), sealed=sealed)
+    t1 = load_embeddings(out / "embeddings.npz")[1]
+    enc = OtherEncoder()
+    build_flight(dets, out, "F1", enc, sealed=sealed)
+    assert enc.calls > 0
+    ids, t2, _, name = load_embeddings(out / "embeddings.npz")
+    assert name == "other" and not (t1 == t2).all()
+
+
+def test_stale_chunks_without_fingerprint_are_dropped(tmp_path):
+    _, dets, sealed = _setup(tmp_path)
+    out = tmp_path / "out"
+    build_flight(dets, out, "F1", FakeEncoder(), sealed=sealed)
+    (out / "_work" / "fingerprint.txt").unlink()
+    enc = FakeEncoder()
+    build_flight(dets, out, "F1", enc, sealed=sealed)
+    assert enc.calls > 0
