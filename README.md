@@ -414,7 +414,7 @@ scripts/review-sync both
 
 Settings: `REVIEW_HOST` (default `deepthinker`; empty means a local path, then `REVIEW_REMOTE` must be absolute), `REVIEW_REMOTE` (default `proj/review`), `REVIEW_DIR` (default `~/review`), `REVIEW_PYTHON` (default `python3`; must be able to import `symsorter`, used by the push check). `_work/` and `old_v*/` never sync. Keep the golden library under `golden/` in that folder so it syncs with the flights.
 
-Pull keeps any replaced `candidates.json` / `embeddings.npz` as `*.prev`. Push first checks every `<flight>/<class>/decisions.jsonl` against its flight's `candidates.json` and aborts, listing the files, if a log was written for different candidates.
+Pull keeps a `*.prev` copy of any pulled file it replaces (candidates, embeddings, manifest, `grid.npz`, thumbs too). Push first checks every `<flight>/<class>/decisions.jsonl` against its flight's `candidates.json` and aborts, listing the files, if a log was written for different candidates.
 
 **Rebuilding a flight** (`review-build --new-version` on deepthinker archives the reviewed output to `old_v<N>`). Finish with the laptop first: `scripts/review-sync push` the old decisions, rebuild, then on the laptop move `<flight>/<class>/` into `<flight>/old_v<N>/` (the same `N` deepthinker used) and only then `scripts/review-sync pull`. Pulling before that leaves the old log beside the new candidates, and push will refuse it.
 

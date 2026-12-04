@@ -6,13 +6,14 @@
 #   review-sync both   # pull, then push
 #
 # Each file has one writer, so a direction only ever sends the files its side writes.
-# Pull keeps any replaced candidates.json/embeddings.npz as *.prev. Push refuses stale decision logs.
+# Pull keeps a *.prev copy of any pulled file it replaces (candidates, embeddings, manifest, grid.npz, thumbs...). Push refuses stale decision logs.
 # Frame images never cross; _work/ and old_v*/ folders never cross either way.
 #
 # Settings (environment variables):
 #   REVIEW_HOST    ssh host alias for deepthinker   (default: deepthinker; empty = local path, for tests)
 #   REVIEW_REMOTE  folder on deepthinker            (default: proj/review, relative to home)
 #   REVIEW_DIR     folder on this laptop            (default: ~/review)
+#   REVIEW_PYTHON  python that can import symsorter, runs the push check (default: python3)
 #   RSYNC_DRYRUN_ECHO=1  print the rsync command instead of running it (tests)
 set -euo pipefail
 
@@ -56,10 +57,15 @@ pull() {
 
 push() {
   [ -d "$local_dir" ] || { echo "review-sync: $local_dir does not exist; run 'review-sync pull' first" >&2; exit 1; }
-  if ! stale=$("${REVIEW_PYTHON:-python3}" -m symsorter.review.syncguard "$local_dir"); then
+  rc=0
+  stale=$("${REVIEW_PYTHON:-python3}" -m symsorter.review.syncguard "$local_dir") || rc=$?
+  if [ "$rc" -eq 1 ]; then
     echo "review-sync: push aborted. These decision logs do not match their flight's candidates.json" >&2
     echo "(candidates were rebuilt; archive them into old_v<N>/ first, see README):" >&2
     echo "$stale" >&2
+    exit 1
+  elif [ "$rc" -ne 0 ]; then
+    echo "review-sync: push check failed (see error above). If symsorter is not importable, set REVIEW_PYTHON to the venv python, e.g. REVIEW_PYTHON=~/code/symsorter/.venv/bin/python." >&2
     exit 1
   fi
   run "${RSYNC[@]}" \

@@ -1,4 +1,6 @@
-"""Push guard: flag decision logs written against a candidates.json that has since changed."""
+"""Push guard: flag decision logs written against a candidates.json that has since changed.
+
+Exit codes: 0 all fine, 1 stale logs found (listed), 2 could not check (unreadable/malformed file)."""
 from __future__ import annotations
 
 import sys
@@ -13,7 +15,10 @@ def stale_logs(review_dir: Path) -> List[Path]:
     from the version in that flight's candidates.json."""
     out: List[Path] = []
     for log in sorted(Path(review_dir).glob("*/*/decisions.jsonl")):
-        cand = log.parent.parent / "candidates.json"
+        flight_dir = log.parent.parent
+        if flight_dir.name == "_work" or flight_dir.name.startswith("old_v"):
+            continue  # never synced, so never checked
+        cand = flight_dir / "candidates.json"
         if not cand.is_file():
             continue
         version = load_candidates(cand).version
@@ -30,7 +35,7 @@ def main(argv: List[str]) -> int:
         bad = stale_logs(Path(argv[0]))
     except Exception as exc:  # noqa: BLE001  unreadable files: refuse to push
         print(f"cannot check decision logs: {exc}", file=sys.stderr)
-        return 1
+        return 2
     for p in bad:
         print(p)
     return 1 if bad else 0

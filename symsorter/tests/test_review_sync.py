@@ -144,3 +144,36 @@ def test_push_aborts_on_stale_log(tmp_path):
     _flight(local, None)
     r = _run("push", env)
     assert r.returncode == 0 and "rsync" in r.stdout
+
+
+def test_push_check_failure_message(tmp_path):
+    local = tmp_path / "local"
+    local.mkdir()
+    fake = tmp_path / "py3"
+    fake.write_text("#!/bin/sh\nexit 3\n")
+    fake.chmod(0o755)
+    r = _run("push", {"RSYNC_DRYRUN_ECHO": "1", "REVIEW_DIR": str(local), "REVIEW_PYTHON": str(fake)})
+    assert r.returncode == 1
+    assert "push check failed" in r.stderr and "REVIEW_PYTHON" in r.stderr
+    assert "do not match" not in r.stderr and "rsync" not in r.stdout
+
+
+def test_stale_logs_skips_work_and_old_versions(tmp_path):
+    from symsorter.review.syncguard import stale_logs
+    _flight(tmp_path, None)
+    for d in ("_work", "old_v1"):
+        (tmp_path / d / "turtle").mkdir(parents=True)
+        (tmp_path / d / "turtle" / "decisions.jsonl").write_text("garbage")
+        (tmp_path / d / "candidates.json").write_text("garbage")
+    assert stale_logs(tmp_path) == []
+
+
+def test_syncguard_exit_codes(tmp_path):
+    from symsorter.review.syncguard import main
+    _flight(tmp_path, "oldversion")
+    assert main([str(tmp_path)]) == 1
+    shutil.rmtree(tmp_path / "F1")
+    (tmp_path / "F1" / "turtle").mkdir(parents=True)
+    (tmp_path / "F1" / "turtle" / "decisions.jsonl").write_text("garbage")
+    (tmp_path / "F1" / "candidates.json").write_text("garbage")
+    assert main([str(tmp_path)]) == 2
