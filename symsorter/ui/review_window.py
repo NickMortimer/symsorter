@@ -28,6 +28,7 @@ _CACHE_MAX = 600
 HOVER_LEVELS = (192, 160, 128, 112, 96, 80, 64, 48, 32)
 HOVER_DEFAULT = 4
 BOX_COLOUR = QColor(255, 220, 0)
+SELECT_VEIL = QColor(10, 40, 110, 165)
 
 HELP = ("Click toggle select (Shift-click range) · hover zooms, wheel sets how far · "
         "hold Space show box · T selected are {cls} (none selected: all) · "
@@ -447,6 +448,17 @@ class ReviewWindow(QDialog):
         size = tile.size() - QSize(6, 6)
         pm = self._candidate_pixmap(c, size if size.width() > 1 else QSize(MIN_TILE_NEW, MIN_TILE_NEW),
                                     self.tile_zoom(i), self._show_box)
+        if c.id in self._selected and i != self._hover:
+            # selected: dark blue veil and a tick; hovering shows the tile plain again
+            p = QPainter(pm)
+            p.fillRect(pm.rect(), SELECT_VEIL)
+            f = QFont()
+            f.setBold(True)
+            f.setPixelSize(max(14, pm.width() // 4))
+            p.setFont(f)
+            p.setPen(QColor(255, 255, 255))
+            p.drawText(pm.rect().adjusted(6, 2, 0, 0), Qt.AlignLeft | Qt.AlignTop, "\u2713")
+            p.end()
         if c.id in self._unsure:
             p = QPainter(pm)
             f = QFont()
@@ -459,7 +471,7 @@ class ReviewWindow(QDialog):
         tile.setPixmap(pm)
         border = "#2d8cff" if c.id in self._selected else ("#e0a000" if c.id in self._unsure
                                                           else "transparent")
-        tile.setStyleSheet(f"border: 3px solid {border};")
+        tile.setStyleSheet(f"border: {5 if c.id in self._selected else 3}px solid {border};")
 
     # ---- strip ----------------------------------------------------------------------
     def _fill_strip(self) -> None:

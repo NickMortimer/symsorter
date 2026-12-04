@@ -475,3 +475,31 @@ def test_single_class_opens_without_asking(qapp, tmp_path, monkeypatch):
     w = rw.open_review_session_dialog(None, fd)
     _MADE.append(w)
     assert w.session.cls == "turtle"
+
+
+def _mean_diff(a, b) -> float:
+    ia, ib = a.toImage(), b.toImage()
+    step = max(1, ia.width() // 20)
+    d = [sum(abs(x - y) for x, y in zip(ia.pixelColor(i, j).getRgb()[:3], ib.pixelColor(i, j).getRgb()[:3])) / 3
+         for j in range(0, ia.height(), step) for i in range(0, ia.width(), step)]
+    return sum(d) / len(d)
+
+
+def _mean_grey(pm) -> float:
+    img = pm.toImage()
+    step = max(1, img.width() // 20)
+    vals = [img.pixelColor(x, y).lightness() for y in range(0, img.height(), step)
+            for x in range(0, img.width(), step)]
+    return sum(vals) / len(vals)
+
+
+def test_selected_tile_is_dimmed_but_hover_shows_it_plain(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    plain = w._tiles[0].pixmap()
+    w.toggle(0)
+    assert _mean_diff(w._tiles[0].pixmap(), plain) > 15  # a strong veil (a thin border changes ~1)
+    w.hover(0)
+    hovered_selected = w._tiles[0].pixmap()
+    w.toggle(0)  # unselect while still hovered
+    assert _mean_diff(hovered_selected, w._tiles[0].pixmap()) < 2
