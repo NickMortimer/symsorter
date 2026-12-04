@@ -270,3 +270,52 @@ def test_bad_pose_path_leaves_previous_output_unarchived(tmp_path):
                      pose=tmp_path / "typo.csv")
     assert (out / "candidates.json").exists() and (out / "r1" / "decisions.jsonl").exists()
     assert not (out / "old_v1").exists()
+
+
+def test_v2_flight_log_refuses_rebuild_and_archives_log_and_summary(tmp_path):
+    """v2 layout: decisions.jsonl and summary.json sit at the top of the flight folder."""
+    _, dets, sealed = _setup(tmp_path)
+    out = tmp_path / "out"
+    build_flight(dets, out, "F1", FakeEncoder(), sealed=sealed)
+    (out / "decisions.jsonl").write_text("{}\n")
+    (out / "summary.json").write_text("{}\n")
+    with pytest.raises(FileExistsError, match="decisions.jsonl"):
+        build_flight(dets, out, "F1", FakeEncoder(), sealed=sealed)
+    assert (out / "decisions.jsonl").exists() and not (out / "old_v1").exists()
+    build_flight(dets, out, "F1", FakeEncoder(), sealed=sealed, new_version=True)
+    for name in ("candidates.json", "embeddings.npz", "decisions.jsonl", "summary.json"):
+        assert (out / "old_v1" / name).exists(), name
+    assert not (out / "decisions.jsonl").exists() and not (out / "summary.json").exists()
+    assert (out / "candidates.json").exists()
+
+
+def test_v2_bad_pose_path_leaves_flight_log_unarchived(tmp_path):
+    dets, sealed, pose_csv = _pose_flight(tmp_path)
+    out = tmp_path / "out"
+    build_flight(dets, out, "F1", FakeEncoder(), sealed=sealed, pose=pose_csv)
+    (out / "decisions.jsonl").write_text("")
+    with pytest.raises(ValueError, match="pose"):
+        build_flight(dets, out, "F1", FakeEncoder(), sealed=sealed, new_version=True,
+                     pose=tmp_path / "typo.csv")
+    assert (out / "candidates.json").exists() and (out / "decisions.jsonl").exists()
+    assert not (out / "old_v1").exists()
+
+
+def test_build_look_above_horizon_gets_nopose_group_but_frame_has_pose(tmp_path):
+    """project() ValueError (ray at/above the horizon): own nopose group, e/n unset, and the
+    frame is not counted in no_pose_frames (it has a pose row)."""
+    dets, sealed, pose_csv = _pose_flight(tmp_path)
+    rows = pose_csv.read_text().splitlines()
+    head = rows[0].split(",")
+    cells = rows[1].split(",")                       # p0: both objects are ahead of the camera
+    assert cells[0] == "p0.jpg"
+    cells[head.index("tilt")] = "89"
+    rows[1] = ",".join(cells)
+    pose_csv.write_text("\n".join(rows) + "\n")
+    c = build_flight(dets, tmp_path / "out", "F1", FakeEncoder(), sealed=sealed, pose=pose_csv)
+    p0 = [i for i in c.items if i.frame_stem == "p0"]
+    assert len(p0) == 2
+    assert all(i.group == f"nopose#{i.id}" and i.e is None and i.n is None for i in p0)
+    assert all(i.line is None and i.frame_index is None for i in p0)
+    assert c.grouping["no_pose_frames"] == 0
+    assert len({i.group for i in c.items if i.frame_stem != "p0"}) == 2

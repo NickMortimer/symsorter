@@ -99,7 +99,7 @@ def _archive(out_dir: Path) -> None:
         n += 1
     dest = out_dir / f"old_v{n}"
     dest.mkdir()
-    for name in ("candidates.json", "embeddings.npz"):
+    for name in ("candidates.json", "embeddings.npz", "decisions.jsonl", "summary.json"):
         if (out_dir / name).exists():
             shutil.move(str(out_dir / name), dest / name)
     for d in sorted(out_dir.iterdir()):
@@ -169,7 +169,8 @@ def build_flight(dets: Path, out_dir: Path, flight: str, encoder: Encoder, *, se
     if pose is not None:
         items, grouping = _apply_pose(items, Path(pose), gate, max_gap)
 
-    existing = sorted(out_dir.glob("*/decisions.jsonl"))
+    # v2 keeps one log at the top of the flight folder; v1 kept one per class folder
+    existing = sorted(out_dir.glob("decisions.jsonl")) + sorted(out_dir.glob("*/decisions.jsonl"))
     if existing:
         if not new_version:
             raise FileExistsError(f"{existing[0]} exists; use --new-version to archive and rebuild")
