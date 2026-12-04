@@ -189,6 +189,8 @@ class ReviewWindow(QDialog):
         super().resizeEvent(event)
         if self._blocked:
             self.show_screen()
+        elif self._screen and not self._finished and self.session.refresh_provisional():
+            self.show_screen()  # no screen decided yet: the grid follows the window
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)

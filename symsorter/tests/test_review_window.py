@@ -330,3 +330,31 @@ def test_async_load_blocks_keys_until_tiles_arrive(qapp, tmp_path):
         rw.QThreadPool.globalInstance().waitForDone(5000)
         w.close()
         w.deleteLater()
+
+
+def test_grid_follows_resize_until_first_screen_is_decided(qapp, tmp_path):
+    fd, gd = make_flight(tmp_path, 80, frames_root=tmp_path)
+    area = [QSize(640, 320)]
+    holder = {}
+    s = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"),
+                      tiles_for=lambda: grid_for(holder["w"].grid_area_size().width(),
+                                                 holder["w"].grid_area_size().height())
+                      if "w" in holder else (1, 1))
+    w = ReviewWindow(s, load_async=False)
+    holder["w"] = w
+    w.grid_area_size = lambda: area[0]
+    try:
+        w.show()
+        w.show_screen()
+        assert len(s.current_screen()) == 8 and w._grid_cells == (4, 2)
+        area[0] = QSize(1280, 640)  # maximised before the first key
+        w.resize(w.width() + 10, w.height() + 10)
+        assert w._grid_cells == (8, 4) and len(w._screen) == 32
+        QTest.keyClick(w, Qt.Key_R)
+        assert rows(fd)[0].grid == (8, 4) and len(rows(fd)[0].shown) == 32
+        area[0] = QSize(640, 320)  # after the first decision the grid is fixed
+        w.resize(w.width() + 10, w.height() + 10)
+        assert w._grid_cells == (8, 4) and len(w._screen) == 32
+    finally:
+        w.close()
+        w.deleteLater()

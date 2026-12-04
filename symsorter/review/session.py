@@ -87,6 +87,14 @@ class ReviewSession:
             self._prov = g  # type: ignore[assignment]
             self.engine = self._make_engine(g)  # type: ignore[arg-type]
 
+    def refresh_provisional(self) -> bool:
+        """Before the first screen is decided: re-read tiles_for(); True if the grid changed."""
+        if self._started or self.grid is not None or self._tiles_for is None:
+            return False
+        old = self._prov
+        self._provisional()
+        return self._prov != old
+
     def _make_engine(self, grid: Tuple[int, int]) -> ReviewEngine:
         cols, rws = grid
         return ReviewEngine([c.id for c in self.candidates.items],
