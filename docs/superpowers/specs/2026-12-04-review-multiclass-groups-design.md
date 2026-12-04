@@ -28,7 +28,7 @@ Two facts make a faster review possible:
    | look at the whole group; reject single sightings | right-click (two-finger click on a Mac) opens the group; click a sighting there to mark it ✕ |
    | mark a tile unsure | U with the pointer over it |
    | clear every stamp, unsure mark and ✕ on the screen | Delete |
-   | commit the screen | Enter |
+   | commit the screen | Enter, or double-click anywhere on the grid (the double-click's first click does not stamp: same as Enter) |
    | undo the last screen | Z |
 
    **Enter** commits: stamped tiles get their labels, every unstamped tile is rejected ("nothing we're studying"; rocks are not a class), then the next screen comes up. **Space** (boxes), **+/−** and hover zoom stay. **T** and **R** are retired.
