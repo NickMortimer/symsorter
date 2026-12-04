@@ -257,3 +257,16 @@ def test_build_without_pose_has_no_group_fields(tmp_path):
     c = build_flight(dets, tmp_path / "out", "F1", FakeEncoder(), sealed=sealed)
     raw = json.loads((tmp_path / "out" / "candidates.json").read_text())
     assert c.grouping is None and "grouping" not in raw and all("group" not in i for i in raw["items"])
+
+
+def test_bad_pose_path_leaves_previous_output_unarchived(tmp_path):
+    dets, sealed, pose_csv = _pose_flight(tmp_path)
+    out = tmp_path / "out"
+    build_flight(dets, out, "F1", FakeEncoder(), sealed=sealed, pose=pose_csv)
+    (out / "r1").mkdir()
+    (out / "r1" / "decisions.jsonl").write_text("")
+    with pytest.raises(ValueError, match="pose"):
+        build_flight(dets, out, "F1", FakeEncoder(), sealed=sealed, new_version=True,
+                     pose=tmp_path / "typo.csv")
+    assert (out / "candidates.json").exists() and (out / "r1" / "decisions.jsonl").exists()
+    assert not (out / "old_v1").exists()

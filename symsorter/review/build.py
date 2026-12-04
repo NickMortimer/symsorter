@@ -112,7 +112,11 @@ def _apply_pose(items: List[Candidate], pose: Path, gate: float, max_gap: int):
 
     Candidates on frames without a pose row, or whose box centre projects at/above the horizon,
     get their own group ``nopose#<id>``."""
-    poses = read_pose_csv(pose)
+    try:
+        poses = read_pose_csv(pose)
+        sha = hashlib.sha256(Path(pose).read_bytes()).hexdigest()
+    except OSError as exc:
+        raise ValueError(f"cannot read pose csv {Path(pose).name}: {exc.strerror or exc}") from exc
     lines = flight_lines(poses)
     looks, xy = [], {}
     for c in items:
@@ -135,7 +139,7 @@ def _apply_pose(items: List[Candidate], pose: Path, gate: float, max_gap: int):
             out.append(dataclasses.replace(c, group=f"nopose#{c.id}"))
     no_pose_frames = len({c.frame_stem for c in items if c.frame_stem not in poses})
     grouping = {"method": "link", "gate_m": gate, "max_gap": max_gap,
-                "pose_sha256": hashlib.sha256(Path(pose).read_bytes()).hexdigest(),
+                "pose_sha256": sha,
                 "no_pose_frames": no_pose_frames}
     return out, grouping
 
@@ -160,16 +164,17 @@ def build_flight(dets: Path, out_dir: Path, flight: str, encoder: Encoder, *, se
         frames += read_extras(Path(extras))
     frames = resolve_frames(frames, flight, survey_roots)
 
+    items = [c for _, cs in frames for c in cs]
+    grouping = None
+    if pose is not None:
+        items, grouping = _apply_pose(items, Path(pose), gate, max_gap)
+
     existing = sorted(out_dir.glob("*/decisions.jsonl"))
     if existing:
         if not new_version:
             raise FileExistsError(f"{existing[0]} exists; use --new-version to archive and rebuild")
         _archive(out_dir)
 
-    items = [c for _, cs in frames for c in cs]
-    grouping = None
-    if pose is not None:
-        items, grouping = _apply_pose(items, Path(pose), gate, max_gap)
     groups = [(p, [(c.id, c.box) for c in cs]) for p, cs in frames]
 
     work = out_dir / "_work"
