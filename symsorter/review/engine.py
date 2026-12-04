@@ -100,6 +100,11 @@ class ReviewEngine:
         else:
             pos = []
         uns = tuple(i for i in shown if i in unsure)
+        return self._commit(key, shown, tuple(pos), uns)
+
+    def _commit(self, key: str, shown: Tuple[str, ...], pos: Tuple[str, ...],
+                uns: Tuple[str, ...]) -> ScreenResult:
+        idx = self._screen_idx()
         seed = None
         if pos:
             sims = [self._maxsim[self._index[i]] for i in pos]
@@ -110,7 +115,7 @@ class ReviewEngine:
             self._maxsim = np.maximum(self._maxsim, self._emb @ self._emb[k])
             self._seeds.append(seed)
         self._in_pool[idx] = False
-        res = ScreenResult(self._screen_no, key, shown, tuple(pos), uns, seed)
+        res = ScreenResult(self._screen_no, key, shown, pos, uns, seed)
         self._history.append(res)
         self._screen_no += 1
         self._cache = None
@@ -131,18 +136,24 @@ class ReviewEngine:
             if not self._history or row.undo != self._history[-1].screen:
                 raise ContractError(f"undo row targets screen {row.undo}, "
                                     f"last screen is {self._history[-1].screen if self._history else None}")
-            self.undo()
+            if self.undo() is None:
+                raise ContractError(f"undo row for screen {row.undo}: nothing left to undo")
             return
         if row.screen != self._screen_no:
             raise ContractError(f"row is screen {row.screen}, engine is at screen {self._screen_no}")
         if tuple(row.shown) != tuple(self.current_screen()):
             raise ContractError(f"screen {row.screen}: logged tiles differ from the ranking")
-        shown, pos, uns = tuple(row.shown), set(row.positive), set(row.unsure)
-        selected = pos if row.key == "T" else {i for i in shown if i not in pos and i not in uns}
-        try:
-            res = self.end_screen(row.key, selected, uns)
-        except ValueError as e:
-            raise ContractError(f"screen {row.screen}: {e}") from e
-        if (res.positive != tuple(row.positive) or res.unsure != tuple(row.unsure)
-                or res.seed_added != row.seed_added):
-            raise ContractError(f"screen {row.screen}: logged decision/seed differs from the ranking")
+        shown, pos, uns = tuple(row.shown), tuple(row.positive), tuple(row.unsure)
+        if row.key not in ("T", "R"):
+            raise ContractError(f"screen {row.screen}: bad key {row.key!r}")
+        on = set(shown)
+        if not (set(pos) <= on and set(uns) <= on and not set(pos) & set(uns)):
+            raise ContractError(f"screen {row.screen}: positive/unsure inconsistent with shown")
+        pos = tuple(i for i in shown if i in set(pos))
+        uns = tuple(i for i in shown if i in set(uns))
+        if pos != tuple(row.positive) or uns != tuple(row.unsure):
+            raise ContractError(f"screen {row.screen}: positive/unsure not in screen order")
+        res = self._commit(row.key, shown, pos, uns)
+        if res.seed_added != row.seed_added:
+            self.undo()
+            raise ContractError(f"screen {row.screen}: logged seed differs from the ranking")

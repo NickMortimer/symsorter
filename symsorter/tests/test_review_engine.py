@@ -175,3 +175,32 @@ def test_replay_apply_rebuilds_state_and_detects_mismatch():
     d2.apply(rows[0])
     with pytest.raises(ContractError):
         d2.apply(_row(a.history[1], positive=()))
+
+
+@pytest.mark.parametrize("key", ["T", "R"])
+def test_replay_selection_subset_of_unsure(key):
+    a, *_ = _eng(20, 4, d=4)
+    x = a.current_screen()[1]
+    row = _row(a.end_screen(key, [x], [x]))
+    b, *_ = _eng(20, 4, d=4)
+    b.apply(row)
+    assert b.current_screen() == a.current_screen() and b.seeds == a.seeds
+
+
+def test_second_undo_row_rejected():
+    a, *_ = _eng(20, 2, d=4)
+    rows = [_row(a.end_screen("R")), _row(a.end_screen("R"))]
+    z = lambda n: DecisionRow("F", "c", "v", "g", 0.8, (2, 2), "n", "t", n, "Z", (), (), (), None, undo=n)
+    b, *_ = _eng(20, 2, d=4)
+    for r in rows + [z(2)]:
+        b.apply(r)
+    with pytest.raises(ContractError):
+        b.apply(z(1))
+
+
+def test_pool_smaller_than_screen():
+    e, *_ = _eng(3, 10, d=4)
+    assert len(e.current_screen()) == 3
+    r = e.end_screen("T", selected=[e.current_screen()[0]])
+    assert len(r.shown) == 3 and len(r.positive) == 1
+    assert e.done and e.current_screen() == []
