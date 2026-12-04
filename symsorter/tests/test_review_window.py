@@ -231,3 +231,56 @@ def test_stored_invalid_settings_ask_again(qapp, tmp_path, monkeypatch):
     save_review_local(tmp_path, local)
     asked.clear()
     assert rw._settings_for(None, tmp_path)[1] is False and not asked
+
+
+def _golden_tree(tmp_path):
+    """Flight F1 with golden at <root>/golden/turtle/v1 (the layout the dialog expects)."""
+    import shutil
+    fd, gd = make_flight(tmp_path, 30, frames_root=tmp_path)
+    groot = tmp_path / "golden" / "turtle"
+    groot.mkdir(parents=True)
+    shutil.move(str(gd), groot / "v1")
+    return fd, groot
+
+
+def _add_version(groot, name):
+    import shutil
+    shutil.copytree(groot / "v1", groot / name)
+    m = json.loads((groot / name / "manifest.json").read_text())
+    m["version"] = name
+    (groot / name / "manifest.json").write_text(json.dumps(m))
+
+
+def test_reopen_uses_the_golden_version_the_log_started_on(qapp, tmp_path, monkeypatch):
+    fd, groot = _golden_tree(tmp_path)
+    assert rw._golden_for(fd, "turtle") == groot / "v1"
+    s = ReviewSession(fd, "turtle", groot / "v1", LocalSettings([tmp_path], "nick"),
+                      tiles_for=lambda: (4, 2))
+    s.end_screen("R")
+    _add_version(groot, "v2")
+    assert rw._golden_for(fd, "turtle") == groot / "v1"
+    monkeypatch.setattr(rw, "_settings_for", lambda parent, root: (LocalSettings([tmp_path], "nick"), False))
+    warned = []
+    monkeypatch.setattr(rw.QMessageBox, "warning", lambda *a: warned.append(a[2]))
+    w = rw.open_review_session_dialog(None, fd)
+    try:
+        assert not warned and w is not None and w.session.golden.version == "v1"
+    finally:
+        rw._OPEN.clear()
+        w.close()
+        w.deleteLater()
+    # a new flight (no log) takes the newest version
+    (fd / "turtle" / "decisions.jsonl").unlink()
+    assert rw._golden_for(fd, "turtle") == groot / "v2"
+
+
+def test_reopen_with_missing_started_golden_version_says_so(qapp, tmp_path):
+    import shutil
+    fd, groot = _golden_tree(tmp_path)
+    s = ReviewSession(fd, "turtle", groot / "v1", LocalSettings([tmp_path], "nick"),
+                      tiles_for=lambda: (4, 2))
+    s.end_screen("R")
+    _add_version(groot, "v2")
+    shutil.rmtree(groot / "v1")
+    with pytest.raises(FileNotFoundError, match="v1"):
+        rw._golden_for(fd, "turtle")

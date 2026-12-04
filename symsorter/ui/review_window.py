@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from symsorter.review.contract import load_decisions
 from symsorter.review.crops import ZOOM_LEVELS, context_rect, zoom_rect
 from symsorter.review.session import ReviewSession, load_review_local, save_review_local
 from symsorter.slices.session import LocalSettings
@@ -458,6 +459,20 @@ def _newest_golden(root: Path) -> Path:
     return max(versions, key=lambda p: int(p.name[1:]))
 
 
+def _golden_for(flight_dir: Path, cls: str) -> Path:
+    """The golden version a flight's decisions log started on; the newest for a new flight."""
+    root = Path(flight_dir).parent / "golden" / cls
+    rows = load_decisions(Path(flight_dir) / cls / "decisions.jsonl")
+    if not rows:
+        return _newest_golden(root)
+    version = rows[0].golden_version
+    path = root / version
+    if not path.is_dir():
+        raise FileNotFoundError(f"This flight was started with golden library {version}, "
+                                f"but {path} is missing. Restore it to continue.")
+    return path
+
+
 def _settings_for(parent, root: Path) -> Optional[Tuple[LocalSettings, bool]]:
     """Stored review.local.json, validated; asks (prefilled) when absent or no longer usable.
     Returns (settings, needs_save) or None if the user cancelled."""
@@ -500,7 +515,7 @@ def open_review_session_dialog(parent, flight_dir: Optional[Path] = None, cls: s
             return None
         local, save = got_local
         if golden_dir is None:
-            golden_dir = _newest_golden(root / "golden" / cls)
+            golden_dir = _golden_for(flight_dir, cls)
         holder: dict = {}
         session = ReviewSession(flight_dir, cls, golden_dir, local,
                                 tiles_for=lambda: grid_for(
