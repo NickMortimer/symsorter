@@ -8,7 +8,7 @@ import warnings
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Collection, Dict, List
+from typing import Collection, Dict, List, Optional
 
 import numpy as np
 from PIL import Image
@@ -208,6 +208,7 @@ class Golden:
     ids: tuple
     emb: np.ndarray
     thumbs: tuple
+    score_weight: Optional[float] = None  # ranking weight on detector score; None = session default
 
 
 def load_golden(version_dir: Path) -> Golden:
@@ -229,4 +230,8 @@ def load_golden(version_dir: Path) -> Golden:
         raise ContractError(f"{version_dir}: manifest ids do not match embeddings ids")
     if eenc != encoder:
         raise ContractError(f"{version_dir}: manifest encoder {encoder!r} != embeddings encoder {eenc!r}")
-    return Golden(version, cls, encoder, tuple(ids), combined(tight, context), thumbs)
+    sw = m.get("score_weight")
+    if sw is not None and not (isinstance(sw, (int, float)) and 0.0 <= sw <= 1.0):
+        raise ContractError(f"{version_dir}: score_weight must be a number in [0, 1], got {sw!r}")
+    return Golden(version, cls, encoder, tuple(ids), combined(tight, context), thumbs,
+                  None if sw is None else float(sw))

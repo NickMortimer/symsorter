@@ -396,6 +396,8 @@ symsorter review-build dets.jsonl --flight FLIGHT --survey-id AU/SITE/FLIGHT --s
 
 **On the laptop** (runs the GUI): `scripts/review-sync pull`, then in `symsorter-gui` choose File > **Open Review Session...**. The dialog asks for the flight folder, then for the class when `<flight>/../golden/` holds more than one (e.g. `turtle`, `waves`; each class has its own log and window, and T/R mean "is / is not this class"); a new flight uses the newest golden library `<flight>/../golden/<class>/v<newest>`, and a flight already started reopens on the golden version its decisions log started with. The first open asks for survey roots and a reviewer name (`review.local.json` beside the flight folders, laptop only). Decisions are appended to `<flight>/<class>/decisions.jsonl` on every screen; `summary.json` is written beside it when the flight finishes. Then `scripts/review-sync push`.
 
+A golden `manifest.json` may set `"score_weight"` (0–1, default 0.8): how much the ranking leans on the detector score versus similarity to the golden set. Use `0` for a class the detector was not trained to find (e.g. `waves`), so the queue is sorted by similarity alone. A started session keeps the weight its log began with.
+
 Each candidate is shown once. Click tiles to select them (each click adds or removes one tile; `Shift`-click selects the range from the last clicked tile), then:
 
 - `T` selected are turtles, the rest of the screen are rejects (no selection: all turtles)

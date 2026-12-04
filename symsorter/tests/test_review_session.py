@@ -246,3 +246,37 @@ def test_failed_first_append_keeps_grid_provisional(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         s.end_screen("R")
     assert s.grid is None
+
+
+def _set_score_weight(gd, w):
+    m = json.loads((gd / "manifest.json").read_text())
+    m["score_weight"] = w
+    (gd / "manifest.json").write_text(json.dumps(m))
+
+
+def test_golden_score_weight_sets_the_blend_and_is_logged(tmp_path):
+    fd, gd = make_flight(tmp_path, 30)
+    _set_score_weight(gd, 0.0)
+    s = ReviewSession(fd, "waves", gd, LocalSettings([tmp_path], "nick"), tiles_for=lambda: (4, 2))
+    assert s.blend == 0.0
+    # similarity only: the first screen is the 8 candidates most similar to the golden set
+    sim = s._emb @ s.golden.emb.T
+    top = {s.candidates.items[i].id for i in np.argsort(-sim.max(axis=1))[:8]}
+    assert {c.id for c in s.current_screen()} == top
+    s.end_screen("R")
+    assert load_decisions(fd / "waves" / "decisions.jsonl")[0].blend == 0.0
+
+
+def test_default_blend_without_score_weight(tmp_path):
+    fd, gd = make_flight(tmp_path, 30)
+    s = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"), tiles_for=lambda: (4, 2))
+    assert s.blend == 0.8
+
+
+def test_resume_keeps_the_logged_blend(tmp_path):
+    fd, gd = make_flight(tmp_path, 30)
+    s = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"), tiles_for=lambda: (4, 2))
+    s.end_screen("R")
+    _set_score_weight(gd, 0.0)  # edited in place after the log started: the log wins
+    s2 = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"), tiles_for=lambda: (4, 2))
+    assert s2.blend == 0.8

@@ -60,6 +60,10 @@ class ReviewSession:
 
         rows = load_decisions(self.log_path)
         self._started = bool(rows)
+        # ranking weight on the detector score: the log's for a started session, else the golden
+        # library's (0 = similarity to the golden set only, e.g. a class the detector wasn't trained on)
+        self.blend: float = rows[0].blend if rows else (
+            BLEND if self.golden.score_weight is None else self.golden.score_weight)
         self._prov: Optional[Tuple[int, int]] = None
         if rows:
             first = rows[0]
@@ -99,7 +103,7 @@ class ReviewSession:
         cols, rws = grid
         return ReviewEngine([c.id for c in self.candidates.items],
                             [c.score for c in self.candidates.items],
-                            self._emb, self.golden.emb, cols * rws, BLEND)
+                            self._emb, self.golden.emb, cols * rws, self.blend)
 
     def _need_engine(self) -> ReviewEngine:
         if self.engine is None:
@@ -132,7 +136,7 @@ class ReviewSession:
         row = DecisionRow(
             flight=self.candidates.flight, cls=self.cls,
             candidates_version=self.candidates.version, golden_version=self.golden.version,
-            blend=BLEND, grid=grid, reviewer=self.local.reviewer, time=_now(),
+            blend=self.blend, grid=grid, reviewer=self.local.reviewer, time=_now(),
             screen=res.screen, key=res.key, shown=res.shown, positive=res.positive,
             unsure=res.unsure, seed_added=res.seed_added, zoom=self.zoom)
         try:
@@ -153,7 +157,7 @@ class ReviewSession:
         row = DecisionRow(
             flight=self.candidates.flight, cls=self.cls,
             candidates_version=self.candidates.version, golden_version=self.golden.version,
-            blend=BLEND, grid=self.grid, reviewer=self.local.reviewer, time=_now(),
+            blend=self.blend, grid=self.grid, reviewer=self.local.reviewer, time=_now(),
             screen=n, key="Z", shown=(), positive=(), unsure=(), seed_added=None,
             zoom=self.zoom, undo=n)
         append_decision(self.log_path, row)  # logged first: a failed write leaves the screen done
