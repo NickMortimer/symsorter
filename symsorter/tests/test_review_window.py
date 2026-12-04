@@ -8,12 +8,14 @@ from PySide6.QtTest import QTest
 from symsorter.review.contract import load_decisions
 from symsorter.review.session import ReviewSession
 from symsorter.slices.session import LocalSettings
-from symsorter.tests.test_review_session import make_flight
+from symsorter.tests.review_fixtures import make_lib
+from symsorter.tests.test_review_session import ENC, make_flight
 from symsorter.ui import review_window as rw
 from symsorter.ui.review_window import ReviewWindow, fits, grid_for
 
 
 _MADE: list = []
+WHITE = (255, 255, 255)
 
 
 def make_window(session, load_async=False):
@@ -32,91 +34,324 @@ def _close_windows(qapp):
         w.close()
         w.deleteLater()
     rw._OPEN.clear()
+    while rw._NOTICES:
+        rw._NOTICES.pop().close()
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
     # then collect at a known point so an unrelated allocation-triggered GC (e.g. during
     # test_review_simulate) cannot destroy Qt objects mid-test
     gc.collect()
 
 
-def build(tmp_path, n=30, grid=(4, 2), with_frames=True, **kw):
-    fd, gd = make_flight(tmp_path, n, frames_root=(tmp_path if with_frames else None), **kw)
-    s = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"), tiles_for=lambda: grid)
-    w = make_window(s)
-    return fd, gd, s, w
+def flight(tmp_path, n=30, with_frames=True, groups=None, waves_range=None):
+    """Flight F1 with golden/turtle/v1 (turtle_deep, turtle_surface) and golden/waves/v1 (waves)."""
+    fd, gd = make_flight(tmp_path, n, frames_root=(tmp_path if with_frames else None),
+                         groups=groups)
+    make_lib(tmp_path, "turtle", "v1", [{"label": "turtle_deep"}, {"label": "turtle_surface"}],
+             score_range=None, encoder=ENC, seed=5)
+    make_lib(tmp_path, "waves", "v1", [{}], score_range=waves_range, encoder=ENC, seed=6)
+    return fd, gd
+
+
+def local(tmp_path):
+    return LocalSettings([tmp_path], "nick")
+
+
+def build(tmp_path, n=30, grid=(4, 2), with_frames=True, groups=None, waves_range=None):
+    fd, gd = flight(tmp_path, n, with_frames, groups, waves_range)
+    s = ReviewSession(fd, gd, local(tmp_path), tiles_for=lambda: grid)
+    return fd, gd, s, make_window(s)
+
+
+def grouped(k=40):
+    return [f"L1#{i % 10}" for i in range(k)]  # 10 groups of 4 sightings
 
 
 def rows(fd):
-    return load_decisions(fd / "turtle" / "decisions.jsonl")
+    return load_decisions(fd / "decisions.jsonl")
 
 
-def test_grid_for_and_fits():
-    assert grid_for(1300, 700) == (8, 4)
-    assert fits((8, 4), 1000, 500) is True
-    assert fits((8, 4), 900, 400) is False
+def ref_id(s, label):
+    return next(r.id for r in s.refs if r.label == label)
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_keys_end_screens_and_write_log(qapp, tmp_path):
+def shown_ids(w):
+    return [c.id for c in w._screen]
+
+
+def _mean_diff(a, b) -> float:
+    ia, ib = a.toImage(), b.toImage()
+    step = max(1, ia.width() // 20)
+    d = [sum(abs(x - y) for x, y in zip(ia.pixelColor(i, j).getRgb()[:3], ib.pixelColor(i, j).getRgb()[:3])) / 3
+         for j in range(0, ia.height(), step) for i in range(0, ia.width(), step)]
+    return sum(d) / len(d)
+
+
+def _has_colour(pm, rgb) -> bool:
+    img = pm.toImage()
+    return any(img.pixelColor(x, y).getRgb()[:3] == rgb
+               for y in range(img.height()) for x in range(img.width()))
+
+
+# --- keys and clicks --------------------------------------------------------------------------
+
+def test_click_stamps_active_label_and_restamps(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
-    first = s.current_screen()[0].id
-    w.toggle(0)
-    assert w.selected_ids() == {first}
-    QTest.keyClick(w, Qt.Key_T)
-    assert rows(fd)[0].positive == (first,)
-    QTest.keyClick(w, Qt.Key_R)
-    r = rows(fd)
-    assert len(r) == 2 and r[1].positive == ()
-    assert "screen 3" in w.header.text() and "found 1" in w.header.text()
+    assert s.active_ref().label == "turtle_deep"
+    cid = shown_ids(w)[0]
+    QTest.mouseClick(w._tiles[0], Qt.LeftButton)
+    assert w.stamps() == {cid: "turtle_deep"}
+    w.select_ref(ref_id(s, "waves"))
+    assert shown_ids(w)[0] == cid  # the screen on view never changes
+    QTest.mouseClick(w._tiles[0], Qt.LeftButton)
+    assert w.stamps() == {cid: "waves"}
+    QTest.mouseClick(w._tiles[0], Qt.LeftButton)
+    assert w.stamps() == {}
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_unsure_and_reverse_reject(qapp, tmp_path):
+def test_shift_click_stamps_range(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
-    shown = [c.id for c in s.current_screen()]
-    w.toggle(0)
-    w.toggle(1)
-    QTest.keyClick(w, Qt.Key_U)
-    assert w.unsure_ids() == set(shown[:2]) and w.selected_ids() == set()
-    w.toggle(2)
-    QTest.keyClick(w, Qt.Key_R)
-    r = rows(fd)[0]
-    assert set(r.positive) == set(shown) - {shown[2]} - set(shown[:2])
-    assert set(r.unsure) == set(shown[:2])
+    ids = shown_ids(w)
+    w.toggle_unsure(3)
+    QTest.mouseClick(w._tiles[1], Qt.LeftButton)
+    QTest.mouseClick(w._tiles[4], Qt.LeftButton, Qt.ShiftModifier)
+    assert w.stamps() == {i: "turtle_deep" for i in ids[1:5]}
+    assert w.unsure_ids() == set()  # the range stamp replaced the unsure mark
+    w.select_ref(ref_id(s, "waves"))
+    w.stamp_range(6)  # from the last clicked tile (1) to 6, with the active label
+    assert w.stamps() == {i: "waves" for i in ids[1:7]}
+    QTest.mouseClick(w._tiles[7], Qt.LeftButton, Qt.ControlModifier)  # Ctrl/Cmd-click = click
+    assert w.stamps()[ids[7]] == "waves"
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_toggled_unsure_tile_is_never_positive(qapp, tmp_path):
+def test_enter_commits_labels_and_rejects_unstamped(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, n=40, groups=grouped())
+    w.show_screen()
+    ids = shown_ids(w)
+    assert "turtle groups so far 0" in w.header.text() and "groups left 10" in w.header.text()
+    w.stamp(0)
+    w.select_ref(ref_id(s, "turtle_surface"))
+    w.stamp(1)
+    w.select_ref(ref_id(s, "waves"))
+    w.stamp(2)
+    QTest.keyClick(w, Qt.Key_Return)
+    [row] = rows(fd)
+    assert row.labels == {ids[0]: "turtle_deep", ids[1]: "turtle_surface", ids[2]: "waves"}
+    assert list(row.shown) == ids and row.unsure == () and row.single_rejects == ()
+    for k, fate in ((0, "turtle_deep"), (3, "rejected"), (7, "rejected")):
+        rest = [m.id for m in s.members(ids[k]) if m.id != ids[k]]
+        assert rest and all(row.carried[m] == fate for m in rest)
+    assert w.stamps() == {} and shown_ids(w) == [c.id for c in s.current_screen()]
+    assert "screen 2" in w.header.text() and "groups left 2" in w.header.text()
+    assert "turtle groups so far 2" in w.header.text()  # turtle_deep + turtle_surface, not waves
+
+
+def test_enter_ignored_when_screen_empty(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, waves_range=[5.0, 6.0])  # no candidate scores that high
+    w.show_screen()
+    w.select_ref(ref_id(s, "waves"))
+    QTest.keyClick(w, Qt.Key_Enter)  # keypad Enter commits too; this screen was turtle_deep's
+    assert len(rows(fd)) == 1 and w._screen == [] and not w.message.isHidden()
+    assert w.message.text() == "Nothing left for waves in its score range: click another reference."
+    assert w.commit() is None
+    QTest.keyClick(w, Qt.Key_Return)
+    assert len(rows(fd)) == 1
+    w.select_ref(ref_id(s, "turtle_surface"))  # an empty screen is replaced at once
+    assert len(w._screen) == 8 and w.message.isHidden()
+    QTest.keyClick(w, Qt.Key_Return)
+    assert len(rows(fd)) == 2 and rows(fd)[1].active_ref == ref_id(s, "turtle_surface")
+
+
+def test_double_click_commits_like_enter(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
-    shown = [c.id for c in s.current_screen()]
-    w.toggle(0)
-    QTest.keyClick(w, Qt.Key_U)
-    w.toggle(0)  # clicking an unsure tile clears the mark, never leaves it selected too
-    assert w.unsure_ids() == set() and w.selected_ids() == set()
-    w.toggle(0)
-    QTest.keyClick(w, Qt.Key_U)
-    w.toggle(1)
-    QTest.keyClick(w, Qt.Key_T)
-    r = rows(fd)[0]
-    assert r.positive == (shown[1],) and r.unsure == (shown[0],)
-    assert not set(r.positive) & set(r.unsure)
+    ids = shown_ids(w)
+    w.stamp(1)
+    # a real double-click: press/release (stamps tile 0), then the double-click event
+    QTest.mouseClick(w._tiles[0], Qt.LeftButton)
+    assert ids[0] in w.stamps()
+    QTest.mouseDClick(w._tiles[0], Qt.LeftButton)
+    [row] = rows(fd)
+    assert row.labels == {ids[1]: "turtle_deep"}  # the double-click's first click did not stamp
+    assert ids[0] in row.shown and ids[0] not in row.unsure
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
+def test_double_click_in_a_gap_commits_and_keeps_earlier_clicks(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    ids = shown_ids(w)
+    QTest.mouseClick(w._tiles[3], Qt.LeftButton)
+    QTest.mouseClick(w.grid_host, Qt.LeftButton)  # the double-click's first press, between tiles
+    QTest.mouseDClick(w.grid_host, Qt.LeftButton)
+    [row] = rows(fd)
+    assert row.labels == {ids[3]: "turtle_deep"}
+    w.show()
+    QTest.keyClick(w, Qt.Key_Escape)  # Esc never closes the review window
+    assert w.isVisible()
+
+
+def test_double_click_on_unsure_tile_keeps_it_unsure(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    ids = shown_ids(w)
+    w.toggle_unsure(2)
+    QTest.mouseClick(w._tiles[2], Qt.LeftButton)  # first click of the double-click: stamps
+    QTest.mouseDClick(w._tiles[2], Qt.LeftButton)
+    [row] = rows(fd)
+    assert row.labels == {} and row.unsure == (ids[2],)
+
+
+def test_stamp_and_unsure_are_exclusive(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    ids = shown_ids(w)
+    w.stamp(0)
+    w.toggle_unsure(0)  # U on a stamped tile: unsure, stamp cleared
+    assert w.unsure_ids() == {ids[0]} and w.stamps() == {}
+    w.stamp(0)  # a click on an unsure tile: stamped, unsure cleared
+    assert w.unsure_ids() == set() and w.stamps() == {ids[0]: "turtle_deep"}
+    w.toggle_unsure(0)
+    w.toggle_unsure(0)  # U again: neither
+    assert w.unsure_ids() == set() and w.stamps() == {}
+    w.hover(2)
+    QTest.keyClick(w, Qt.Key_U)  # U marks the tile under the pointer
+    assert w.unsure_ids() == {ids[2]}
+    w.stamp(1)
+    QTest.keyClick(w, Qt.Key_Return)
+    row = rows(fd)[0]
+    assert row.labels == {ids[1]: "turtle_deep"} and row.unsure == (ids[2],)
+
+
+def test_explode_shows_group_and_reject_one_sighting(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, n=40, groups=grouped())
+    w.show_screen()
+    ids = shown_ids(w)
+    members = [m.id for m in s.members(ids[3])]
+    pop = w.explode(3)
+    assert pop.isVisible() and pop.member_ids() == members  # photo order
+    other = next(m for m in members if m != ids[3])
+    before = w._tiles[3].pixmap()
+    pop.toggle_reject(other)
+    assert w.single_rejects() == {other}
+    assert _has_colour(w._tiles[3].pixmap(), rw.X_BADGE.getRgb()[:3])
+    assert not _has_colour(before, rw.X_BADGE.getRgb()[:3])
+    pop.toggle_reject(other)
+    assert w.single_rejects() == set()
+    pop.toggle_reject(other)
+    QTest.keyClick(pop, Qt.Key_Escape)
+    assert not pop.isVisible()
+    # a ✕ on a group's shown sighting clears that tile's stamp (and unsure)
+    w.stamp(0)
+    w.explode(0).toggle_reject(ids[0])
+    assert w.stamps() == {} and w.single_rejects() == {other, ids[0]}
+    w.toggle_unsure(0)  # ... and marking it unsure clears its ✕
+    assert w.single_rejects() == {other} and w.unsure_ids() == {ids[0]}
+    w.stamp(0)
+    assert w.single_rejects() == {other}
+    w._popup.close()
+    QTest.keyClick(w, Qt.Key_Return)
+    row = rows(fd)[0]
+    assert row.single_rejects == (other,) and row.labels == {ids[0]: "turtle_deep"}
+
+
+def test_explode_shows_decided_sightings_but_they_cannot_be_rejected(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, n=12, groups=["L1#0"] * 12, grid=(1, 1))  # one group
+    w.show_screen()
+    first = shown_ids(w)[0]
+    w.explode(0).toggle_reject(first)
+    w.commit()  # only that sighting is rejected; its group comes back with the next best
+    cid = shown_ids(w)[0]
+    assert cid != first and first in [m.id for m in s.members(cid)]
+    pop = w.explode(0)
+    assert first in pop.member_ids()
+    pop.toggle_reject(first)
+    assert w.single_rejects() == set()
+    w.commit()
+    assert len(rows(fd)) == 2
+
+
+def test_delete_clears_stamps_unsure_and_rejects(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, n=40, groups=grouped())
+    w.show_screen()
+    ids = shown_ids(w)
+    w.stamp(0)
+    w.toggle_unsure(1)
+    pop = w.explode(2)
+    pop.toggle_reject(next(m for m in pop.member_ids() if m != ids[2]))
+    pop.close()
+    QTest.keyClick(w, Qt.Key_Delete)
+    assert w.stamps() == {} and w.unsure_ids() == set() and w.single_rejects() == set()
+    w.stamp(0)
+    QTest.keyClick(w, Qt.Key_Backspace)  # the Mac "delete" key
+    assert w.stamps() == {}
+    assert rows(fd) == []
+
+
+def test_stamp_text_hidden_under_pointer(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    plain = w._tiles[0].pixmap()
+    w.stamp(0)
+    stamped = w._tiles[0].pixmap()
+    assert _mean_diff(stamped, plain) > 15  # a strong veil (a thin border changes ~1)
+    assert _has_colour(stamped, WHITE) and not _has_colour(plain, WHITE)  # the white label
+    w.hover(0)
+    hovered_stamped = w._tiles[0].pixmap()
+    assert not _has_colour(hovered_stamped, WHITE)
+    w.stamp(0)  # unstamp while still hovered: the hovered render is the plain tile
+    assert _mean_diff(hovered_stamped, w._tiles[0].pixmap()) < 2
+    assert rw.stamp_text("turtle_deep") == "TURTLE DEEP"
+
+
+def test_strip_shows_labels_and_select_ref_changes_next_screen(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    deep, surface, waves = (ref_id(s, x) for x in ("turtle_deep", "turtle_surface", "waves"))
+    assert [(t.ref.cls, t.label_text()) for t in w._strip_refs.values()] == [
+        ("turtle", "turtle_deep"), ("turtle", "turtle_surface"), ("waves", "waves")]
+    assert [t.active for t in w._strip_refs.values()] == [True, False, False]
+    first = shown_ids(w)
+    QTest.mouseClick(w._strip_refs[waves], Qt.LeftButton)
+    assert s.active_ref().id == waves
+    assert [t.active for t in w._strip_refs.values()] == [False, False, True]
+    assert shown_ids(w) == first  # the screen on view stays
+    QTest.keyClick(w, Qt.Key_Return)
+    assert rows(fd)[0].active_ref == deep  # the screen was shown with turtle_deep
+    assert shown_ids(w) == [c.id for c in s.current_screen()]
+    QTest.keyClick(w, Qt.Key_Return)
+    assert rows(fd)[1].active_ref == waves
+    w.select_ref(surface)
+    QTest.keyClick(w, Qt.Key_Z)  # undo restores the reference the undone screen was shown with
+    assert rows(fd)[-1].undo == 2 and s.active_ref().id == waves
+    assert [t.active for t in w._strip_refs.values()] == [False, False, True]
+
+
+def test_strip_shows_seeds_after_their_label(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    w.stamp(0)
+    w.select_ref(ref_id(s, "waves"))
+    w.stamp(1)
+    QTest.keyClick(w, Qt.Key_Return)
+    seeds = s.seed_candidates()
+    assert w.strip_order() == [ref_id(s, "turtle_deep"), "seed:" + seeds["turtle_deep"][0].id,
+                               ref_id(s, "turtle_surface"), ref_id(s, "waves"),
+                               "seed:" + seeds["waves"][0].id]
+
+
 def test_undo_key(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
-    before = [c.id for c in s.current_screen()]
-    QTest.keyClick(w, Qt.Key_R)
-    assert [c.id for c in s.current_screen()] != before
+    before = shown_ids(w)
+    w.stamp(0)
+    QTest.keyClick(w, Qt.Key_Return)
+    assert shown_ids(w) != before
     QTest.keyClick(w, Qt.Key_Z)
-    assert [c.id for c in s.current_screen()] == before
+    assert shown_ids(w) == before and w.stamps() == {}
     assert rows(fd)[-1].undo == 1
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_zoom_keys_cycle_and_persist(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
@@ -127,108 +362,24 @@ def test_zoom_keys_cycle_and_persist(qapp, tmp_path):
     assert s.zoom == 64
     QTest.keyClick(w, Qt.Key_Minus)
     assert s.zoom == 128
-    QTest.keyClick(w, Qt.Key_R)
+    QTest.keyClick(w, Qt.Key_Return)
     assert rows(fd)[0].zoom == 128
     QTest.keyClick(w, Qt.Key_Equal, Qt.ControlModifier | Qt.ShiftModifier)
     assert s.zoom == 64
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
+# --- loading, resume and the end ---------------------------------------------------------------
+
 def test_missing_frame_tile_is_placeholder_and_decidable(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path, with_frames=False)
     w.show_screen()
     assert w._missing == {c.id for c in s.current_screen()}
     assert w._tiles[0].pixmap().toImage().pixelColor(2, 2).red() == 110  # grey placeholder
-    w.toggle(0)
-    QTest.keyClick(w, Qt.Key_T)
-    assert len(rows(fd)) == 1 and len(rows(fd)[0].positive) == 1
+    w.stamp(0)
+    QTest.keyClick(w, Qt.Key_Return)
+    assert len(rows(fd)) == 1 and len(rows(fd)[0].labels) == 1
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_resume_on_too_small_display_blocks_keys(qapp, tmp_path):
-    fd, gd, s, w = build(tmp_path)
-    w.show_screen()
-    QTest.keyClick(w, Qt.Key_R)
-    s2 = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"))
-    w2 = make_window(s2)
-    w2.grid_area_size = lambda: QSize(300, 200)  # 75 px tiles for a 4x2 grid
-    w2.show_screen()
-    assert "too small" in w2.message.text() and "4×2" in w2.message.text()
-    QTest.keyClick(w2, Qt.Key_R)
-    QTest.keyClick(w2, Qt.Key_Z)
-    assert len(rows(fd)) == 1
-
-
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_resume_when_display_fits_continues(qapp, tmp_path):
-    fd, gd, s, w = build(tmp_path)
-    w.show_screen()
-    QTest.keyClick(w, Qt.Key_R)
-    s2 = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"))
-    w2 = make_window(s2)
-    w2.grid_area_size = lambda: QSize(800, 400)
-    w2.show_screen()
-    QTest.keyClick(w2, Qt.Key_R)
-    assert len(rows(fd)) == 2
-
-
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_session_runs_to_end_and_shows_summary(qapp, tmp_path):
-    fd, gd, s, w = build(tmp_path, n=25)
-    w.show_screen()
-    for _ in range(10):
-        if s.done:
-            break
-        QTest.keyClick(w, Qt.Key_R)
-    assert s.done
-    assert json.loads((fd / "turtle" / "summary.json").read_text())["screens"] == 4
-    assert "screens" in w.message.text()
-    QTest.keyClick(w, Qt.Key_R)  # finished: keys do nothing
-    assert len(rows(fd)) == 4
-
-
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_blocked_window_unlocks_after_resize(qapp, tmp_path):
-    fd, gd, s, w = build(tmp_path)
-    w.show_screen()
-    QTest.keyClick(w, Qt.Key_R)
-    s2 = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"))
-    w2 = make_window(s2)
-    w2.grid_area_size = lambda: QSize(300, 200)
-    w2.show()
-    w2.show_screen()
-    assert w2._blocked
-    w2.grid_area_size = lambda: QSize(800, 400)
-    w2.resize(w2.width() + 7, w2.height() + 7)
-    assert not w2._blocked and not w2.message.isVisible()
-    QTest.keyClick(w2, Qt.Key_R)
-    assert len(rows(fd)) == 2
-
-
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_new_session_never_locks_when_narrowed(qapp, tmp_path):
-    fd, gd, s, w = build(tmp_path)
-    w.show_screen()
-    w.grid_area_size = lambda: QSize(200, 100)
-    QTest.keyClick(w, Qt.Key_R)
-    QTest.keyClick(w, Qt.Key_R)
-    assert not w._blocked and len(rows(fd)) == 2
-
-
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_finished_session_on_small_display_shows_summary(qapp, tmp_path):
-    fd, gd, s, w = build(tmp_path, n=8)
-    w.show_screen()
-    QTest.keyClick(w, Qt.Key_R)
-    assert s.done
-    s2 = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"))
-    w2 = make_window(s2)
-    w2.grid_area_size = lambda: QSize(100, 100)
-    w2.show_screen()
-    assert "screens" in w2.message.text() and not w2._blocked
-
-
-@pytest.mark.skip(reason="v1 engine API, replaced in Task 7")
 def test_unreadable_frame_labelled_differently(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     for p in (tmp_path / "F1" / "images").glob("*.JPG"):
@@ -237,81 +388,7 @@ def test_unreadable_frame_labelled_differently(qapp, tmp_path):
     assert w._unreadable and w._unreadable == w._missing
 
 
-def test_newest_golden(tmp_path):
-    for n in ("v2", "v10", "v1", "notes"):
-        (tmp_path / n).mkdir()
-    assert rw._newest_golden(tmp_path).name == "v10"
-    with pytest.raises(FileNotFoundError):
-        rw._newest_golden(tmp_path / "none")
-
-
-def test_stored_invalid_settings_ask_again(qapp, tmp_path, monkeypatch):
-    from pathlib import Path
-    from symsorter.review.session import load_review_local, save_review_local
-    save_review_local(tmp_path, LocalSettings([tmp_path / "gone"], "nick"))
-    asked = []
-
-    def fake_ask(parent, roots, reviewer=None):
-        asked.append((roots, reviewer))
-        return [tmp_path], "nick"
-    from symsorter.ui import slice_review
-    monkeypatch.setattr(slice_review, "_ask_settings", fake_ask)
-    local, save = rw._settings_for(None, tmp_path)
-    assert asked == [([tmp_path / "gone"], "nick")] and save and local.survey_roots == [tmp_path]
-    save_review_local(tmp_path, local)
-    asked.clear()
-    assert rw._settings_for(None, tmp_path)[1] is False and not asked
-
-
-def _golden_tree(tmp_path):
-    """Flight F1 with golden at <root>/golden/turtle/v1 (the layout the dialog expects)."""
-    fd, gd = make_flight(tmp_path, 30, frames_root=tmp_path)  # make_flight already writes it
-    return fd, gd / "turtle"
-
-
-def _add_version(groot, name):
-    import shutil
-    shutil.copytree(groot / "v1", groot / name)
-    m = json.loads((groot / name / "manifest.json").read_text())
-    m["version"] = name
-    (groot / name / "manifest.json").write_text(json.dumps(m))
-
-
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_reopen_uses_the_golden_version_the_log_started_on(qapp, tmp_path, monkeypatch):
-    fd, groot = _golden_tree(tmp_path)
-    assert rw._golden_for(fd, "turtle") == groot / "v1"
-    s = ReviewSession(fd, "turtle", groot / "v1", LocalSettings([tmp_path], "nick"),
-                      tiles_for=lambda: (4, 2))
-    s.end_screen("R")
-    _add_version(groot, "v2")
-    assert rw._golden_for(fd, "turtle") == groot / "v1"
-    monkeypatch.setattr(rw, "_settings_for", lambda parent, root: (LocalSettings([tmp_path], "nick"), False))
-    warned = []
-    monkeypatch.setattr(rw.QMessageBox, "warning", lambda *a: warned.append(a[2]))
-    w = rw.open_review_session_dialog(None, fd)
-    _MADE.append(w)
-    assert not warned and w is not None and w.session.golden.version == "v1"
-    # a new flight (no log) takes the newest version
-    (fd / "turtle" / "decisions.jsonl").unlink()
-    assert rw._golden_for(fd, "turtle") == groot / "v2"
-
-
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_reopen_with_missing_started_golden_version_says_so(qapp, tmp_path):
-    import shutil
-    fd, groot = _golden_tree(tmp_path)
-    s = ReviewSession(fd, "turtle", groot / "v1", LocalSettings([tmp_path], "nick"),
-                      tiles_for=lambda: (4, 2))
-    s.end_screen("R")
-    _add_version(groot, "v2")
-    shutil.rmtree(groot / "v1")
-    with pytest.raises(FileNotFoundError, match="v1"):
-        rw._golden_for(fd, "turtle")
-
-
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_t_and_r_ignored_while_a_tile_is_loading(qapp, tmp_path):
+def test_enter_ignored_while_a_tile_is_loading(qapp, tmp_path):
     from PySide6.QtGui import QImage
     fd, gd, s, w = build(tmp_path, with_frames=False)
     w.show_screen()
@@ -319,21 +396,20 @@ def test_t_and_r_ignored_while_a_tile_is_loading(qapp, tmp_path):
     w._missing.discard(cid)
     w._pending.add(cid)  # as if its frame were still being decoded
     assert w.loading()
-    QTest.keyClick(w, Qt.Key_T)
-    QTest.keyClick(w, Qt.Key_R)
+    QTest.keyClick(w, Qt.Key_Return)
+    QTest.mouseDClick(w._tiles[1], Qt.LeftButton)
     assert rows(fd) == []
     w._on_loaded(cid, QImage(), "missing")  # resolved as not found: decidable
     assert not w.loading()
-    QTest.keyClick(w, Qt.Key_R)
+    QTest.keyClick(w, Qt.Key_Return)
     assert len(rows(fd)) == 1
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_async_load_blocks_keys_until_tiles_arrive(qapp, tmp_path):
     import threading
     import time
-    fd, gd = make_flight(tmp_path, 30, frames_root=tmp_path)
-    s = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"), tiles_for=lambda: (4, 2))
+    fd, gd = flight(tmp_path)
+    s = ReviewSession(fd, gd, local(tmp_path), tiles_for=lambda: (4, 2))
     gate = threading.Event()
     real = s.frame_path
     s.frame_path = lambda c: (gate.wait(5), real(c))[1]  # decoding held until the gate opens
@@ -341,7 +417,7 @@ def test_async_load_blocks_keys_until_tiles_arrive(qapp, tmp_path):
     try:
         w.show_screen()
         assert w.loading()
-        QTest.keyClick(w, Qt.Key_R)
+        QTest.keyClick(w, Qt.Key_Return)
         assert rows(fd) == []
     finally:
         gate.set()
@@ -350,16 +426,15 @@ def test_async_load_blocks_keys_until_tiles_arrive(qapp, tmp_path):
         qapp.processEvents()
         time.sleep(0.01)
     assert not w.loading()
-    QTest.keyClick(w, Qt.Key_R)
+    QTest.keyClick(w, Qt.Key_Return)
     assert len(rows(fd)) == 1
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_grid_follows_resize_until_first_screen_is_decided(qapp, tmp_path):
-    fd, gd = make_flight(tmp_path, 80, frames_root=tmp_path)
+    fd, gd = flight(tmp_path, 80)
     area = [QSize(640, 320)]
     holder = {}
-    s = ReviewSession(fd, "turtle", gd, LocalSettings([tmp_path], "nick"),
+    s = ReviewSession(fd, gd, local(tmp_path),
                       tiles_for=lambda: grid_for(holder["w"].grid_area_size().width(),
                                                  holder["w"].grid_area_size().height())
                       if "w" in holder else (1, 1))
@@ -372,31 +447,125 @@ def test_grid_follows_resize_until_first_screen_is_decided(qapp, tmp_path):
     area[0] = QSize(1280, 640)  # maximised before the first key
     w.resize(w.width() + 10, w.height() + 10)
     assert w._grid_cells == (8, 4) and len(w._screen) == 32
-    QTest.keyClick(w, Qt.Key_R)
+    QTest.keyClick(w, Qt.Key_Return)
     assert rows(fd)[0].grid == (8, 4) and len(rows(fd)[0].shown) == 32
     area[0] = QSize(640, 320)  # after the first decision the grid is fixed
     w.resize(w.width() + 10, w.height() + 10)
     assert w._grid_cells == (8, 4) and len(w._screen) == 32
 
 
-def _has_box_colour(pm) -> bool:
-    img = pm.toImage()
-    return any(img.pixelColor(x, y).getRgb()[:3] == (255, 220, 0)
-               for y in range(img.height()) for x in range(img.width()))
+def test_resume_on_too_small_display_blocks_keys(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    QTest.keyClick(w, Qt.Key_Return)
+    w2 = make_window(ReviewSession(fd, gd, local(tmp_path)))
+    w2.grid_area_size = lambda: QSize(300, 200)  # 75 px tiles for a 4x2 grid
+    w2.show_screen()
+    assert "too small" in w2.message.text() and "4×2" in w2.message.text()
+    QTest.keyClick(w2, Qt.Key_Return)
+    QTest.keyClick(w2, Qt.Key_Z)
+    assert len(rows(fd)) == 1
 
 
-@pytest.mark.skip(reason="v1 engine API, replaced in Task 7")
+def test_resume_when_display_fits_continues(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    w.select_ref(ref_id(s, "waves"))
+    QTest.keyClick(w, Qt.Key_Return)
+    s2 = ReviewSession(fd, gd, local(tmp_path))
+    w2 = make_window(s2)
+    w2.grid_area_size = lambda: QSize(800, 400)
+    w2.show_screen()
+    # resume restores the active reference of the last logged screen
+    assert s2.active_ref().id == ref_id(s, "turtle_deep")
+    assert [t.active for t in w2._strip_refs.values()] == [True, False, False]
+    QTest.keyClick(w2, Qt.Key_Return)
+    assert len(rows(fd)) == 2
+
+
+def test_blocked_window_unlocks_after_resize(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    QTest.keyClick(w, Qt.Key_Return)
+    w2 = make_window(ReviewSession(fd, gd, local(tmp_path)))
+    w2.grid_area_size = lambda: QSize(300, 200)
+    w2.show()
+    w2.show_screen()
+    assert w2._blocked
+    w2.stamp(0)
+    assert w2.stamps() == {}
+    w2.grid_area_size = lambda: QSize(800, 400)
+    w2.resize(w2.width() + 7, w2.height() + 7)
+    assert not w2._blocked and not w2.message.isVisible()
+    QTest.keyClick(w2, Qt.Key_Return)
+    assert len(rows(fd)) == 2
+
+
+def test_new_session_never_locks_when_narrowed(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    w.grid_area_size = lambda: QSize(200, 100)
+    QTest.keyClick(w, Qt.Key_Return)
+    QTest.keyClick(w, Qt.Key_Return)
+    assert not w._blocked and len(rows(fd)) == 2
+
+
+def test_session_runs_to_end_and_shows_summary(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, n=25)
+    w.show_screen()
+    w.stamp(0)
+    for _ in range(10):
+        if s.done:
+            break
+        QTest.keyClick(w, Qt.Key_Return)
+    assert s.done
+    summary = json.loads((fd / "summary.json").read_text())
+    assert summary["screens"] == 4 and summary["turtle_groups"] == 1
+    assert "4 screens" in w.message.text() and "1 turtle groups" in w.message.text()
+    QTest.keyClick(w, Qt.Key_Return)  # finished: keys do nothing
+    w.stamp(0)
+    assert len(rows(fd)) == 4 and w.stamps() == {}
+
+
+def test_finished_session_on_small_display_shows_summary(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path, n=8)
+    w.show_screen()
+    QTest.keyClick(w, Qt.Key_Return)
+    assert s.done
+    w2 = make_window(ReviewSession(fd, gd, local(tmp_path)))
+    w2.grid_area_size = lambda: QSize(100, 100)
+    w2.show_screen()
+    assert "screens" in w2.message.text() and not w2._blocked
+
+
+def test_failed_commit_keeps_the_screen_and_says_why(qapp, tmp_path, monkeypatch):
+    import symsorter.review.session as sess
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    ids = shown_ids(w)
+    w.stamp(0)
+
+    def boom(path, row):
+        raise OSError("disk full")
+    monkeypatch.setattr(sess, "append_decision", boom)
+    assert w.commit() is None
+    assert "disk full" in w.message.text() and not w.message.isHidden()
+    assert shown_ids(w) == ids and w.stamps() == {ids[0]: "turtle_deep"}
+
+
+# --- display: hover zoom, box, neighbours ------------------------------------------------------
+
 def test_box_hidden_unless_space_held(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
-    assert not _has_box_colour(w._tiles[0].pixmap())
+    box = rw.BOX_COLOUR.getRgb()[:3]
+    assert not _has_colour(w._tiles[0].pixmap(), box)
     QTest.keyPress(w, Qt.Key_Space)
-    assert _has_box_colour(w._tiles[0].pixmap())
+    assert _has_colour(w._tiles[0].pixmap(), box)
     QTest.keyRelease(w, Qt.Key_Space)
-    assert not _has_box_colour(w._tiles[0].pixmap())
+    assert not _has_colour(w._tiles[0].pixmap(), box)
 
 
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
 def test_hover_zooms_tile_and_wheel_sets_hover_zoom(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
@@ -415,123 +584,10 @@ def test_hover_zooms_tile_and_wheel_sets_hover_zoom(qapp, tmp_path):
     assert w.tile_zoom(2) == s.zoom
     w.hover(3)
     assert w.tile_zoom(3) == z1  # the wheel level is remembered for the next hover
-    QTest.keyClick(w, Qt.Key_R)  # hover never reaches the log
+    QTest.keyClick(w, Qt.Key_Return)  # hover never reaches the log
     assert rows(fd)[0].zoom is None
 
 
-@pytest.mark.skip(reason="v1 engine API, replaced in Task 7")
-def test_shift_click_selects_range_and_ctrl_click_adds(qapp, tmp_path):
-    fd, gd, s, w = build(tmp_path)
-    w.show_screen()
-    ids = [c.id for c in w._screen]
-    QTest.mouseClick(w._tiles[1], Qt.LeftButton)
-    QTest.mouseClick(w._tiles[4], Qt.LeftButton, Qt.ShiftModifier)
-    assert w.selected_ids() == set(ids[1:5])
-    QTest.mouseClick(w._tiles[6], Qt.LeftButton, Qt.ControlModifier)
-    assert w.selected_ids() == set(ids[1:5]) | {ids[6]}
-    QTest.mouseClick(w._tiles[6], Qt.LeftButton, Qt.ControlModifier)
-    assert ids[6] not in w.selected_ids()
-
-
-def _add_class(tmp_path, groot, cls):
-    import shutil
-    dst = tmp_path / "golden" / cls / "v1"
-    shutil.copytree(groot / "v1", dst)
-    m = json.loads((dst / "manifest.json").read_text())
-    m["class"] = cls
-    (dst / "manifest.json").write_text(json.dumps(m))
-
-
-def test_golden_classes_lists_classes_with_a_version(tmp_path):
-    fd, groot = _golden_tree(tmp_path)
-    _add_class(tmp_path, groot, "waves")
-    (tmp_path / "golden" / "empty").mkdir()
-    assert rw.golden_classes(tmp_path) == ["turtle", "waves"]
-
-
-@pytest.mark.skip(reason="v1, replaced in Task 5/6")
-def test_dialog_asks_for_class_and_opens_it_beside_turtle(qapp, tmp_path, monkeypatch):
-    fd, groot = _golden_tree(tmp_path)
-    _add_class(tmp_path, groot, "waves")
-    monkeypatch.setattr(rw, "_settings_for", lambda parent, root: (LocalSettings([tmp_path], "nick"), False))
-    asked = []
-
-    def pick(parent, title, label, items, current, editable):
-        asked.append((list(items), current))
-        return "waves", True
-    monkeypatch.setattr(rw.QInputDialog, "getItem", pick)
-    w = rw.open_review_session_dialog(None, fd)
-    _MADE.append(w)
-    assert asked == [(["turtle", "waves"], 0)]
-    assert w.session.cls == "waves" and w.session.golden.version == "v1"
-    assert "waves" in w.header.text() and "turtles" not in w.header.text()
-    QThreadPool.globalInstance().waitForDone(5000)
-    QCoreApplication.processEvents()
-    assert not w.loading()
-    QTest.keyClick(w, Qt.Key_R)
-    assert (fd / "waves" / "decisions.jsonl").is_file()
-    assert not (fd / "turtle" / "decisions.jsonl").exists()
-    # the turtle session of the same flight opens in its own window
-    monkeypatch.setattr(rw.QInputDialog, "getItem", lambda *a: ("turtle", True))
-    w2 = rw.open_review_session_dialog(None, fd)
-    _MADE.append(w2)
-    assert w2 is not w and w2.session.cls == "turtle"
-
-
-def test_dialog_cancel_at_class_choice_opens_nothing(qapp, tmp_path, monkeypatch):
-    fd, groot = _golden_tree(tmp_path)
-    _add_class(tmp_path, groot, "waves")
-    monkeypatch.setattr(rw, "_settings_for", lambda parent, root: (LocalSettings([tmp_path], "nick"), False))
-    monkeypatch.setattr(rw.QInputDialog, "getItem", lambda *a: ("", False))
-    assert rw.open_review_session_dialog(None, fd) is None
-
-
-@pytest.mark.skip(reason="v1 engine API, replaced in Task 7")
-def test_single_class_opens_without_asking(qapp, tmp_path, monkeypatch):
-    fd, groot = _golden_tree(tmp_path)
-    monkeypatch.setattr(rw, "_settings_for", lambda parent, root: (LocalSettings([tmp_path], "nick"), False))
-    monkeypatch.setattr(rw.QInputDialog, "getItem", lambda *a: pytest.fail("asked"))
-    w = rw.open_review_session_dialog(None, fd)
-    _MADE.append(w)
-    assert w.session.cls == "turtle"
-
-
-def _mean_diff(a, b) -> float:
-    ia, ib = a.toImage(), b.toImage()
-    step = max(1, ia.width() // 20)
-    d = [sum(abs(x - y) for x, y in zip(ia.pixelColor(i, j).getRgb()[:3], ib.pixelColor(i, j).getRgb()[:3])) / 3
-         for j in range(0, ia.height(), step) for i in range(0, ia.width(), step)]
-    return sum(d) / len(d)
-
-
-def _mean_grey(pm) -> float:
-    img = pm.toImage()
-    step = max(1, img.width() // 20)
-    vals = [img.pixelColor(x, y).lightness() for y in range(0, img.height(), step)
-            for x in range(0, img.width(), step)]
-    return sum(vals) / len(vals)
-
-
-@pytest.mark.skip(reason="v1 engine API, replaced in Task 7")
-def test_selected_tile_is_dimmed_but_hover_shows_it_plain(qapp, tmp_path):
-    fd, gd, s, w = build(tmp_path)
-    w.show_screen()
-    plain = w._tiles[0].pixmap()
-    w.toggle(0)
-    assert _mean_diff(w._tiles[0].pixmap(), plain) > 15  # a strong veil (a thin border changes ~1)
-    w.hover(0)
-    hovered_selected = w._tiles[0].pixmap()
-    w.toggle(0)  # unselect while still hovered
-    assert _mean_diff(hovered_selected, w._tiles[0].pixmap()) < 2
-
-
-def _has_colour(pm, rgb) -> bool:
-    img = pm.toImage()
-    return any(img.pixelColor(x, y).getRgb()[:3] == rgb
-               for y in range(img.height()) for x in range(img.width()))
-
-
-@pytest.mark.skip(reason="v1 engine API, replaced in Task 7")
 def test_space_also_shows_other_candidates_in_the_tile(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
@@ -553,3 +609,55 @@ def test_neighbour_boxes_only_inside_the_context_crop():
     far = Candidate("f#2", "f", (3000.0, 3000.0, 3030.0, 3030.0), 0.5)
     other_frame = Candidate("g#0", "g", (1000.0, 1000.0, 1030.0, 1030.0), 0.5)
     assert rw.neighbours_in_crop(c, [c, near, far, other_frame]) == [near]
+
+
+def test_grid_for_and_fits():
+    assert grid_for(1300, 700) == (8, 4)
+    assert fits((8, 4), 1000, 500) is True
+    assert fits((8, 4), 900, 400) is False
+
+
+# --- opening -----------------------------------------------------------------------------------
+
+def test_stored_invalid_settings_ask_again(qapp, tmp_path, monkeypatch):
+    from symsorter.review.session import save_review_local
+    save_review_local(tmp_path, LocalSettings([tmp_path / "gone"], "nick"))
+    asked = []
+
+    def fake_ask(parent, roots, reviewer=None):
+        asked.append((roots, reviewer))
+        return [tmp_path], "nick"
+    from symsorter.ui import slice_review
+    monkeypatch.setattr(slice_review, "_ask_settings", fake_ask)
+    local_s, save = rw._settings_for(None, tmp_path)
+    assert asked == [([tmp_path / "gone"], "nick")] and save and local_s.survey_roots == [tmp_path]
+    save_review_local(tmp_path, local_s)
+    asked.clear()
+    assert rw._settings_for(None, tmp_path)[1] is False and not asked
+
+
+def test_dialog_opens_flight_without_class_question(qapp, tmp_path, monkeypatch):
+    fd, gd = flight(tmp_path)
+    monkeypatch.setattr(rw, "_settings_for", lambda parent, root: (local(tmp_path), False))
+    from PySide6.QtWidgets import QInputDialog
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *a: pytest.fail("asked for a class"))
+    w = rw.open_review_session_dialog(None, fd)
+    _MADE.append(w)
+    assert w is not None and w.session.golden_root == tmp_path / "golden"
+    assert {r.cls for r in w.session.refs} == {"turtle", "waves"}
+    assert "turtle groups so far 0" in w.header.text()
+    assert rw.open_review_session_dialog(None, fd) is w  # one window per flight
+    QThreadPool.globalInstance().waitForDone(5000)
+    QCoreApplication.processEvents()
+    assert not w.loading()
+    QTest.keyClick(w, Qt.Key_Return)
+    assert (fd / "decisions.jsonl").is_file()
+
+
+def test_dialog_error_is_not_modal(qapp, tmp_path, monkeypatch):
+    fd, gd = flight(tmp_path)
+    (fd / "candidates.json").unlink()
+    monkeypatch.setattr(rw, "_settings_for", lambda parent, root: (local(tmp_path), False))
+    assert rw.open_review_session_dialog(None, fd) is None  # returns: nothing waits on a click
+    box = rw._NOTICES[-1]
+    assert box.isVisible() and "candidates.json" in box.text()

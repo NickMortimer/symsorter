@@ -1,4 +1,5 @@
-"""Review session window: a fixed grid of candidate tiles, golden strip, T/R/U/Z keys."""
+"""Review session window (v2): one per flight; a strip of references across every class,
+click-to-stamp tiles (one per group), group popup, Enter commits."""
 from __future__ import annotations
 
 import threading
@@ -10,12 +11,12 @@ from PIL import Image
 from PySide6.QtCore import QObject, QRect, QRunnable, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QScrollArea,
+    QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QScrollArea,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from symsorter.review.contract import load_decisions
 from symsorter.review.crops import ZOOM_LEVELS, context_rect, zoom_rect
+from symsorter.review.references import Reference
 from symsorter.review.session import ReviewSession, load_review_local, save_review_local
 from symsorter.slices.session import LocalSettings
 
@@ -38,10 +39,23 @@ def neighbours_in_crop(c, items) -> list:
     return [o for o in items if o.frame_stem == c.frame_stem and o.id != c.id
             and o.box[2] > x1 and o.box[0] < x2 and o.box[3] > y1 and o.box[1] < y2]
 
-HELP = ("Click toggle select (Shift-click range) · hover zooms, wheel sets how far · "
-        "hold Space show box · T selected are {cls} (none selected: all) · "
-        "R selected are rejects (none selected: all rejected) · U mark selected unsure · "
-        "Z undo last screen · +/- centre zoom")
+
+HELP = ("click stamp (again: unstamp) · Shift-click range · right-click group (click a sighting: "
+        "✕ reject it only) · U unsure · Delete clear · Enter or double-click commit "
+        "(unstamped = rejected) · Z undo · Space boxes · hover/wheel zoom · +/- centre zoom · "
+        "click a reference above to stamp with its label")
+X_BADGE = QColor(220, 30, 30)  # a tile whose group has a sighting marked "reject this one only"
+ACTIVE_OUTLINE = "#ffb000"
+SHOWN_OUTLINE = "#2d8cff"
+
+
+def stamp_text(label: str) -> str:
+    """The stamp drawn on a tile: the label in capitals, underscores as spaces."""
+    return label.replace("_", " ").upper()
+
+
+def empty_screen_message(label: str) -> str:
+    return f"Nothing left for {label} in its score range: click another reference."
 
 
 def grid_for(width: int, height: int, min_tile: int = MIN_TILE_NEW) -> Tuple[int, int]:
@@ -87,6 +101,71 @@ class _Load(QRunnable):
             pass
 
 
+def _draw_stamp(pm: QPixmap, text: str) -> None:
+    """Blue veil plus the label in large white capitals, centred (wrapped if it must)."""
+    p = QPainter(pm)
+    p.fillRect(pm.rect(), SELECT_VEIL)
+    area = pm.rect().adjusted(4, 4, -4, -4)
+    flags = Qt.AlignCenter | Qt.TextWordWrap
+    f = QFont()
+    f.setBold(True)
+    size = max(8, pm.width() // 5)
+    while size > 8:
+        f.setPixelSize(size)
+        p.setFont(f)
+        r = p.boundingRect(area, flags, text)
+        if r.width() <= area.width() and r.height() <= area.height():
+            break
+        size -= 1
+    f.setPixelSize(size)
+    p.setFont(f)
+    p.setPen(QColor(255, 255, 255))
+    p.drawText(area, flags, text)
+    p.end()
+
+
+def _draw_unsure(pm: QPixmap) -> None:
+    p = QPainter(pm)
+    f = QFont()
+    f.setBold(True)
+    f.setPixelSize(max(12, pm.width() // 3))
+    p.setFont(f)
+    p.setPen(QColor(255, 255, 255))
+    p.drawText(pm.rect(), Qt.AlignCenter, "?")
+    p.end()
+
+
+def _draw_x_badge(pm: QPixmap) -> None:
+    """Small red square with a white cross, top right."""
+    side = max(12, pm.width() // 7)
+    r = QRect(pm.width() - side - 3, 3, side, side)
+    p = QPainter(pm)
+    p.fillRect(r, X_BADGE)
+    p.setPen(QPen(QColor(255, 255, 255), max(2, side // 6)))
+    k = side // 4
+    p.drawLine(r.left() + k, r.top() + k, r.right() - k, r.bottom() - k)
+    p.drawLine(r.left() + k, r.bottom() - k, r.right() - k, r.top() + k)
+    p.end()
+
+
+def _draw_big_x(pm: QPixmap) -> None:
+    p = QPainter(pm)
+    p.fillRect(pm.rect(), QColor(0, 0, 0, 90))
+    p.setPen(QPen(X_BADGE, max(4, pm.width() // 14)))
+    k = pm.width() // 5
+    p.drawLine(k, k, pm.width() - k, pm.height() - k)
+    p.drawLine(k, pm.height() - k, pm.width() - k, k)
+    p.end()
+
+
+def _draw_decided(pm: QPixmap) -> None:
+    p = QPainter(pm)
+    p.fillRect(pm.rect(), QColor(0, 0, 0, 150))
+    p.setPen(QColor(220, 220, 220))
+    p.drawText(pm.rect().adjusted(4, 4, -4, -4), Qt.AlignBottom | Qt.AlignHCenter, "decided")
+    p.end()
+
+
 class _Tile(QLabel):
     def __init__(self, index: int, window: "ReviewWindow") -> None:
         super().__init__()
@@ -97,10 +176,13 @@ class _Tile(QLabel):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
-            if event.modifiers() & Qt.ShiftModifier:
-                self._window.select_range(self.index)
-            else:  # plain, Ctrl or Cmd click: toggle this tile, keep the rest
-                self._window.toggle(self.index)
+            self._window._click(self.index, bool(event.modifiers() & Qt.ShiftModifier))
+        elif event.button() == Qt.RightButton:
+            self._window.explode(self.index)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._window._double_click(self.index)
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self._window.hover(self.index)
@@ -120,16 +202,175 @@ class _Tile(QLabel):
         self._window._render_tile(self.index)
 
 
+class _GridHost(QWidget):
+    """The grid area; a double-click in a gap between tiles commits too."""
+
+    def __init__(self, window: "ReviewWindow") -> None:
+        super().__init__()
+        self._window = window
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        self._window._before_click = None  # a press in a gap changes nothing
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._window._double_click(None)
+
+
+class _RefThumb(QFrame):
+    """A reference in the strip: its picture and label; a click makes it active."""
+
+    def __init__(self, ref: Reference, window: "ReviewWindow") -> None:
+        super().__init__()
+        self.ref, self._window, self.active = ref, window, False
+        self.setObjectName("refthumb")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(1)
+        pic = QLabel()
+        pic.setFixedSize(STRIP_THUMB, STRIP_THUMB)
+        pic.setAlignment(Qt.AlignCenter)
+        pm = QPixmap(str(ref.thumb))
+        if not pm.isNull():
+            pic.setPixmap(pm.scaled(STRIP_THUMB, STRIP_THUMB, Qt.KeepAspectRatio,
+                                    Qt.SmoothTransformation))
+        self._text = QLabel(ref.label)
+        self._text.setAlignment(Qt.AlignCenter)
+        self._text.setMaximumWidth(STRIP_THUMB + 24)
+        lay.addWidget(pic, 0, Qt.AlignHCenter)
+        lay.addWidget(self._text)
+        self.setToolTip(f"{ref.cls}: {ref.label}")
+        self.set_active(False)
+
+    def label_text(self) -> str:
+        return self._text.text()
+
+    def set_active(self, on: bool) -> None:
+        self.active = on
+        colour = ACTIVE_OUTLINE if on else "transparent"
+        self.setStyleSheet(f"QFrame#refthumb {{ border: 3px solid {colour}; }}")
+        f = self._text.font()
+        f.setBold(on)
+        self._text.setFont(f)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._window.select_ref(self.ref.id)
+
+
+class _PopupCell(QLabel):
+    def __init__(self, member_id: str, popup: "_GroupPopup") -> None:
+        super().__init__()
+        self.member_id, self._popup = member_id, popup
+        self.setAlignment(Qt.AlignCenter)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._popup.toggle_reject(self.member_id)
+
+
+class _GroupPopup(QFrame):
+    """Every sighting of one tile's group in photo order, at tile size. A click marks a
+    sighting ✕ (reject this sighting only); Esc or a click outside closes it."""
+
+    def __init__(self, window: "ReviewWindow", tile_index: int, members: list, side: int) -> None:
+        super().__init__(window, Qt.Popup)
+        self._window, self.tile_index, self._side = window, tile_index, side
+        self._members = list(members)
+        self.setObjectName("grouppopup")
+        self.setStyleSheet("QFrame#grouppopup { background: #202020; border: 2px solid #888; }")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 6, 6, 6)
+        title = QLabel(f"{len(self._members)} sightings of this group, in photo order "
+                       "· click a sighting: ✕ reject it only · Esc closes")
+        title.setStyleSheet("color: #ddd;")
+        outer.addWidget(title)
+        host = QWidget()
+        grid = QGridLayout(host)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(4)
+        area = window.grid_host.size()
+        cols = max(1, min(len(self._members), max(1, area.width() - 30) // (side + 4)))
+        self._cells: Dict[str, _PopupCell] = {}
+        for k, c in enumerate(self._members):
+            cell = _PopupCell(c.id, self)
+            cell.setFixedSize(side + 6, side + 6)
+            self._cells[c.id] = cell
+            grid.addWidget(cell, k // cols, k % cols)
+        scroll = QScrollArea()
+        scroll.setWidget(host)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameStyle(QFrame.NoFrame)
+        scroll.setStyleSheet("background: #202020;")
+        outer.addWidget(scroll)
+        rows = (len(self._members) + cols - 1) // cols
+        want_w = cols * (side + 10) + 30
+        want_h = rows * (side + 10) + 50
+        self.resize(min(want_w, max(200, area.width())), min(want_h, max(200, area.height())))
+        self.refresh()
+
+    def member_ids(self) -> List[str]:
+        return [c.id for c in self._members]
+
+    def toggle_reject(self, member_id: str) -> None:
+        self._window._toggle_reject(self.tile_index, member_id)
+
+    def refresh(self, key: Optional[str] = None) -> None:
+        shown = self._window._screen[self.tile_index].id if self.tile_index < len(
+            self._window._screen) else None
+        for c in self._members:
+            if key is not None and c.id != key:
+                continue
+            pm = self._window._candidate_pixmap(c, QSize(self._side, self._side),
+                                                self._window.session.zoom, self._window._show_box)
+            if self._window.session.is_decided(c.id):
+                _draw_decided(pm)
+            elif c.id in self._window._xs:
+                _draw_big_x(pm)
+            cell = self._cells[c.id]
+            cell.setPixmap(pm)
+            cell.setStyleSheet(f"border: 3px solid {SHOWN_OUTLINE if c.id == shown else 'transparent'};")
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        k = event.key()
+        if k == Qt.Key_Escape:
+            self.close()
+        elif k in (Qt.Key_Return, Qt.Key_Enter) and not event.isAutoRepeat():
+            self.close()
+            self._window.commit()
+        elif k == Qt.Key_Space:
+            if not event.isAutoRepeat():
+                self._window._set_box(True)
+        else:
+            super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_Space and not event.isAutoRepeat():
+            self._window._set_box(False)
+            return
+        super().keyReleaseEvent(event)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self._window._popup is self:
+            self._window._popup = None
+        super().closeEvent(event)
+
+
 class ReviewWindow(QDialog):
     def __init__(self, session: ReviewSession, parent=None, *, load_async: bool = True) -> None:
         super().__init__(parent)
         self.session, self._load_async = session, load_async
-        self.setWindowTitle(f"Review session - {session.candidates.flight} - {session.cls}")
+        self.setWindowTitle(f"Review session - {session.candidates.flight}")
         self.resize(1300, 900)
         self._tiles: List[_Tile] = []
         self._screen: list = []
-        self._selected: Set[str] = set()
+        self._stamps: Dict[str, str] = {}  # shown sighting id -> label
         self._unsure: Set[str] = set()
+        self._xs: Set[str] = set()  # sightings marked "reject this sighting only"
+        self._group_ids: Dict[str, List[str]] = {}  # shown id -> its group's member ids
+        self._marks_gen = 0  # bumped on every change of stamps / unsure / ✕
+        self._before_click: Optional[tuple] = None  # marks before the last click, for double-click
+        self._popup: Optional[_GroupPopup] = None
         self._missing: Set[str] = set()
         self._unreadable: Set[str] = set()
         self._resolve_lock = threading.Lock()
@@ -146,6 +387,9 @@ class ReviewWindow(QDialog):
         self._hover_level = HOVER_DEFAULT
         self._show_box = False
         self._anchor: Optional[int] = None  # last clicked tile, for Shift-click ranges
+        self._strip_refs: Dict[str, _RefThumb] = {}
+        self._strip_seeds: Dict[str, Tuple[QLabel, object]] = {}
+        self._strip_order: List[str] = []
         self._by_frame: Dict[str, list] = {}
         for item in session.candidates.items:
             self._by_frame.setdefault(item.frame_stem, []).append(item)
@@ -165,10 +409,10 @@ class ReviewWindow(QDialog):
         self.strip.setWidget(self.strip_host)
         self.strip.setWidgetResizable(True)
         self.strip.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.strip.setFixedHeight(STRIP_THUMB + 28)
+        self.strip.setFixedHeight(STRIP_THUMB + 52)
         layout.addWidget(self.strip)
 
-        self.grid_host = QWidget()
+        self.grid_host = _GridHost(self)
         self.grid_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.grid_layout = QGridLayout(self.grid_host)
         self.grid_layout.setContentsMargins(0, 0, 0, 0)
@@ -180,7 +424,7 @@ class ReviewWindow(QDialog):
         self.message.setAlignment(Qt.AlignCenter)
         self.message.hide()
         layout.addWidget(self.message)
-        help_label = QLabel(HELP.format(cls=session.cls))
+        help_label = QLabel(HELP)
         help_label.setWordWrap(True)
         layout.addWidget(help_label)
 
@@ -219,7 +463,7 @@ class ReviewWindow(QDialog):
             self._blocked = False
             return True
         self._blocked = True
-        self._show_message(f"This session uses a {g[0]}\u00d7{g[1]} grid; this screen is too small "
+        self._show_message(f"This session uses a {g[0]}×{g[1]} grid; this screen is too small "
                            "for it. Use a larger display.")
         return False
 
@@ -237,6 +481,7 @@ class ReviewWindow(QDialog):
 
     # ---- screen ---------------------------------------------------------------------
     def show_screen(self) -> None:
+        self._close_popup()
         if not self._check_resume():
             return
         if self.session.done:
@@ -245,9 +490,13 @@ class ReviewWindow(QDialog):
         self._finished = False
         self.message.hide()
         self._screen = self.session.current_screen()
-        self._selected.clear()
-        self._anchor = None
+        self._stamps.clear()
         self._unsure.clear()
+        self._xs.clear()
+        self._group_ids = {}
+        self._marks_gen += 1
+        self._before_click = None
+        self._anchor = None
         cols, rows = self.session.grid or self.session._prov or (1, 1)
         self._build_grid(cols, rows)
         for i, c in enumerate(self._screen):
@@ -257,6 +506,8 @@ class ReviewWindow(QDialog):
         for t in self._tiles[len(self._screen):]:
             t.hide()
             t.clear()
+        if not self._screen:
+            self._show_message(empty_screen_message(self.session.active_ref().label))
         self._update_header()
         self._fill_strip()
 
@@ -279,10 +530,10 @@ class ReviewWindow(QDialog):
 
     def _update_header(self) -> None:
         eng = self.session.engine
-        found = sum(len(h.positive) for h in eng.history)
-        self.header.setText(f"{self.session.candidates.flight} · {self.session.cls} · "
-                            f"screen {eng.screen_no} · pool left {eng.remaining} · "
-                            f"found {found}")
+        self.header.setText(f"{self.session.candidates.flight} · screen {eng.screen_no} · "
+                            f"groups left {eng.groups_left} · "
+                            f"turtle groups so far {len(self.session.turtle_group_ids())} · "
+                            f"stamping {self.session.active_ref().label}")
 
     def _show_message(self, text: str) -> None:
         self.message.setText(text)
@@ -292,50 +543,194 @@ class ReviewWindow(QDialog):
         s = self.session.write_summary()
         for t in self._tiles:
             t.hide()
-        self.header.setText(f"{s['flight']} · {s['class']} · finished")
+        self._screen = []
+        self.header.setText(f"{s['flight']} · finished")
         self._show_message(
             f"Finished: {s['screens']} screens, {s['tiles_shown']} tiles shown, "
-            f"{s['positives']} {s['class']}, {s['unsure']} unsure, {s['rejects']} rejects.")
+            f"{s['groups_decided']} groups decided, {s['turtle_groups']} turtle groups, "
+            f"{s['unsure_groups']} unsure.")
         self._finished = True
 
-    # ---- selection ------------------------------------------------------------------
-    def selected_ids(self) -> Set[str]:
-        return set(self._selected)
+    # ---- marks: stamps, unsure, ✕ ---------------------------------------------------
+    def stamps(self) -> Dict[str, str]:
+        return dict(self._stamps)
 
     def unsure_ids(self) -> Set[str]:
         return set(self._unsure)
+
+    def single_rejects(self) -> Set[str]:
+        return set(self._xs)
 
     def loading(self) -> bool:
         """True while any tile on this screen is still loading (not found / unreadable
         tiles are resolved and do not count)."""
         return any(c.id in self._pending for c in self._screen)
 
-    def toggle(self, tile_index: int) -> None:
-        if self._blocked or self._finished or not 0 <= tile_index < len(self._screen):
-            return
-        cid = self._screen[tile_index].id
-        if cid in self._unsure:  # clicking an unsure tile clears the mark; never both
-            self._unsure.discard(cid)
-        elif cid in self._selected:
-            self._selected.discard(cid)
-        else:
-            self._selected.add(cid)
-        self._anchor = tile_index
-        self._render_tile(tile_index)
+    def _editable(self, i: int) -> bool:
+        return not self._blocked and not self._finished and 0 <= i < len(self._screen)
 
-    def select_range(self, tile_index: int) -> None:
-        """Shift-click: select every tile from the last clicked one to this one (reading order)."""
-        if self._blocked or self._finished or not 0 <= tile_index < len(self._screen):
+    def _members_of(self, i: int) -> List[str]:
+        cid = self._screen[i].id
+        if cid not in self._group_ids:
+            self._group_ids[cid] = [m.id for m in self.session.members(cid)]
+        return self._group_ids[cid]
+
+    def _changed(self, *tiles: int) -> None:
+        self._marks_gen += 1
+        for i in tiles:
+            self._render_tile(i)
+        if self._popup is not None:
+            self._popup.refresh()
+
+    def stamp(self, i: int) -> None:
+        """Click: stamp with the active label; same label again unstamps; another restamps.
+        A click on an unsure tile stamps it (never both)."""
+        if not self._editable(i):
+            return
+        cid, label = self._screen[i].id, self.session.active_ref().label
+        if cid in self._unsure:
+            self._unsure.discard(cid)
+            self._stamps[cid] = label
+        elif self._stamps.get(cid) == label:
+            del self._stamps[cid]
+        else:
+            self._stamps[cid] = label
+        self._xs.discard(cid)  # a stamped shown sighting can't also be rejected on its own
+        self._anchor = i
+        self._changed(i)
+
+    def stamp_range(self, i: int) -> None:
+        """Shift-click: stamp every tile from the last clicked one to this one (reading order)."""
+        if not self._editable(i):
             return
         if self._anchor is None or self._anchor >= len(self._screen):
-            self.toggle(tile_index)
+            self.stamp(i)
             return
-        lo, hi = sorted((self._anchor, tile_index))
-        for i in range(lo, hi + 1):
-            cid = self._screen[i].id
+        label = self.session.active_ref().label
+        lo, hi = sorted((self._anchor, i))
+        for k in range(lo, hi + 1):
+            cid = self._screen[k].id
             self._unsure.discard(cid)
-            self._selected.add(cid)
-            self._render_tile(i)
+            self._xs.discard(cid)
+            self._stamps[cid] = label
+        self._changed(*range(lo, hi + 1))
+
+    def toggle_unsure(self, i: int) -> None:
+        """U: mark the tile unsure (clears its stamp and ✕); again: clear the mark."""
+        if not self._editable(i):
+            return
+        cid = self._screen[i].id
+        if cid in self._unsure:
+            self._unsure.discard(cid)
+        else:
+            self._unsure.add(cid)
+            self._stamps.pop(cid, None)
+            self._xs.discard(cid)
+        self._changed(i)
+
+    def clear_screen(self) -> None:
+        """Delete: every stamp, unsure mark and ✕ on the screen."""
+        if self._blocked or self._finished:
+            return
+        self._stamps.clear()
+        self._unsure.clear()
+        self._xs.clear()
+        self._changed(*range(len(self._screen)))
+
+    def _toggle_reject(self, i: int, member_id: str) -> None:
+        if not self._editable(i) or member_id not in self._members_of(i):
+            return
+        if self.session.is_decided(member_id):
+            return
+        cid = self._screen[i].id
+        if member_id in self._xs:
+            self._xs.discard(member_id)
+        else:
+            self._xs.add(member_id)
+            if member_id == cid:  # ✕ on the shown sighting: it is no longer stamped or unsure
+                self._stamps.pop(cid, None)
+                self._unsure.discard(cid)
+        self._changed(i)
+
+    def _click(self, i: int, shift: bool) -> None:
+        before = (dict(self._stamps), set(self._unsure), set(self._xs), self._anchor)
+        if shift:
+            self.stamp_range(i)
+        else:
+            self.stamp(i)
+        self._before_click = (i, before, self._marks_gen)
+
+    def _double_click(self, i: Optional[int]) -> None:
+        """Commit like Enter, after undoing what the double-click's first click changed."""
+        if self._before_click is not None:
+            tile, (stamps, unsure, xs, anchor), gen = self._before_click
+            if tile == i and gen == self._marks_gen:
+                self._stamps, self._unsure, self._xs, self._anchor = stamps, unsure, xs, anchor
+                self._changed(*range(len(self._screen)))
+            self._before_click = None
+        self.commit()
+
+    def explode(self, i: int) -> Optional[_GroupPopup]:
+        """Right-click: the tile's whole group in photo order, over the grid."""
+        if not self._editable(i):
+            return None
+        self._close_popup()
+        members = self.session.members(self._screen[i].id)
+        self._group_ids[self._screen[i].id] = [m.id for m in members]
+        for m in members:
+            self._request(m)
+        tile = self._tiles[i] if i < len(self._tiles) else None
+        side = MIN_TILE_NEW
+        if tile is not None and tile.width() > 1 and tile.height() > 1:
+            side = max(48, min(tile.width(), tile.height()) - 6)
+        pop = _GroupPopup(self, i, members, side)
+        self._popup = pop
+        centre = self.grid_host.mapToGlobal(self.grid_host.rect().center())
+        pop.move(centre.x() - pop.width() // 2, centre.y() - pop.height() // 2)
+        pop.show()
+        return pop
+
+    def _close_popup(self) -> None:
+        pop, self._popup = self._popup, None
+        if pop is not None:
+            pop.close()
+
+    # ---- references -----------------------------------------------------------------
+    def select_ref(self, ref_id: str) -> None:
+        """Make a reference active: it sets the stamp label and ranks the next screen.
+        The screen on view stays, unless it is empty (then the new reference's screen shows)."""
+        if self._blocked or self._finished:
+            return
+        self.session.set_active(ref_id)
+        if not self._screen:
+            self.show_screen()
+            return
+        self._update_strip_active()
+        self._update_header()
+
+    # ---- commit / undo --------------------------------------------------------------
+    def commit(self):
+        """Enter: stamped tiles get their labels, unstamped tiles are rejected. Ignored while
+        a tile is loading or when the screen is empty. Returns the logged row, or None."""
+        if self._blocked or self._finished or not self._screen or self.loading():
+            return None
+        unsure = [c.id for c in self._screen if c.id in self._unsure]
+        try:
+            row = self.session.commit(dict(self._stamps), unsure, sorted(self._xs))
+        except (OSError, ValueError) as exc:
+            self._show_message(f"This screen was not saved: {exc}")
+            return None
+        self.show_screen()
+        return row
+
+    def _undo(self) -> None:
+        try:
+            undone = self.session.undo()
+        except OSError as exc:
+            self._show_message(f"Undo was not saved: {exc}")
+            return
+        if undone:
+            self.show_screen()  # re-reads the active reference the undone screen was shown with
 
     # ---- display zoom and box -------------------------------------------------------
     def tile_zoom(self, i: int) -> Optional[int]:
@@ -364,22 +759,8 @@ class ReviewWindow(QDialog):
             self._show_box = show
             for k in range(len(self._screen)):
                 self._render_tile(k)
-
-    def _mark_unsure(self) -> None:
-        if not self._selected:
-            return
-        self._unsure |= self._selected
-        self._selected.clear()
-        for i in range(len(self._screen)):
-            self._render_tile(i)
-
-    def _end(self, key: str) -> None:
-        self.session.end_screen(key, self._selected - self._unsure, self._unsure)
-        self.show_screen()
-
-    def _undo(self) -> None:
-        if self.session.undo():
-            self.show_screen()
+            if self._popup is not None:
+                self._popup.refresh()
 
     def _step_zoom(self, step: int) -> None:
         i = ZOOM_LEVELS.index(self.session.zoom) if self.session.zoom in ZOOM_LEVELS else 0
@@ -388,7 +769,10 @@ class ReviewWindow(QDialog):
             self.session.zoom = ZOOM_LEVELS[j]
             for k in range(len(self._screen)):
                 self._render_tile(k)
-            self._fill_strip()
+            for key in self._strip_seeds:
+                self._fill_strip_thumb(key)
+            if self._popup is not None:
+                self._popup.refresh()
 
     # ---- images ---------------------------------------------------------------------
     def _resolver_for(self, c):
@@ -426,6 +810,8 @@ class ReviewWindow(QDialog):
             if c.id == key:
                 self._render_tile(i)
         self._fill_strip_thumb(key)
+        if self._popup is not None and key in self._popup.member_ids():
+            self._popup.refresh(key)
 
     def _candidate_pixmap(self, c, size: QSize, zoom=None, box: bool = False) -> QPixmap:
         side = max(1, min(size.width(), size.height()))
@@ -468,67 +854,77 @@ class ReviewWindow(QDialog):
         size = tile.size() - QSize(6, 6)
         pm = self._candidate_pixmap(c, size if size.width() > 1 else QSize(MIN_TILE_NEW, MIN_TILE_NEW),
                                     self.tile_zoom(i), self._show_box)
-        if c.id in self._selected and i != self._hover:
-            # selected: dark blue veil and a tick; hovering shows the tile plain again
-            p = QPainter(pm)
-            p.fillRect(pm.rect(), SELECT_VEIL)
-            f = QFont()
-            f.setBold(True)
-            f.setPixelSize(max(14, pm.width() // 4))
-            p.setFont(f)
-            p.setPen(QColor(255, 255, 255))
-            p.drawText(pm.rect().adjusted(6, 2, 0, 0), Qt.AlignLeft | Qt.AlignTop, "\u2713")
-            p.end()
+        label = self._stamps.get(c.id)
+        if label is not None and i != self._hover:  # under the pointer the tile shows plain
+            _draw_stamp(pm, stamp_text(label))
         if c.id in self._unsure:
-            p = QPainter(pm)
-            f = QFont()
-            f.setBold(True)
-            f.setPixelSize(max(12, pm.width() // 3))
-            p.setFont(f)
-            p.setPen(QColor(255, 255, 255))
-            p.drawText(pm.rect(), Qt.AlignCenter, "?")
-            p.end()
+            _draw_unsure(pm)
+        if self._xs and any(m in self._xs for m in self._members_of(i)):
+            _draw_x_badge(pm)
         tile.setPixmap(pm)
-        border = "#2d8cff" if c.id in self._selected else ("#e0a000" if c.id in self._unsure
-                                                          else "transparent")
-        tile.setStyleSheet(f"border: {5 if c.id in self._selected else 3}px solid {border};")
+        border = SHOWN_OUTLINE if label is not None else (
+            "#e0a000" if c.id in self._unsure else "transparent")
+        tile.setStyleSheet(f"border: {5 if label is not None else 3}px solid {border};")
 
     # ---- strip ----------------------------------------------------------------------
+    def strip_order(self) -> List[str]:
+        """Strip contents left to right: reference ids, and "seed:<id>" for session seeds."""
+        return list(self._strip_order)
+
     def _fill_strip(self) -> None:
         while self.strip_layout.count():
             w = self.strip_layout.takeAt(0).widget()
             if w is not None:
                 w.deleteLater()
-        self._strip_seeds: Dict[str, QLabel] = {}
-        for path in self.session.golden.thumbs:
-            self.strip_layout.addWidget(self._thumb_label(QPixmap(str(path))))
-        sep = QLabel("|")
-        sep.setAlignment(Qt.AlignCenter)
-        self.strip_layout.addWidget(sep)
-        for c in self.session.seed_candidates():
-            lab = self._thumb_label(QPixmap())
-            self._strip_seeds[c.id] = lab
-            self._request(c)
-            self._fill_strip_thumb(c.id)
-            self.strip_layout.addWidget(lab)
+        self._strip_refs, self._strip_seeds, self._strip_order = {}, {}, []
+        refs = self.session.refs
+        seeds = self.session.seed_candidates()
+        last_of_label = {r.label: k for k, r in enumerate(refs)}
+        for k, r in enumerate(refs):
+            if k and r.cls != refs[k - 1].cls:  # references grouped by class
+                sep = QFrame()
+                sep.setFrameShape(QFrame.VLine)
+                self.strip_layout.addWidget(sep)
+            thumb = _RefThumb(r, self)
+            self._strip_refs[r.id] = thumb
+            self._strip_order.append(r.id)
+            self.strip_layout.addWidget(thumb)
+            if last_of_label[r.label] == k:  # this label's session seeds follow its references
+                for c in seeds.get(r.label, []):
+                    self._add_seed(c, r.label)
+        self._update_strip_active()
 
-    def _thumb_label(self, pm: QPixmap) -> QLabel:
-        lab = QLabel()
-        lab.setFixedSize(STRIP_THUMB, STRIP_THUMB)
-        lab.setAlignment(Qt.AlignCenter)
-        if not pm.isNull():
-            lab.setPixmap(pm.scaled(STRIP_THUMB, STRIP_THUMB, Qt.KeepAspectRatio,
-                                    Qt.SmoothTransformation))
-        return lab
+    def _add_seed(self, c, label: str) -> None:
+        box = QFrame()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(1)
+        pic = QLabel()
+        pic.setFixedSize(STRIP_THUMB, STRIP_THUMB)
+        pic.setAlignment(Qt.AlignCenter)
+        text = QLabel(f"seed · {label}")
+        text.setAlignment(Qt.AlignCenter)
+        text.setMaximumWidth(STRIP_THUMB + 24)
+        text.setStyleSheet("color: #888;")
+        lay.addWidget(pic, 0, Qt.AlignHCenter)
+        lay.addWidget(text)
+        self._strip_seeds[c.id] = (pic, c)
+        self._strip_order.append("seed:" + c.id)
+        self.strip_layout.addWidget(box)
+        self._request(c)
+        self._fill_strip_thumb(c.id)
+
+    def _update_strip_active(self) -> None:
+        active = self.session.active_ref().id
+        for rid, thumb in self._strip_refs.items():
+            thumb.set_active(rid == active)
 
     def _fill_strip_thumb(self, key: str) -> None:
-        lab = getattr(self, "_strip_seeds", {}).get(key)
-        if lab is None:
+        got = self._strip_seeds.get(key)
+        if got is None:
             return
-        for c in self.session.seed_candidates():
-            if c.id == key:
-                lab.setPixmap(self._candidate_pixmap(c, QSize(STRIP_THUMB, STRIP_THUMB),
-                                                     self.session.zoom))
+        pic, c = got
+        pic.setPixmap(self._candidate_pixmap(c, QSize(STRIP_THUMB, STRIP_THUMB), self.session.zoom))
 
     # ---- keys -----------------------------------------------------------------------
     def keyPressEvent(self, event) -> None:  # noqa: N802
@@ -536,6 +932,8 @@ class ReviewWindow(QDialog):
         if k == Qt.Key_Space:
             if not event.isAutoRepeat():
                 self._set_box(True)
+            return
+        if k == Qt.Key_Escape:  # closes the group popup only, never the review window
             return
         plain = not mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
         if k in (Qt.Key_Plus, Qt.Key_Equal) and (plain or mods & Qt.ControlModifier):
@@ -549,14 +947,15 @@ class ReviewWindow(QDialog):
                 if not self._blocked:
                     self._undo()
                 return
-            if self._blocked or self._finished:
-                return
-            if k in (Qt.Key_T, Qt.Key_R):
-                if not self.loading():  # never decide a screen before every tile is seen
-                    self._end("T" if k == Qt.Key_T else "R")
+            if k in (Qt.Key_Return, Qt.Key_Enter):
+                self.commit()  # never while a tile is loading or the screen is empty
                 return
             if k == Qt.Key_U:
-                self._mark_unsure()
+                if self._hover is not None:
+                    self.toggle_unsure(self._hover)
+                return
+            if k in (Qt.Key_Delete, Qt.Key_Backspace):  # Backspace is the Mac "delete" key
+                self.clear_screen()
                 return
         super().keyPressEvent(event)
 
@@ -568,36 +967,16 @@ class ReviewWindow(QDialog):
 
 
 _OPEN: dict = {}
+_NOTICES: list = []  # open non-modal error boxes (kept alive until closed)
 
 
-def _newest_golden(root: Path) -> Path:
-    versions = [p for p in root.glob("v*") if p.is_dir() and p.name[1:].isdigit()]
-    if not versions:
-        raise FileNotFoundError(f"No golden library (v<N>) under {root}")
-    return max(versions, key=lambda p: int(p.name[1:]))
-
-
-def golden_classes(root: Path) -> List[str]:
-    """Classes with at least one golden version under <root>/golden/<class>/v<N>."""
-    base = Path(root) / "golden"
-    if not base.is_dir():
-        return []
-    return sorted(d.name for d in base.iterdir()
-                  if d.is_dir() and any(p.is_dir() and p.name[1:].isdigit() for p in d.glob("v*")))
-
-
-def _golden_for(flight_dir: Path, cls: str) -> Path:
-    """The golden version a flight's decisions log started on; the newest for a new flight."""
-    root = Path(flight_dir).parent / "golden" / cls
-    rows = load_decisions(Path(flight_dir) / cls / "decisions.jsonl")
-    if not rows:
-        return _newest_golden(root)
-    version = rows[0].golden_version
-    path = root / version
-    if not path.is_dir():
-        raise FileNotFoundError(f"This flight was started with golden library {version}, "
-                                f"but {path} is missing. Restore it to continue.")
-    return path
+def _notice(parent, title: str, text: str) -> QMessageBox:
+    """A warning that does not block: shown with open(), so nothing waits for a click."""
+    box = QMessageBox(QMessageBox.Warning, title, text, QMessageBox.Ok, parent)
+    _NOTICES.append(box)
+    box.finished.connect(lambda *_: _NOTICES.remove(box) if box in _NOTICES else None)
+    box.open()
+    return box
 
 
 def _settings_for(parent, root: Path) -> Optional[Tuple[LocalSettings, bool]]:
@@ -621,24 +1000,15 @@ def _settings_for(parent, root: Path) -> Optional[Tuple[LocalSettings, bool]]:
     return LocalSettings(got[0], got[1]), True
 
 
-def open_review_session_dialog(parent, flight_dir: Optional[Path] = None, cls: Optional[str] = None,
-                               golden_dir: Optional[Path] = None) -> Optional[ReviewWindow]:
+def open_review_session_dialog(parent, flight_dir: Optional[Path] = None) -> Optional[ReviewWindow]:
+    """One window per flight, over every golden class in <flight>/../golden/."""
     if flight_dir is None:
         chosen = QFileDialog.getExistingDirectory(parent, "Open review flight folder")
         if not chosen:
             return None
         flight_dir = Path(chosen)
     flight_dir = Path(flight_dir)
-    if cls is None:
-        classes = golden_classes(flight_dir.parent) or ["turtle"]
-        if len(classes) == 1:
-            cls = classes[0]
-        else:
-            cls, ok = QInputDialog.getItem(parent, "Review session", "Class to review:", classes,
-                                           classes.index("turtle") if "turtle" in classes else 0, False)
-            if not ok or not cls:
-                return None
-    key = f"{flight_dir.resolve()}::{cls}"  # one window per flight and class
+    key = str(flight_dir.resolve())
     existing = _OPEN.get(key)
     if existing is not None and existing.isVisible():
         existing.raise_()
@@ -650,10 +1020,8 @@ def open_review_session_dialog(parent, flight_dir: Optional[Path] = None, cls: O
         if got_local is None:
             return None
         local, save = got_local
-        if golden_dir is None:
-            golden_dir = _golden_for(flight_dir, cls)
         holder: dict = {}
-        session = ReviewSession(flight_dir, cls, golden_dir, local,
+        session = ReviewSession(flight_dir, root / "golden", local,
                                 tiles_for=lambda: grid_for(
                                     holder["w"].grid_area_size().width(),
                                     holder["w"].grid_area_size().height()) if "w" in holder
@@ -664,7 +1032,7 @@ def open_review_session_dialog(parent, flight_dir: Optional[Path] = None, cls: O
             save_review_local(root, local)
         win.show()  # shown first so the grid area has its real size
     except Exception as exc:  # noqa: BLE001
-        QMessageBox.warning(parent, "Cannot open review session", str(exc))
+        _notice(parent, "Cannot open review session", str(exc))
         return None
     _OPEN[key] = win
     win.show_screen()

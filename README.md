@@ -379,7 +379,7 @@ rsync -av --exclude project.local.json ./slices_r01/review.jsonl deepthinker:/ho
 
 ## Review session (view-once)
 
-Sort a flight's detector candidates into turtle / reject (and unsure) by seeing each candidate once, in screens of grid tiles, with a strip of golden-library turtles for comparison. Work is split across two machines.
+Label a flight's detector candidates in one pass over every class we study (e.g. `turtle_deep`, `turtle_surface`, `waves`), seeing each animal once: candidates that are the same object in consecutive photos form a group, and each group is one tile. A strip of reference pictures from every class's golden library sits above the grid. Work is split across two machines.
 
 **On deepthinker** (builds the data, run from a folder outside the repos):
 
@@ -394,22 +394,30 @@ symsorter review-build dets.jsonl --flight FLIGHT --survey-id AU/SITE/FLIGHT --s
 
 `review-build` finds each frame in `dets.jsonl` by its stem under the `--survey-root` folders (repeatable), only in folders named for the flight: `ROOT/FLIGHT/images/`, `ROOT/FLIGHT/`, `ROOT/<country>/<site>/FLIGHT/`, or `ROOT/` itself when ROOT is the flight folder. It never searches a survey root recursively. An absolute frame path is used only if it exists in a folder named `FLIGHT`. Every frame is found before anything is archived or encoded; if any are missing it stops and lists the first few stems. It refuses a flight or `--survey-id` on the sealed list.
 
-**On the laptop** (runs the GUI): `scripts/review-sync pull`, then in `symsorter-gui` choose File > **Open Review Session...**. The dialog asks for the flight folder, then for the class when `<flight>/../golden/` holds more than one (e.g. `turtle`, `waves`; each class has its own log and window, and T/R mean "is / is not this class"); a new flight uses the newest golden library `<flight>/../golden/<class>/v<newest>`, and a flight already started reopens on the golden version its decisions log started with. The first open asks for survey roots and a reviewer name (`review.local.json` beside the flight folders, laptop only). Decisions are appended to `<flight>/<class>/decisions.jsonl` on every screen; `summary.json` is written beside it when the flight finishes. Then `scripts/review-sync push`.
+**On the laptop** (runs the GUI): `scripts/review-sync pull`, then in `symsorter-gui` choose File > **Open Review Session...** and pick the flight folder. There is one window per flight, for all classes: the strip loads the newest version of every `<flight>/../golden/<class>/v<N>/` (a flight already started reopens on the versions its log started with; a class added since is ignored for that flight). The first open asks for survey roots and a reviewer name (`review.local.json` beside the flight folders, laptop only). Decisions are appended to `<flight>/decisions.jsonl` on every screen; `<flight>/summary.json` is written beside it when the flight finishes. Then `scripts/review-sync push`. The v1 per-class logs (`<flight>/<class>/decisions.jsonl`) are not read by this session; move those `<class>/` folders aside (a v1 row in a log is refused with that advice).
 
-A golden `manifest.json` may set `"score_weight"` (0–1, default 0.8): how much the ranking leans on the detector score versus similarity to the golden set. Use `0` for a class the detector was not trained to find (e.g. `waves`), so the queue is sorted by similarity alone. A started session keeps the weight its log began with.
+**References.** Each reference in the strip shows its picture and its **label** (the manifest item's `label`, else the class), grouped by class; the active one is outlined. Click a reference to make it active: its label is what clicks stamp, and it ranks the **next** screen (the screen on view never changes under you). The first `turtle` reference is active when a session opens. A non-turtle reference may have a detector-score range (`score_range: [lo, hi]` or `"auto"`, the default for every class except `turtle`); while it is active only groups whose score is inside the range come up. If none are left the window says "Nothing left for <label> in its score range: click another reference." Seeds the session adds for a label show after that label's references.
 
-Each candidate is shown once. Click tiles to select them (each click adds or removes one tile; `Shift`-click selects the range from the last clicked tile), then:
+A golden `manifest.json` may set `"score_weight"` (0–1, default 0.8): how much the ranking leans on the detector score versus similarity to the active reference and its label's seeds.
 
-- `T` selected are turtles, the rest of the screen are rejects (no selection: all turtles)
-- `R` selected are rejects, the rest are turtles (no selection: all rejects)
-- `U` mark the selected unsure (unsure tiles are neither turtle nor reject; `U` does not end the screen; clicking an unsure tile clears the mark)
-- `Z` undo the last screen
-- `+` / `-` (or `Shift+Ctrl+=` / `Shift+Ctrl+-`) change the centre zoom of the tiles (full context, 192, 128, 64 px)
-- hover over a tile to see its centre close up; the mouse wheel over a tile sets how close (192 down to 32 px, remembered for the next hover; display only, not logged)
-- hold `Space` to show the detection box (yellow) and any other candidates inside the tile (dashed cyan; each is reviewed on its own tile) — hidden otherwise
-- selected tiles get a blue veil and a tick; under the pointer they show plain
+Keys and clicks:
 
-`T` and `R` do nothing while any tile on the screen still shows "loading…"; tiles marked "frame not found" or "frame unreadable" can be decided.
+| Action | How |
+|---|---|
+| stamp a tile with the active label (again: unstamp; with another active label: restamp) | click |
+| stamp a range of tiles (reading order, from the last clicked) | `Shift`-click |
+| look at the whole group; mark single sightings ✕ "reject this sighting only" | right-click (two-finger click on a Mac) opens the group in photo order; click a sighting to toggle ✕; `Esc` or a click outside closes it |
+| mark the tile under the pointer unsure (again: clear) | `U` |
+| clear every stamp, unsure mark and ✕ on the screen | `Delete` (`delete`/Backspace on a Mac) |
+| commit the screen | `Enter`, or double-click anywhere on the grid (the double-click's first click does not stamp) |
+| undo the last screen | `Z` |
+| show the detection box (yellow) and other candidates in the tile (dashed cyan) | hold `Space` |
+| centre zoom of the tiles (full context, 192, 128, 64 px) | `+` / `-` (or `Shift+Ctrl+=` / `Shift+Ctrl+-`) |
+| look closer | hover; the wheel over a tile sets how close (192 down to 32 px, remembered; display only, not logged) |
+
+**Enter** commits: a stamped tile labels its whole group (the other sightings are recorded as carried), every unstamped tile rejects its whole group, an unsure tile marks its group unsure, and a ✕ rejects only that sighting (the rest of the group comes back later with its next-best sighting). A stamp and an unsure mark never sit on one tile: `U` on a stamped tile replaces the stamp, a click on an unsure tile stamps it, and a ✕ on the tile's own sighting clears both. A stamped tile shows a blue veil and its label in white capitals; under the pointer it shows plain. A tile whose group has a ✕ shows a small red ✕ badge. The header shows the screen, the groups left and the turtle groups so far (groups stamped with a label of a `turtle` reference).
+
+`Enter` and double-click do nothing while any tile on the screen still shows "loading…" or the screen is empty; tiles marked "frame not found" or "frame unreadable" can be decided. If a screen cannot be saved (e.g. disk full) the window says so and keeps the screen.
 
 The screen grid is fixed when the first screen is decided (tiles at least 160 px); until then it follows the window size, so maximising before the first key takes effect. Resuming on a smaller display is allowed while tiles stay at least 120 px; below that the window waits (and grows if it can) until the grid fits. A candidate set or golden library that changed since the log started is refused.
 
@@ -417,15 +425,15 @@ Sync (run on the laptop; each file has one writer):
 
 ```bash
 scripts/review-sync pull   # candidates.json, embeddings.npz, golden/** (manifest, embeddings, thumbs, shortlist.json, classes.yaml, grid.npz)
-scripts/review-sync push   # <flight>/<class>/decisions.jsonl, <flight>/<class>/summary.json, golden/*/shortlist_v*/classifications.json
+scripts/review-sync push   # <flight>/decisions.jsonl, <flight>/summary.json, golden/*/shortlist_v*/classifications.json
 scripts/review-sync both
 ```
 
 Settings: `REVIEW_HOST` (default `deepthinker`; empty means a local path, then `REVIEW_REMOTE` must be absolute), `REVIEW_REMOTE` (default `proj/review`), `REVIEW_DIR` (default `~/review`), `REVIEW_PYTHON` (default `python3`; must be able to import `symsorter`, used by the push check). `_work/` and `old_v*/` never sync. Keep the golden library under `golden/` in that folder so it syncs with the flights.
 
-Pull keeps a `*.prev` copy of any pulled file it replaces (candidates, embeddings, manifest, `grid.npz`, thumbs too). Push first checks every `<flight>/<class>/decisions.jsonl` against its flight's `candidates.json` and aborts, listing the files, if a log was written for different candidates.
+Pull keeps a `*.prev` copy of any pulled file it replaces (candidates, embeddings, manifest, `grid.npz`, thumbs too). Push first checks every `<flight>/decisions.jsonl` against its flight's `candidates.json` and aborts, listing the files, if a log was written for different candidates.
 
-**Rebuilding a flight** (`review-build --new-version` on deepthinker archives the reviewed output to `old_v<N>`). Finish with the laptop first: `scripts/review-sync push` the old decisions, rebuild, then on the laptop move `<flight>/<class>/` into `<flight>/old_v<N>/` (the same `N` deepthinker used) and only then `scripts/review-sync pull`. Pulling before that leaves the old log beside the new candidates, and push will refuse it.
+**Rebuilding a flight** (`review-build --new-version` on deepthinker archives the reviewed output to `old_v<N>`). Finish with the laptop first: `scripts/review-sync push` the old decisions, rebuild, then on the laptop move `<flight>/decisions.jsonl` and `<flight>/summary.json` into `<flight>/old_v<N>/` (the same `N` deepthinker used) and only then `scripts/review-sync pull`. Pulling before that leaves the old log beside the new candidates, and push will refuse it.
 
 ## Dropcam (best frame per burst, per station)
 

@@ -353,3 +353,14 @@ def test_failed_first_append_keeps_grid_provisional(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         s.commit({})
     assert s.grid is None
+
+
+def test_turtle_group_ids_count_turtle_class_labels_only(tmp_path):
+    fd, gd = make_flight(tmp_path, 30)
+    add_class(tmp_path, "rock")
+    s = open_session(tmp_path, fd, gd)
+    scr = s.current_screen()
+    s.commit({scr[0].id: "turtle", scr[1].id: "rock", scr[2].id: "turtle"})
+    assert s.turtle_group_ids() == [scr[0].id, scr[2].id]
+    assert s.write_summary()["turtle_groups"] == 2
+    assert s.is_decided(scr[3].id) and not s.is_decided(s.current_screen()[0].id)

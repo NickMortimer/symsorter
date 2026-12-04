@@ -172,6 +172,9 @@ class ReviewSession:
         out = [self._by_id[i] for i in self._need_engine().members(cid)]
         return sorted(out, key=lambda c: (c.frame_index is None, c.frame_index or 0, c.frame_stem))
 
+    def is_decided(self, cid: str) -> bool:
+        return self._need_engine().is_decided(cid)
+
     def seed_candidates(self) -> Dict[str, List[Candidate]]:
         return {label: [self._by_id[i] for i in ids]
                 for label, ids in self._need_engine().seeds.items()}
@@ -255,15 +258,23 @@ class ReviewSession:
         out["range"] = [total - repeats, total]
         return out
 
+    def turtle_group_ids(self) -> List[str]:
+        """Shown sightings stamped with a label of a `turtle` reference: one per turtle group."""
+        turtle_labels = {r.label for r in self.refs if r.cls == TURTLE}
+        return [cid for h in self._need_engine().history
+                for cid, label in h.labels.items() if label in turtle_labels]
+
     def write_summary(self) -> dict:
         eng = self._need_engine()
         hist = eng.history
-        turtle_labels = {r.label for r in self.refs if r.cls == TURTLE}
         by_label: Dict[str, Dict[str, int]] = {}
         shown = carried = n_unsure = 0
         rejected_singles = set()
-        turtle_ids: List[str] = []
+        turtle_ids = self.turtle_group_ids()
         by_line: Dict[str, int] = {}
+        for cid in turtle_ids:
+            line = str(self._by_id[cid].line)
+            by_line[line] = by_line.get(line, 0) + 1
         for h in hist:
             shown += len(h.shown)
             carried += len(h.carried)
@@ -273,10 +284,6 @@ class ReviewSession:
                 b = by_label.setdefault(label, {"groups": 0, "seen": 0, "carried": 0})
                 b["groups"] += 1
                 b["seen"] += 1
-                if label in turtle_labels:
-                    turtle_ids.append(cid)
-                    line = str(self._by_id[cid].line)
-                    by_line[line] = by_line.get(line, 0) + 1
             for cid, fate in h.carried.items():
                 if fate in by_label:
                     by_label[fate]["carried"] += 1

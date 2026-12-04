@@ -151,6 +151,11 @@ class ReviewEngine:
             raise ValueError(f"unknown reference {ref_id!r}")
         self._active = ref_id
 
+    def is_decided(self, cid: str) -> bool:
+        if cid not in self._index:
+            raise ValueError(f"unknown candidate {cid!r}")
+        return bool(self._decided[self._index[cid]])
+
     def members(self, cid: str) -> List[str]:
         """Every sighting of cid's group, decided or not, in candidate order."""
         if cid not in self._index:

@@ -319,3 +319,12 @@ def test_apply_detects_mismatch_and_leaves_state():
     b.apply(rows[0])
     with pytest.raises(ContractError):
         b.apply(_undo_row(5))                   # undo of a screen that isn't the last
+
+
+def test_is_decided():
+    e = engine(groups=["g", "g", None], scores=[0.9, 0.5, 0.8], tiles=1)
+    assert not any(e.is_decided(c) for c in ("c0", "c1", "c2"))
+    e.commit({}, single_rejects=["c0"])
+    assert e.is_decided("c0") and not e.is_decided("c1")
+    with pytest.raises(ValueError):
+        e.is_decided("nope")
