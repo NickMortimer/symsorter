@@ -75,6 +75,11 @@ def build_menus(window):
     slice_action.triggered.connect(lambda: window.open_slice_project())
     file_menu.addAction(slice_action)
 
+    review_action = QAction('Open &Review Session…', window)
+    review_action.setStatusTip('Review turtle candidates of a flight (view-once grid screens)')
+    review_action.triggered.connect(lambda: window.open_review_session())
+    file_menu.addAction(review_action)
+
     dropcam_action = QAction('Open &Dropcam Folder…', window)
     dropcam_action.setStatusTip('Pick the best bottom frame per station in a drop-camera folder')
     dropcam_action.triggered.connect(lambda: window.open_dropcam())
