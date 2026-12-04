@@ -364,3 +364,29 @@ def test_turtle_group_ids_count_turtle_class_labels_only(tmp_path):
     assert s.turtle_group_ids() == [scr[0].id, scr[2].id]
     assert s.write_summary()["turtle_groups"] == 2
     assert s.is_decided(scr[3].id) and not s.is_decided(s.current_screen()[0].id)
+
+
+def test_summary_single_rejects_count_sightings_and_seen_counts_each_once(tmp_path):
+    fd, gd = _grouped_flight(tmp_path)               # groups of 4 sightings
+    s = open_session(tmp_path, fd, gd)
+    scr = s.current_screen()
+    o1, o2 = [m.id for m in s.members(scr[3].id) if m.id != scr[3].id][:2]
+    # two from one group, plus the shown sighting of another group itself
+    s.commit({}, single_rejects=[o1, o2, scr[2].id])
+    sm = s.write_summary()
+    assert sm["single_rejects"] == 3
+    assert sm["tiles_shown"] == 4
+    assert sm["sightings_seen"] == 4 + 2           # the shown sighting's own X is not counted twice
+
+
+def test_resume_ignores_a_malformed_class_added_since(tmp_path):
+    fd, gd = make_flight(tmp_path, 30)
+    open_session(tmp_path, fd, gd).commit({})
+    bad = gd / "broken" / "v1"
+    bad.mkdir(parents=True)
+    (bad / "manifest.json").write_text("not json")
+    b = reopen(tmp_path, fd, gd)
+    assert b.golden_versions == {"turtle": "v1"} and {r.cls for r in b.refs} == {"turtle"}
+    shutil.rmtree(gd / "turtle" / "v1")
+    with pytest.raises(FileNotFoundError, match="v1"):
+        reopen(tmp_path, fd, gd)

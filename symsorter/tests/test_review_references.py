@@ -60,3 +60,14 @@ def test_resolve_none_and_explicit_and_nan_scores():
     sc = np.full(10, np.nan); sc[3] = 0.5
     assert resolve_range(mk("auto"), emb, sc) == (0.5, 0.5)
     assert resolve_range(mk("auto"), emb, np.full(10, np.nan)) is None
+
+
+def test_pinned_only_loads_just_the_pinned_classes(tmp_path):
+    make_lib(tmp_path, "turtle", "v1", items=[{}])
+    bad = tmp_path / "golden" / "broken" / "v1"
+    bad.mkdir(parents=True)
+    (bad / "manifest.json").write_text("not json")
+    refs, used = load_references(tmp_path / "golden", {"turtle": "v1"}, pinned_only=True)
+    assert used == {"turtle": "v1"} and {r.cls for r in refs} == {"turtle"}
+    with pytest.raises(FileNotFoundError, match="v9"):
+        load_references(tmp_path / "golden", {"turtle": "v9"}, pinned_only=True)

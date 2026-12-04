@@ -574,7 +574,9 @@ def review_simulate(
     import numpy as np
     from .review.contract import combined, load_candidates, load_embeddings
     from .review.engine import ReviewEngine
-    from .review.references import check_encoders, load_references, ref_specs
+    from .review.references import (
+        check_encoders, is_turtle, label_is_turtle, load_references, ref_specs,
+    )
     from .review.simulate import simulate
     c = load_candidates(flight_dir / "candidates.json")
     ids, tight, context, enc = load_embeddings(flight_dir / "embeddings.npz")
@@ -595,7 +597,9 @@ def review_simulate(
         renames[k] = v
     t = {i: renames.get(lb, lb) for i, lb in json.loads(Path(truth).read_text(encoding="utf-8")).items()}
     known = {r.label for r in refs}
-    for lb in sorted({lb for lb in t.values() if lb.startswith("turtle")} - known):
+    turtle_labels = {r.label for r in refs if is_turtle(r)}
+    for lb in sorted({lb for lb in t.values() if label_is_turtle(lb, turtle_labels, known)}
+                     - known):
         typer.echo(f"warning: truth label {lb!r} has no reference; its tiles are never stamped",
                    err=True)
     emb = combined(tight, context)
@@ -605,8 +609,8 @@ def review_simulate(
     for r in refs:
         ref_for_label.setdefault(r.label, r.id)
     eng = ReviewEngine(ids, [i.score for i in c.items], emb, [i.group for i in c.items], specs,
-                       tiles, (next((r for r in refs if r.cls == "turtle"), refs[0])).id)
-    typer.echo(json.dumps(simulate(eng, t, ref_for_label)))
+                       tiles, (next((r for r in refs if is_turtle(r)), refs[0])).id)
+    typer.echo(json.dumps(simulate(eng, t, ref_for_label, turtle_labels)))
 
 
 @app.command(name="remap-npz")

@@ -16,12 +16,12 @@ from symsorter.review.contract import (
     load_decisions, load_embeddings,
 )
 from symsorter.review.engine import ReviewEngine
-from symsorter.review.golden import load_golden
-from symsorter.review.references import Reference, check_encoders, load_references, ref_specs
+from symsorter.review.references import (
+    Reference, check_encoders, is_turtle, load_references, ref_specs,
+)
 from symsorter.slices.session import LocalSettings, load_local, save_local
 
 REVIEW_LOCAL = "review.local.json"
-TURTLE = "turtle"
 OVERLAP_RADIUS_M = 15.0
 
 
@@ -64,22 +64,20 @@ class ReviewSession:
         if first is not None and first.candidates_version != self.candidates.version:
             raise ContractError("candidates changed since this session started")
         # a started log pins the golden versions it began with (FileNotFoundError if one is gone)
+        # the strip is the logged classes only; a class added since is not even read
         self.refs, self.golden_versions = load_references(
-            self.golden_root, first.golden_versions if first else None)
+            self.golden_root, first.golden_versions if first else None,
+            pinned_only=first is not None)
         if not self.refs:
             raise ValueError(f"no golden references under {self.golden_root}")
         if first is not None:
-            # the strip is the logged classes only; a class added since is ignored
-            self.refs = [r for r in self.refs if r.cls in first.golden_versions]
-            self.golden_versions = {c: v for c, v in self.golden_versions.items()
-                                    if c in first.golden_versions}
             if self.golden_versions != first.golden_versions:
                 raise ContractError("golden library changed since this session started")
         check_encoders(self.candidates.encoder, enc, self.golden_root, self.golden_versions)
         self._by_ref = {r.id: r for r in self.refs}
         scores = np.array([np.nan if c.score is None else c.score for c in self.candidates.items])
         self._specs = ref_specs(self.refs, self._emb, scores)
-        turtle = [r for r in self.refs if r.cls == TURTLE]
+        turtle = [r for r in self.refs if is_turtle(r)]
         self._active_id: str = (turtle or self.refs)[0].id
         self._prov: Optional[Tuple[int, int]] = None
         if first is not None:
@@ -249,7 +247,7 @@ class ReviewSession:
 
     def turtle_group_ids(self) -> List[str]:
         """Shown sightings stamped with a label of a `turtle` reference: one per turtle group."""
-        turtle_labels = {r.label for r in self.refs if r.cls == TURTLE}
+        turtle_labels = {r.label for r in self.refs if is_turtle(r)}
         return [cid for h in self._need_engine().history
                 for cid, label in h.labels.items() if label in turtle_labels]
 
@@ -258,7 +256,8 @@ class ReviewSession:
         hist = eng.history
         by_label: Dict[str, Dict[str, int]] = {}
         shown = carried = n_unsure = 0
-        rejected_singles = set()
+        seen: set = set()          # distinct sightings shown on a screen or rejected on their own
+        rejected_singles: set = set()  # sightings rejected on their own (not groups)
         turtle_ids = self.turtle_group_ids()
         by_line: Dict[str, int] = {}
         for cid in turtle_ids:
@@ -268,7 +267,9 @@ class ReviewSession:
             shown += len(h.shown)
             carried += len(h.carried)
             n_unsure += len(h.unsure)
-            rejected_singles.update(self._group_key(self._by_id[i]) for i in h.single_rejects)
+            seen.update(h.shown)
+            seen.update(h.single_rejects)
+            rejected_singles.update(h.single_rejects)
             for cid, label in h.labels.items():
                 b = by_label.setdefault(label, {"groups": 0, "seen": 0, "carried": 0})
                 b["groups"] += 1
@@ -276,7 +277,6 @@ class ReviewSession:
             for cid, fate in h.carried.items():
                 if fate in by_label:
                     by_label[fate]["carried"] += 1
-        singles = sum(len(h.single_rejects) for h in hist)
         groups = {self._group_key(c) for c in self.candidates.items}
         positioned: Dict[str, bool] = {}
         for c in self.candidates.items:
@@ -290,7 +290,7 @@ class ReviewSession:
             "golden_versions": dict(self.golden_versions),
             "screens": len(hist), "tiles_shown": shown,
             "groups_decided": len(groups) - eng.groups_left,
-            "sightings_seen": shown + singles, "sightings_carried": carried,
+            "sightings_seen": len(seen), "sightings_carried": carried,
             "by_label": by_label,
             "turtle_groups_by_line": by_line, "turtle_groups": len(turtle_ids),
             "turtle_between_lines": self._between_lines(turtle_ids, len(turtle_ids)),

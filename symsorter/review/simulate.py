@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import math
-from typing import Dict, Mapping, Optional
+from typing import Collection, Dict, Mapping, Optional
 
 from .engine import ReviewEngine
+from .references import TURTLE_CLASS, label_is_turtle
 
 MILESTONES = (50, 80, 95, 100)
-TURTLE = "turtle"
 
 
 def _reach(firsts: Mapping, total: int) -> Dict[int, Optional[int]]:
@@ -17,21 +17,31 @@ def _reach(firsts: Mapping, total: int) -> Dict[int, Optional[int]]:
             for p in MILESTONES for need in [max(1, math.ceil(p / 100 * total))]}
 
 
-def _is_turtle(label: Optional[str]) -> bool:
-    return label is not None and label.startswith(TURTLE)
-
-
 def simulate(engine: ReviewEngine, truth: Mapping[str, str],
-             ref_for_label: Mapping[str, str]) -> dict:
+             ref_for_label: Mapping[str, str],
+             turtle_labels: Optional[Collection[str]] = None) -> dict:
     """A perfect reviewer: every shown tile whose truth label has a reference is stamped with
     it; the rest are left unstamped. The active reference follows the most frequent truth
     label on the last screen. Stops when the engine is done or nothing is left on screen for
     any reference.
 
+    ``turtle_labels`` are the labels of the turtle-class references (see
+    references.is_turtle). A label counts as turtle if it is one of them, or, when no
+    reference carries it, if it starts with "turtle" (references.label_is_turtle). Without
+    ``turtle_labels`` (no class information) the reference labels starting with "turtle" are
+    taken.
+
     Returns ``screens`` (committed), ``groups`` / ``sightings`` (screen at which 50/80/95/100 %
     of turtle groups / turtle-truth sightings were decided with a turtle label, directly or
     carried; None if never) and ``carried_wrong`` (carried sightings, turtle in truth or in
     the carried label, whose carried label differs from the truth label)."""
+    if turtle_labels is None:
+        turtle_labels = {lb for lb in ref_for_label if lb.startswith(TURTLE_CLASS)}
+    tl, known = set(turtle_labels), set(ref_for_label)
+
+    def _is_turtle(label: Optional[str]) -> bool:
+        return label_is_turtle(label, tl, known)
+
     turtle_ids = [i for i, lb in truth.items() if _is_turtle(lb)]
     if not turtle_ids:
         raise ValueError("no turtle in truth")

@@ -115,3 +115,42 @@ def test_cli_warns_on_turtle_label_without_reference(tmp_path):
     r = _cli(tmp_path, truth={"img000#0": "turtle", "img001#1": "turtle-deep"})
     assert r.exit_code == 0, r.output
     assert "turtle-deep" in r.stderr
+
+
+def test_turtle_is_decided_by_the_reference_class_not_the_label_prefix():
+    # "deep" is a turtle-class label without the prefix; "turtle_shadow" belongs to a rock class
+    refs = [ref("t", "deep", weight=1.0), ref("r", "turtle_shadow", weight=1.0)]
+    truth = {"c0": "deep", "c2": "deep", "c4": "turtle_shadow"}
+    r = simulate(_eng(refs=refs), truth, {"deep": "t", "turtle_shadow": "r"},
+                 turtle_labels={"deep"})
+    assert r["groups"][100] is not None
+    with pytest.raises(ValueError, match="no turtle"):
+        simulate(_eng(refs=refs), {"c4": "turtle_shadow"}, {"deep": "t", "turtle_shadow": "r"},
+                 turtle_labels={"deep"})
+
+
+def test_truth_label_without_reference_counts_as_turtle_by_prefix():
+    from symsorter.review.references import label_is_turtle
+    assert label_is_turtle("turtle-deep", {"deep"}, {"deep", "rock"})      # no ref: by prefix
+    assert not label_is_turtle("turtle_shadow", {"deep"}, {"deep", "turtle_shadow"})
+    assert label_is_turtle("deep", {"deep"}, {"deep"})
+    assert not label_is_turtle(None, {"deep"}, {"deep"})
+
+
+def test_cli_turtle_means_turtle_class(tmp_path):
+    import json
+
+    from typer.testing import CliRunner
+
+    from symsorter.cli import app
+    from symsorter.tests.review_fixtures import make_lib
+    from symsorter.tests.test_review_session import make_flight
+    fd, _ = make_flight(tmp_path / "a", 12)
+    _, gd = make_flight(tmp_path / "b", 12)
+    make_lib(tmp_path / "b", "rock", "v1", [{"label": "turtle_shadow"}],
+             encoder="dinov3:dinov2-base")
+    t = tmp_path / "truth.json"
+    t.write_text(json.dumps({"img000#0": "turtle_shadow"}))
+    r = CliRunner().invoke(app, ["review-simulate", str(fd), "--golden-root", str(gd),
+                                 "--truth", str(t), "--tiles", "4"])
+    assert r.exit_code != 0 and "no turtle" in str(r.exception)

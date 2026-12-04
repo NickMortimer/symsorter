@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Collection, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -13,6 +13,7 @@ from symsorter.review.golden import load_golden
 
 DEFAULT_SCORE_WEIGHT = 0.8
 AUTO_K = 50
+TURTLE_CLASS = "turtle"
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,23 @@ class Reference:
     score_weight: float
 
 
+def is_turtle(ref: Reference) -> bool:
+    """The one definition of "turtle": a reference of the golden class ``turtle`` (any label)."""
+    return ref.cls == TURTLE_CLASS
+
+
+def label_is_turtle(label: Optional[str], turtle_labels: Collection[str],
+                    ref_labels: Collection[str]) -> bool:
+    """Whether a (truth) label means turtle. A label carried by a reference is turtle iff it is
+    the label of a turtle-class reference (``turtle_labels``); a label no reference carries
+    falls back to its name starting with "turtle"."""
+    if label is None:
+        return False
+    if label in ref_labels:
+        return label in turtle_labels
+    return label.startswith(TURTLE_CLASS)
+
+
 def _vnum(p: Path) -> int:
     return int(p.name[1:])
 
@@ -36,12 +54,17 @@ def _versions(cls_dir: Path) -> List[Path]:
                    if p.is_dir() and re.fullmatch(r"v\d+", p.name)), key=_vnum)
 
 
-def load_references(golden_root: Path, versions: Optional[Dict[str, str]] = None
-                    ) -> Tuple[List[Reference], Dict[str, str]]:
+def load_references(golden_root: Path, versions: Optional[Dict[str, str]] = None,
+                    pinned_only: bool = False) -> Tuple[List[Reference], Dict[str, str]]:
+    """References of every golden class (newest version unless pinned in ``versions``).
+    With ``pinned_only`` only the classes in ``versions`` are read, so a class added later
+    (even a malformed one) can't get in the way of resuming. FileNotFoundError names a
+    pinned version that is gone."""
     golden_root = Path(golden_root)
     versions = versions or {}
-    classes = sorted((p for p in golden_root.iterdir() if p.is_dir() and _versions(p)),
-                     key=lambda p: (p.name != "turtle", p.name)) if golden_root.is_dir() else []
+    classes = sorted((p for p in golden_root.iterdir() if p.is_dir() and _versions(p)
+                      and (not pinned_only or p.name in versions)),
+                     key=lambda p: (p.name != TURTLE_CLASS, p.name)) if golden_root.is_dir() else []
     for cls in versions:
         if not (golden_root / cls / versions[cls]).is_dir():
             raise FileNotFoundError(f"golden version {versions[cls]} not found for class {cls!r} "
