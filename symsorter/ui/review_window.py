@@ -29,6 +29,14 @@ HOVER_LEVELS = (192, 160, 128, 112, 96, 80, 64, 48, 32)
 HOVER_DEFAULT = 4
 BOX_COLOUR = QColor(255, 220, 0)
 SELECT_VEIL = QColor(10, 40, 110, 165)
+NEIGHBOUR_COLOUR = QColor(0, 230, 255)  # other candidates in the same tile (shown with the box)
+
+
+def neighbours_in_crop(c, items) -> list:
+    """Other candidates from c's frame whose boxes overlap c's context crop."""
+    x1, y1, x2, y2 = context_rect(c.box)
+    return [o for o in items if o.frame_stem == c.frame_stem and o.id != c.id
+            and o.box[2] > x1 and o.box[0] < x2 and o.box[3] > y1 and o.box[1] < y2]
 
 HELP = ("Click toggle select (Shift-click range) · hover zooms, wheel sets how far · "
         "hold Space show box · T selected are {cls} (none selected: all) · "
@@ -138,6 +146,9 @@ class ReviewWindow(QDialog):
         self._hover_level = HOVER_DEFAULT
         self._show_box = False
         self._anchor: Optional[int] = None  # last clicked tile, for Shift-click ranges
+        self._by_frame: Dict[str, list] = {}
+        for item in session.candidates.items:
+            self._by_frame.setdefault(item.frame_stem, []).append(item)
 
         layout = QVBoxLayout(self)
         self.header = QLabel("")
@@ -345,6 +356,9 @@ class ReviewWindow(QDialog):
         else:
             self._render_tile(i)
 
+    def neighbour_boxes(self, c) -> list:
+        return neighbours_in_crop(c, self._by_frame.get(c.frame_stem, []))
+
     def _set_box(self, show: bool) -> None:
         if show != self._show_box:
             self._show_box = show
@@ -435,9 +449,15 @@ class ReviewWindow(QDialog):
         cx1, cy1, _, _ = context_rect(c.box)
         k = side / max(1, zx2 - zx1)
         p = QPainter(pm)
+
+        def rect(b):
+            return QRect(round((b[0] - cx1 - zx1) * k), round((b[1] - cy1 - zy1) * k),
+                         round((b[2] - b[0]) * k), round((b[3] - b[1]) * k))
+        p.setPen(QPen(NEIGHBOUR_COLOUR, 1, Qt.DashLine))
+        for o in self.neighbour_boxes(c):
+            p.drawRect(rect(o.box))
         p.setPen(QPen(BOX_COLOUR, 1))
-        p.drawRect(QRect(round((c.box[0] - cx1 - zx1) * k), round((c.box[1] - cy1 - zy1) * k),
-                         round((c.box[2] - c.box[0]) * k), round((c.box[3] - c.box[1]) * k)))
+        p.drawRect(rect(c.box))
         p.end()
         return pm
 

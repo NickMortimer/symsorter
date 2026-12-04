@@ -503,3 +503,32 @@ def test_selected_tile_is_dimmed_but_hover_shows_it_plain(qapp, tmp_path):
     hovered_selected = w._tiles[0].pixmap()
     w.toggle(0)  # unselect while still hovered
     assert _mean_diff(hovered_selected, w._tiles[0].pixmap()) < 2
+
+
+def _has_colour(pm, rgb) -> bool:
+    img = pm.toImage()
+    return any(img.pixelColor(x, y).getRgb()[:3] == rgb
+               for y in range(img.height()) for x in range(img.width()))
+
+
+def test_space_also_shows_other_candidates_in_the_tile(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    c = w._screen[0]
+    others = w.neighbour_boxes(c)
+    same_frame = [o for o in s.candidates.items if o.frame_stem == c.frame_stem and o.id != c.id]
+    assert len(others) == len(same_frame) == 2
+    neighbour = rw.NEIGHBOUR_COLOUR.getRgb()[:3]
+    assert not _has_colour(w._tiles[0].pixmap(), neighbour)
+    QTest.keyPress(w, Qt.Key_Space)
+    assert _has_colour(w._tiles[0].pixmap(), neighbour)
+    QTest.keyRelease(w, Qt.Key_Space)
+
+
+def test_neighbour_boxes_only_inside_the_context_crop():
+    from symsorter.review.contract import Candidate
+    c = Candidate("f#0", "f", (1000.0, 1000.0, 1030.0, 1030.0), 0.9)
+    near = Candidate("f#1", "f", (1050.0, 1000.0, 1080.0, 1030.0), 0.5)
+    far = Candidate("f#2", "f", (3000.0, 3000.0, 3030.0, 3030.0), 0.5)
+    other_frame = Candidate("g#0", "g", (1000.0, 1000.0, 1030.0, 1030.0), 0.5)
+    assert rw.neighbours_in_crop(c, [c, near, far, other_frame]) == [near]

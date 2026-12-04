@@ -404,7 +404,8 @@ Each candidate is shown once. Click tiles to select them (each click adds or rem
 - `Z` undo the last screen
 - `+` / `-` (or `Shift+Ctrl+=` / `Shift+Ctrl+-`) change the centre zoom of the tiles (full context, 192, 128, 64 px)
 - hover over a tile to see its centre close up; the mouse wheel over a tile sets how close (192 down to 32 px, remembered for the next hover; display only, not logged)
-- hold `Space` to show the detection box (hidden otherwise)
+- hold `Space` to show the detection box (yellow) and any other candidates inside the tile (dashed cyan; each is reviewed on its own tile) — hidden otherwise
+- selected tiles get a blue veil and a tick; under the pointer they show plain
 
 `T` and `R` do nothing while any tile on the screen still shows "loading…"; tiles marked "frame not found" or "frame unreadable" can be decided.
 
