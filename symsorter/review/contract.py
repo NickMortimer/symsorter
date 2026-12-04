@@ -201,6 +201,21 @@ class DecisionRow:
 def append_decision(path: Path, row: DecisionRow) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.stat().st_size > 0:
+        data = path.read_bytes()
+        if not data.endswith(b"\n"):
+            cut = data.rfind(b"\n") + 1
+            try:
+                ok = isinstance(json.loads(data[cut:].decode("utf-8")), dict)
+            except ValueError:
+                ok = False
+            if ok:
+                with open(path, "ab") as tf:
+                    tf.write(b"\n")
+            else:
+                warnings.warn(f"{path}: dropping torn final line before append", UserWarning)
+                with open(path, "r+b") as tf:
+                    tf.truncate(cut)
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(row.to_dict()) + "\n")
         f.flush()

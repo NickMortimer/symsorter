@@ -116,3 +116,15 @@ def test_load_decisions_rejects_bad_middle_line(tmp_path):
     append_decision(p, _row(2))
     with pytest.raises(ContractError):
         load_decisions(p)
+
+
+def test_append_after_torn_final_line_keeps_log_valid(tmp_path):
+    p = tmp_path / "d.jsonl"
+    append_decision(p, _row(1))
+    append_decision(p, _row(2))
+    with open(p, "a") as f:
+        f.write('{"schema": "symsorter.rev')
+    with pytest.warns(UserWarning):
+        append_decision(p, _row(3))
+    append_decision(p, _row(4))
+    assert [r.screen for r in load_decisions(p)] == [1, 2, 3, 4]
