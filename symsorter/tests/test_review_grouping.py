@@ -149,3 +149,50 @@ def test_max_gap_one_missed_photo_keeps_track_two_split():
     assert g["1"] != g["2"]                          # missed in b and c
     g = group_looks([Look("1", "a", 0, 0, 1.0), Look("2", "d", 0.5, 0, 1.0)], lines, max_gap=2)
     assert g["1"] == g["2"]
+
+
+# --- pose csv errors ----------------------------------------------------------------------------
+
+POSE_HEAD = "image,easting,northing,h,yaw,tilt,roll,fx,fy,cx,cy,time\n"
+POSE_ROW = "{img},1,2,50,{yaw},0,0,1000,1000,500,400,{t}\n"
+
+
+def test_pose_csv_bad_cell_names_line_and_column(tmp_path):
+    f = tmp_path / "pose.csv"
+    f.write_text(POSE_HEAD + POSE_ROW.format(img="a.jpg", yaw=0, t=1)
+                 + POSE_ROW.format(img="b.jpg", yaw="north", t=2))
+    with pytest.raises(ValueError, match=r"pose\.csv line 3.*'yaw'"):
+        read_pose_csv(f)
+    f.write_text(POSE_HEAD + POSE_ROW.format(img="a.jpg", yaw=0, t="yesterday"))
+    with pytest.raises(ValueError, match=r"pose\.csv line 2.*'time'"):
+        read_pose_csv(f)
+    f.write_text(POSE_HEAD + "a.jpg,1,2,50,0,0,0,1000,,500,400,1\n")   # empty fy
+    with pytest.raises(ValueError, match=r"pose\.csv line 2.*'fy'"):
+        read_pose_csv(f)
+
+
+def test_pose_csv_bad_optional_k_cell_names_line(tmp_path):
+    f = tmp_path / "pose.csv"
+    f.write_text(POSE_HEAD.replace("time", "time,k1")
+                 + POSE_ROW.format(img="a.jpg", yaw=0, t=1).rstrip("\n") + ",x\n")
+    with pytest.raises(ValueError, match=r"line 2.*'k1'"):
+        read_pose_csv(f)
+
+
+def test_pose_csv_duplicate_stem_named(tmp_path):
+    f = tmp_path / "pose.csv"
+    f.write_text(POSE_HEAD + POSE_ROW.format(img="IMG_7.JPG", yaw=0, t=1)
+                 + POSE_ROW.format(img="IMG_7", yaw=0, t=2))
+    with pytest.raises(ValueError, match=r"IMG_7.*line 3|line 3.*IMG_7"):
+        read_pose_csv(f)
+
+
+def test_pose_csv_short_row_names_line_and_does_not_echo_values(tmp_path):
+    f = tmp_path / "pose.csv"
+    f.write_text(POSE_HEAD + "a.jpg,612345.5x,2,50\n")
+    with pytest.raises(ValueError, match=r"line 2.*'easting'") as e:
+        read_pose_csv(f)
+    assert "612345" not in str(e.value)
+    f.write_text(POSE_HEAD + "a.jpg,1,2,50,0,0,0,1000,1000,500,400\n")   # no time cell
+    with pytest.raises(ValueError, match=r"line 2.*'time'"):
+        read_pose_csv(f)

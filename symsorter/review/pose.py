@@ -43,18 +43,41 @@ def _parse_time(s: str) -> float:
 
 
 def read_pose_csv(path: Path) -> Dict[str, Pose]:
-    """stem -> Pose. `image` may be a file name or a stem; k1..k3 optional (0)."""
+    """stem -> Pose. `image` may be a file name or a stem; k1..k3 optional (0).
+    ValueError names the file, line and column of a bad cell, and a stem listed twice."""
+    name = Path(path).name
     out: Dict[str, Pose] = {}
+    first_line: Dict[str, int] = {}
     with open(path, newline="", encoding="utf-8-sig") as fh:
         rd = csv.DictReader(fh)
         missing = [c for c in REQUIRED if c not in (rd.fieldnames or [])]
         if missing:
-            raise ValueError(f"pose csv {Path(path).name} lacks columns {missing}")
+            raise ValueError(f"pose csv {name} lacks columns {missing}")
         for row in rd:
-            stem = Path(row["image"].strip()).stem
-            num = {c: float(row[c]) for c in REQUIRED[1:-1]}
-            k = {c: float(row.get(c) or 0.0) for c in ("k1", "k2", "k3")}
-            out[stem] = Pose(stem, time=_parse_time(row["time"]), **num, **k)
+            line = rd.line_num
+
+            def cell(col: str, parse=float, default=None):
+                raw = row.get(col)
+                if default is not None and (raw is None or not raw.strip()):
+                    return default
+                try:
+                    return parse(raw)
+                except (AttributeError, TypeError, ValueError):
+                    # the value itself is not echoed: it may be a coordinate
+                    what = "a number" if parse is float else "a time"
+                    raise ValueError(f"pose csv {name} line {line}, column {col!r}: "
+                                     f"not {what}") from None
+
+            stem = Path((row["image"] or "").strip()).stem
+            if not stem:
+                raise ValueError(f"pose csv {name} line {line}, column 'image': empty")
+            if stem in first_line:
+                raise ValueError(f"pose csv {name}: image {stem!r} on line {line} is already "
+                                 f"on line {first_line[stem]}")
+            first_line[stem] = line
+            num = {c: cell(c) for c in REQUIRED[1:-1]}
+            k = {c: cell(c, default=0.0) for c in ("k1", "k2", "k3")}
+            out[stem] = Pose(stem, time=cell("time", _parse_time), **num, **k)
     return out
 
 
