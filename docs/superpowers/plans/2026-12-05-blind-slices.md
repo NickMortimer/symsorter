@@ -33,7 +33,10 @@ Section numbers below (§1…§6) refer to it.
 - Slice: cell 624 px + margin 64 px each side = 752×752 window, JPEG quality 92, no EXIF/XMP/ICC.
 - Defaults: `--budget 1900`, `--shares 0.25,0.25,0.50`, λ = 0.3, ε = 0.01, `--double 0.25`, 4 reviewers,
   `--exclude '*/GRAV/*'`, kNN k = 5, height-offset grid −5…+15 m step 0.5, min 10 repeat pairs.
-- Schemas: `symsorter.blind_slices/1`, `symsorter.dot_project/1`, `symsorter.dot_review/1`.
+- Schemas: `symsorter.blind_slices/1`, `symsorter.dot_project/1`, `symsorter.dot_review/1`,
+  `symsorter.blind_set/1`, `symsorter.dets_manifest/1`, `symsorter.model_card/1`.
+- Provenance (spec §5 "Provenance"): every set names the predictor model card + weights sha256 it was drawn
+  with; nothing refers to a model by path alone.
 - Dot classes, in key order 1–6 then U: `turtle_surface, turtle_deep, dugong, ray, shark, other_animal, unsure`.
 - Python: run tests with `/home/mor582/code/symsorter/.venv/bin/python -m pytest`. Qt tests with
   `QT_QPA_PLATFORM=offscreen`.
@@ -239,11 +242,11 @@ T6 (outputs) needs T5. T7 (pipeline + CLI) needs T1–T6. T8 (dot viewer) needs 
 **Interfaces:**
 - `PROJECT_SCHEMA = "symsorter.dot_project/1"`, `REVIEW_SCHEMA = "symsorter.dot_review/1"`,
   `DOT_CLASSES` (Global Constraints), `KEYS = {"1": ..., ..., "6": "other_animal", "U": "unsure"}`.
-- `DotProject(review_uuid: str, reviewer: str, slices: tuple[str, ...], slice_px: int = 624, margin_px: int = 64,
+- `DotProject(set_uuid: str, review_uuid: str, reviewer: str, slices: tuple[str, ...], slice_px: int = 624, margin_px: int = 64,
   classes: tuple[str, ...] = DOT_CLASSES)`; `save_project(dir, p)` → `dir/project.json` with exactly the keys
-  `schema, review_uuid, reviewer, slices (list of {"slice": uuid, "image": "images/<uuid>.jpg"}), slice_px,
+  `schema, set_uuid, review_uuid, reviewer, slices (list of {"slice": uuid, "image": "images/<uuid>.jpg"}), slice_px,
   margin_px, classes`; `load_project(dir) -> DotProject` (raises `ValueError` on wrong schema or missing image).
-- `Dot(x: float, y: float, cls: str)`; `DotRow(slice: str, review_uuid: str, reviewer: str, time: str,
+- `Dot(x: float, y: float, cls: str)`; `DotRow(slice: str, set_uuid: str, review_uuid: str, reviewer: str, time: str,
   dots: tuple[Dot, ...], seconds: float)`; `append_row(path, row)` (one JSON line, `schema` field, fsync);
   `load_rows(path) -> dict[str, DotRow]` (last row per slice wins; bad class → `ValueError`).
 - `first_not_done(p: DotProject, rows) -> int | None`.
@@ -275,6 +278,15 @@ T6 (outputs) needs T5. T7 (pipeline + CLI) needs T1–T6. T8 (dot viewer) needs 
     `slice_uuid, review_uuids, stratum, survey_index, order, pi, w, oceane_turtles, predictor_score`
     (`review_uuids` joined by `;`).
   - `write_report(path, report: dict)` — adds `"schema": "symsorter.blind_slices/1"`.
+  - `sha256_file(path) -> str`.
+  - `load_model_card(path) -> dict` — schema `symsorter.model_card/1`, required keys `name, weights_sha256,
+    train_run, train_lists (list of {path, sha256}), chosen_by, date`; else `ValueError`.
+  - `load_dets_manifest(dets_dir) -> dict` — `<dets-dir>/manifest.json`, schema
+    `symsorter.dets_manifest/1`, required `card_sha256, weights_sha256, thr, script, script_commit, date,
+    flights ({flight: {frames, lines}})`; else `ValueError`.
+  - `write_set_card(set_dir, card: dict)` → `set.json` (schema `symsorter.blind_set/1`) and `README.md`
+    (fixed text: what the set is, how drawn, "never train on this set; one scoring per final model",
+    `benchmark_uses.jsonl`). The card must not contain any survey name or path (assert in tests).
 - [ ] **Step 1: Failing tests** (fixture: tmp `GNUPGHOME` with
   `gpg --batch --passphrase '' --quick-gen-key blind-test@example.invalid default default never`; skip if
   gpg missing):
@@ -284,7 +296,9 @@ T6 (outputs) needs T5. T7 (pipeline + CLI) needs T1–T6. T8 (dot viewer) needs 
   - `test_bad_recipient_refuses_before_work`;
   - `test_slice_has_no_metadata` (source JPEG with EXIF GPS + ICC → output `getexif()` empty, no `icc_profile`,
     no `exif`/`xmp` in `info`, size 752×752);
-  - `test_slices_csv_header_and_columns`.
+  - `test_slices_csv_header_and_columns`;
+  - `test_model_card_and_manifest_validation` (missing key → ValueError);
+  - `test_set_card_has_no_paths_or_survey_names`.
 - [ ] **Step 2–4:** fail, implement, pass.
 - [ ] **Step 5: Commit** `feat(blind): slice images, csv, report and gpg-only key writer`
 
@@ -306,7 +320,10 @@ T6 (outputs) needs T5. T7 (pipeline + CLI) needs T1–T6. T8 (dot viewer) needs 
   report), `--golden-root DIR`, `--out DIR` (must not exist), `--budget 1900`, `--shares 0.25,0.25,0.50`,
   `--lam 0.3`, `--eps 0.01`, `--reviewers a,b,c,d`, `--double 0.25`, `--exclude GLOB` (repeatable, default
   `*/GRAV/*`, matched against the survey line), `--height-offsets FILE` (CSV `survey,offset`),
-  `--gpg-recipient ID` (required), `--device`.
+  `--gpg-recipient ID` (required), `--predictor-card FILE` (required, the frozen model's `model.json`),
+  `--device`. The dets dir must have a manifest whose `weights_sha256` equals the card's, else refuse before
+  any work. `set.json` + `README.md` written with the set uuid; the same uuid goes in `report.json`, the key's
+  run record, and every reviewer's `project.json` (`set_uuid`).
 - Order of work: validate args, `check_recipient`, `--out` must not exist → then per survey: EXIF → fit offset
   (override / median fallback of fitted flights) → poses → cells → marks/animals → exclusion (turtle cells
   never excluded) → strata, predictor; then allocate, weights, per-stratum `sp_order` with one global
@@ -327,7 +344,9 @@ T6 (outputs) needs T5. T7 (pipeline + CLI) needs T1–T6. T8 (dot viewer) needs 
   - `test_frames_without_labelme_or_pose_counted`;
   - `test_key_decrypts_and_maps_back` (decrypt, check each slice uuid → the fixture frame and window, and the
     window pixels equal the slice image pixels within JPEG tolerance).
-  - `test_cli_help_lists_blind_slices` (typer CliRunner).
+  - `test_cli_help_lists_blind_slices` (typer CliRunner);
+  - `test_dets_manifest_must_match_card` (mismatched weights sha → refused, nothing written);
+  - `test_set_card_written` (set uuid identical in set.json, report.json, key, project.json files).
 - [ ] **Step 2–4:** fail, implement, pass. Then the full suite: `pytest symsorter/tests -q`.
 - [ ] **Step 5: LAKE smoke (unsealed; numbers only):** run on LAKE with `--budget 200`, a test key, dets
   `~/proj/train/2026-12-01-thumbboxes/lake_dets.jsonl` (symlink as `<flight>.jsonl` in a scratch dets dir),

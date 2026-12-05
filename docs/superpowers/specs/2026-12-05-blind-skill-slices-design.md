@@ -189,6 +189,7 @@ rounds. That is already in the review window and is not part of this design.
                                      #   which marine_objects owns): review uuid, reviewer, slice list in
                                      #   order (slice uuid, image), slice 624 + margin 64, class list
     images/<slice uuid>.jpg          # 752x752 crop, quality 92, no EXIF/XMP/ICC
+  set.json, README.md               # set card and description (provenance; no survey names)
   slices.csv                         # slice uuid, review uuids, stratum, survey index (1..S, not the name),
                                      #   order, pi, w, oceane_turtles (count in the cell), predictor_score
   key.jsonl.gpg                      # encrypted: per slice uuid -> survey id, frame, window x0/y0, cell id,
@@ -202,6 +203,23 @@ rounds. That is already in the review window and is not part of this design.
 
 - `slices.csv` holds only the numbers selection and analysis need, as Nick asked. Its survey index lets
   the analysis bootstrap by survey without naming one.
+- **Provenance (Nick 2026-12-05).** Every output says which models made it, and the weights are kept:
+  - **Frozen models.** The detector and the slice model (if used) are copied once to
+    `~/proj/models/frozen/<name>-<sha12>/` (read-only) with `weights.pt` and a `model.json` card: name,
+    sha256, training run folder, training list files with their sha256, the LAKE scores that chose it, date.
+    Frozen weights are never deleted. Weights stay out of git; the card is what gets cited.
+  - **Detection manifest.** The sealed-scoring wrapper writes `<dets-dir>/manifest.json`: model card sha256 and
+    weights sha256, threshold, tiling, predictor script and its git commit, date, and per flight the frame
+    and line counts. `blind-slices` refuses a dets dir without it, or one whose weights sha256 does not match
+    `--predictor-card`.
+  - **Set card.** Each set gets `set.json` (unencrypted, no survey names): set uuid, created time, symsorter
+    git commit, CLI version, the predictor's model card (name + sha256), golden reject versions and the
+    encoder name, budget, shares, λ, ε, double share, reviewer review uuids, and the sha256 of `slices.csv`
+    and `key.jsonl.gpg`. Plus a short `README.md` saying what the set is, how it was drawn, and the rules
+    (never train on it; one scoring per final model). `report.json` and the key carry the same set uuid.
+  - **Reviews and scores name their inputs.** Each `symsorter.dot_review/1` row carries the set uuid. A
+    benchmark score (stage 9) records the set uuid, the scored model's card sha256, and the threshold; every
+    scoring is appended to `<set>/benchmark_uses.jsonl` so "once per final model" can be checked.
 - Slice UUIDs and review UUIDs are `uuid4` from `os.urandom`. Nothing is derived from a seed that could
   be recomputed.
 - The CLI writes `key.jsonl` only through a `gpg --encrypt --recipient` pipe. The plaintext never touches
@@ -267,7 +285,8 @@ rounds. That is already in the review window and is not part of this design.
 ## Contract and coordination
 
 - New files and schemas: `symsorter.blind_slices/1` (`slices.csv` header comment, `report.json`),
-  `symsorter.dot_project/1` and `symsorter.dot_review/1`. Post a board NOTE before pushing: marine_objects may want to read dot reviews
+  `symsorter.dot_project/1`, `symsorter.dot_review/1`, `symsorter.blind_set/1` (`set.json`),
+  `symsorter.dets_manifest/1` and `symsorter.model_card/1`. Post a board NOTE before pushing: marine_objects may want to read dot reviews
   later.
 - No change to existing slice projects or review logs.
 

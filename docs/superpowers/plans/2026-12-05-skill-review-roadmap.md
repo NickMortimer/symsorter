@@ -24,20 +24,32 @@ Detail lives in `docs/superpowers/specs/2026-12-05-blind-skill-slices-design.md`
   gpg `4481573FD2F788E0`; only Nick's laptop can open it.
 - GRAV is out (mating aggregations), and so are beach/boat cells and cells no frame covers well.
 
+## Provenance (Nick 2026-12-05)
+
+Every result names the model it is for, and every model that produced a result is kept.
+- **Frozen models** live in `~/proj/models/frozen/<name>-<sha12>/` (read-only, never deleted): `weights.pt`
+  + `model.json` card (sha256, training run and training lists with their sha256, the LAKE scores that chose
+  it, date). Results cite the card, never a bare path.
+- **The slice set is documented** by `set.json` + `README.md` in the set folder: set uuid, symsorter commit,
+  predictor card, golden versions, all sampling parameters, reviewer review uuids, file checksums. The same
+  set uuid is in the report, the key, every reviewer project and every review row.
+- **Every benchmark scoring** records set uuid + model card + threshold in `<set>/benchmark_uses.jsonl`.
+- Back up the set folder (including `key.jsonl.gpg`) and `~/proj/models/frozen/` off deepthinker.
+
 ## Stages
 
 | # | Stage | Who | Output | Depends on |
 |---|-------|-----|--------|------------|
 | 0 | GPU back on the bus (reboot) | Nick | working 4090 | — |
-| 1 | **Pick the detector** on LAKE: score r03a / r03a_ema / r03b / r03b_ema with `compare_ibenthos.py`, compare with thumbboxes at matched false-alarm rate, deep recall first | Claude | chosen checkpoint + threshold, frozen (path + sha256) | 0 |
-| 2 | **Pick the cell predictor** on LAKE: train the slice model (DINO features of a 752 window → turtle probability) on unsealed reviewed slices r01–r03 + blanks; compare with the detector's max score by how well each ranks LAKE turtle cells above empty ones (overall and deep) | Claude | predictor choice + frozen slice model, or "detector score" | 1 |
+| 1 | **Pick the detector** on LAKE: score r03a / r03a_ema / r03b / r03b_ema with `compare_ibenthos.py`, compare with thumbboxes at matched false-alarm rate, deep recall first | Claude | chosen checkpoint + threshold, frozen with a model card | 0 |
+| 2 | **Pick the cell predictor** on LAKE: train the slice model (DINO features of a 752 window → turtle probability) on unsealed reviewed slices r01–r03 + blanks; compare with the detector's max score by how well each ranks LAKE turtle cells above empty ones (overall and deep) | Claude | predictor choice; slice model frozen with a card if chosen | 1 |
 | 3 | **Build the slicer** (plan tasks 1–8; plus task 9 "score cells with the slice model" if stage 2 picks it) and the LAKE smoke test | Cursor, reviewed by Claude | `symsorter blind-slices` + dot viewer on `feat/blind-slices` | — (parallel with 1–2) |
 | 4 | **Provenance check**: the training lists of the chosen detector and slice model contain no sealed survey | Claude | a pass/fail report (counts only) | 1, 2 |
-| 5 | **Score the sealed surveys**: wrapper over `predict_fast.py` for every frame of each sealed, non-GRAV survey → `<dets-dir>/<flight>.jsonl` | Nick runs, Claude writes the wrapper | detections per survey | 1, 4 |
+| 5 | **Score the sealed surveys**: wrapper over `predict_fast.py` for every frame of each sealed, non-GRAV survey → `<dets-dir>/<flight>.jsonl` | Nick runs, Claude writes the wrapper | detections per survey + `manifest.json` tying them to the card | 1, 4 |
 | 6 | **Make the set**: `symsorter blind-slices --gpg-recipient 4481573FD2F788E0 ...` | Nick | 4 reviewer folders, `slices.csv`, `key.jsonl.gpg`, `report.json` | 3, 5 |
 | 7 | **Blind review**: each reviewer opens their folder in the dot viewer; about 600 slices in sessions of ~150 (3½–5 h each); `review.jsonl` synced back | Reviewers | dots per slice | 6 |
 | 8 | **Analysis plan + code** (separate plan, spec §7): match dots, Horvitz–Thompson, Chapman deep/surface, bootstrap by survey | Claude plans, Cursor builds | analysis CLI | 7 |
-| 9 | **Final model score**: the frozen stage-1 model run on the slice images, scored once | Nick runs | recall / false alarms / missed-by-all, with ± | 7, 8 |
+| 9 | **Final model score**: the frozen stage-1 model run on the slice images, scored once | Nick runs | recall / false alarms / missed-by-all, with ±; logged in `benchmark_uses.jsonl` | 7, 8 |
 | 10 | **Oceane comparison**: Nick unlocks the key on the laptop; her marks are mapped into the slices | Nick | her miss rate, with ± | 7, 8 |
 | 11 | **Whole-survey count** (marine_objects counting pipeline): final model over every sealed frame, georeferenced de-duplication with the per-flight height correction, counts corrected by stage 9's recall and false-alarm rate | marine_objects agent + Nick | corrected count per survey with interval; set against Oceane's corrected count | 9, 10 |
 
