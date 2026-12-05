@@ -309,7 +309,9 @@ def build_points(
     for record in slices:
         if not _slice_reviewed(record, reviews):
             continue
-        reviewers = [str(reviewer) for reviewer in (record.get("review_uuids") or [])]
+        # Only reviewers who actually reviewed this slice count as observers.
+        reviewers = [str(reviewer) for reviewer in (record.get("review_uuids") or [])
+                     if str(record["slice"]) in reviews.get(str(reviewer), {})]
         for cluster in cluster_sources(_sources_for(record, reviews, dets, floor, aid_of)):
             has_model = any(src.kind == "det" for src in cluster)
             xs = np.asarray([src.x for src in cluster], dtype=np.float64)

@@ -556,3 +556,13 @@ def test_points_key_maps_back(gpg_env, tmp_path):
     }
     images = {point["image"] for point in project["points"]}
     assert images == {f"images/{dotted['image']}.jpg"}
+
+
+def test_only_reviewers_who_reviewed_count():
+    """A double-assigned slice reviewed by one reviewer: that reviewer + model is agreed."""
+    s = _slice("s", ["ra", "rb"])
+    reviews = {"ra": {"s": _row("s", "ra", [Dot(10, 10, "turtle_surface")])}, "rb": {}}
+    dets = {"frame01": [[0, 0, 20, 20, 0.9]]}
+    points = build_points([s], reviews, dets, 0.3, lambda n: [0.5] * n)
+    # the only cluster is agreed, so it appears only as the single control
+    assert [p["status"] for p in points] == ["control"]
