@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import getpass
+import json
 import math
 import tempfile
 from collections import OrderedDict
@@ -602,9 +603,24 @@ def _ask_settings(parent, roots: list, reviewer: Optional[str] = None) -> Option
 _OPEN: dict = {}  # resolved project dir -> its review dialog (one session per review.jsonl)
 
 
+def _is_dot_project(project_dir: Path) -> bool:
+    path = Path(project_dir) / "project.json"
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    from symsorter.blind.dots import PROJECT_SCHEMA
+    return data.get("schema") == PROJECT_SCHEMA
+
+
 def open_slice_project_dialog(parent, project_dir: Optional[Path] = None,
-                              survey_roots: Optional[List[Path]] = None) -> Optional[SliceReviewDialog]:
-    """Open the Slice review window. ``survey_roots`` (e.g. from the command line) replace the
+                              survey_roots: Optional[List[Path]] = None) -> Optional[QDialog]:
+    """Open the Slice review window, or the dot review window when ``project.json``
+    is ``symsorter.dot_project/1``. ``survey_roots`` (e.g. from the command line) replace the
     project's saved roots and are saved; on a first open they prefill the settings dialog."""
     if project_dir is None:
         chosen = QFileDialog.getExistingDirectory(parent, "Open slice project")
@@ -618,6 +634,16 @@ def open_slice_project_dialog(parent, project_dir: Optional[Path] = None,
         existing.raise_()
         existing.activateWindow()
         return existing
+    if _is_dot_project(project_dir):
+        try:
+            from symsorter.ui.dot_review import DotReviewDialog
+            dlg = DotReviewDialog(project_dir, parent)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(parent, "Cannot open slice project", str(exc))
+            return None
+        _OPEN[key] = dlg
+        dlg.show()
+        return dlg
     try:
         local = load_local(project_dir)
         fresh = local is None
