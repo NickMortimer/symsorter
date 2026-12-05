@@ -60,7 +60,7 @@ from symsorter.blind.sampling import (
     stratum_weights,
     urandom_uniform,
 )
-from symsorter.review.pose import project
+from symsorter.review.pose import project, unproject
 
 _STRATA = ("M", "N", "R")
 _CAP_RULE = (
@@ -560,8 +560,10 @@ def _key_records(
                 "pi": cell.pi,
                 "score": cell.score,
             })
+    survey_of = {survey.index: survey for survey in surveys}
     for index, (cell, who, sid) in enumerate(zip(ordered, assignments, slice_ids)):
         x0, y0 = cell.look.window()
+        survey = survey_of[cell.survey_index]
         records.append({
             "kind": "slice",
             "slice": sid,
@@ -572,6 +574,9 @@ def _key_records(
             "cell": [int(cell.cell[0]), int(cell.cell[1])],
             "centre": [float(cell.look.u), float(cell.look.v)],
             "mark_ids": list(cell.mark_ids),
+            "marks": _marks_in_slice_px(
+                survey.animals, cell.cell, cell.look, survey.poses,
+            ),
             "stratum": cell.stratum,
             "order": index,
             "review_uuids": [review_of[name] for name in who],
@@ -629,6 +634,45 @@ def _effort(reviewers, per_reviewer, assignments) -> dict:
         "slice_reviews": unique + doubles,
         "per_reviewer": per,
     }
+
+
+def _marks_in_slice_px(animals, cell, look, poses) -> list[dict]:
+    """Turtle marks of this cell's animals, in slice pixels.
+
+    A mark on the look frame is copied directly. A mark on another frame is
+    projected to the ground and unprojected into the look frame, then the
+    window origin is subtracted. Marks outside the 752 window are kept.
+    """
+    x0, y0 = look.window()
+    look_pose = poses.get(look.frame)
+    cell_key = (int(cell[0]), int(cell[1]))
+    out: list[dict] = []
+    for animal in animals:
+        if animal.cell != cell_key:
+            continue
+        for mark in animal.marks:
+            if mark.frame == look.frame:
+                u, v = float(mark.u), float(mark.v)
+                on_look = True
+            else:
+                pose = poses.get(mark.frame)
+                if pose is None or look_pose is None:
+                    continue
+                try:
+                    east, north = project(pose, mark.u, mark.v)
+                    u, v = unproject(look_pose, east, north)
+                except ValueError:
+                    continue
+                u, v = float(u), float(v)
+                on_look = False
+            out.append({
+                "mark_id": mark.mark_id,
+                "label": mark.label,
+                "x": u - x0,
+                "y": v - y0,
+                "on_look": on_look,
+            })
+    return out
 
 
 def _mark_cells(animal, poses, side) -> list[list[int]]:

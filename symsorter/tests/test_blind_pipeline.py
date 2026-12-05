@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -18,11 +19,11 @@ from symsorter.blind.dots import DOT_CLASSES
 from symsorter.blind.exifpose import LocalFrame, flights, poses_from_exif
 from symsorter.blind.marks import read_labelme
 from symsorter.blind.output import sha256_file
-from symsorter.blind.pipeline import BlindOptions, run
+from symsorter.blind.pipeline import BlindOptions, _Cell, _Survey, _key_records, run
 from symsorter.cli import app
 from symsorter.review.contract import GOLDEN_SCHEMA, combined, save_embeddings
 from symsorter.review.pose import unproject
-from symsorter.tests.blind_fixtures import HEIGHT, WIDTH, make_survey
+from symsorter.tests.blind_fixtures import HEIGHT, WIDTH, make_survey, separated_turtles
 
 RECIPIENT = "blind-test@example.invalid"
 ENC = "test-enc"
@@ -616,6 +617,84 @@ def test_set_card_written(built, gpg_env):
     for path in projects:
         assert json.loads(path.read_text(encoding="utf-8"))["set_uuid"] == set_uuid
     assert (out / "README.md").is_file()
+
+
+def test_slice_record_has_marks_in_slice_px(tmp_path):
+    """A turtle seen in three frames lists three marks in slice pixels."""
+    turtle, _other = separated_turtles()
+    poses, wh, marks, _dets = make_survey(turtles=[turtle])
+    assert len(marks) == 3
+    assert len({mark.frame for mark in marks}) == 3
+    side = cell_side(poses)
+    animals = cluster_animals(marks, poses, flights(poses), side)
+    assert len(animals) == 1
+    animal = animals[0]
+    assert len(animal.marks) == 3
+    covered, _uncovered = build_cells(poses, wh, side)
+    assert animal.cell in covered
+    look = covered[animal.cell]
+    look_mark = next(mark for mark in animal.marks if mark.frame == look.frame)
+    x0, y0 = look.window()
+
+    survey = _Survey(
+        line="AU/SYNTH/FLIGHT",
+        index=1,
+        folder=tmp_path,
+        rows=[],
+        marks=list(marks),
+        frame=None,
+        offset=0.0,
+        offset_source="override",
+        fit_info={},
+        poses=poses,
+        side=side,
+        animals=animals,
+        covered=covered,
+    )
+    cell = _Cell(
+        survey_index=1,
+        survey_line=survey.line,
+        cell=animal.cell,
+        stratum="M",
+        look=look,
+        score=0.5,
+        turtles=1,
+        mark_ids=[mark.mark_id for mark in animal.marks],
+        image=tmp_path / "frame.jpg",
+    )
+    opts = BlindOptions(
+        surveys=tmp_path / "surveys.txt",
+        survey_roots=(tmp_path,),
+        dets_dir=tmp_path / "dets",
+        golden_root=tmp_path / "golden",
+        out=tmp_path / "out",
+        gpg_recipient=RECIPIENT,
+        predictor_card=tmp_path / "model.json",
+    )
+    records = _key_records(
+        opts, [survey], [], {"M": [cell], "N": [], "R": []}, [cell], [["a"]],
+        "set-1", {"a": "rev-a", "b": "rev-b"}, ["slice-1"], ["a", "b"],
+        {"M": 0.25, "N": 0.25, "R": 0.5}, 1, 0.25, [0.1], False, {},
+    )
+    slices = [rec for rec in records if rec["kind"] == "slice"]
+    assert len(slices) == 1
+    listed = slices[0]["marks"]
+    assert len(listed) == 3
+    assert {entry["mark_id"] for entry in listed} == {mark.mark_id for mark in animal.marks}
+    on_look = [entry for entry in listed if entry["on_look"]]
+    assert len(on_look) == 1
+    got = on_look[0]
+    assert set(got) == {"mark_id", "label", "x", "y", "on_look"}
+    assert got["mark_id"] == look_mark.mark_id
+    assert got["label"] == look_mark.label
+    assert got["x"] == pytest.approx(look_mark.u - x0)
+    assert got["y"] == pytest.approx(look_mark.v - y0)
+    for entry in listed:
+        assert set(entry) == {"mark_id", "label", "x", "y", "on_look"}
+        if entry["on_look"]:
+            continue
+        assert entry["on_look"] is False
+        assert math.hypot(entry["x"] - got["x"], entry["y"] - got["y"]) <= 2.0
 
 
 def test_failed_run_marks_failed_not_finished(world, gpg_env, tmp_path):
