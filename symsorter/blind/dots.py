@@ -43,6 +43,7 @@ class Dot:
 
 @dataclass(frozen=True)
 class DotProject:
+    set_uuid: str
     review_uuid: str
     reviewer: str
     slices: tuple[str, ...]
@@ -54,6 +55,7 @@ class DotProject:
 @dataclass(frozen=True)
 class DotRow:
     slice: str
+    set_uuid: str
     review_uuid: str
     reviewer: str
     time: str
@@ -64,6 +66,7 @@ class DotRow:
 def save_project(directory: Path, project: DotProject) -> None:
     payload = {
         "schema": PROJECT_SCHEMA,
+        "set_uuid": project.set_uuid,
         "review_uuid": project.review_uuid,
         "reviewer": project.reviewer,
         "slices": [
@@ -97,6 +100,7 @@ def load_project(directory: Path) -> DotProject:
                 raise ValueError(f"{path}: missing image")
             slices.append(entry["slice"])
         return DotProject(
+            set_uuid=data["set_uuid"],
             review_uuid=data["review_uuid"],
             reviewer=data["reviewer"],
             slices=tuple(slices),
@@ -114,6 +118,7 @@ def _row_dict(row: DotRow) -> dict:
     return {
         "schema": REVIEW_SCHEMA,
         "slice": row.slice,
+        "set_uuid": row.set_uuid,
         "review_uuid": row.review_uuid,
         "reviewer": row.reviewer,
         "time": row.time,
@@ -148,6 +153,7 @@ def _row_from(data: object, where: str) -> DotRow:
         dots = tuple(_dot_from(dot, where) for dot in data["dots"])
         return DotRow(
             slice=data["slice"],
+            set_uuid=data["set_uuid"],
             review_uuid=data["review_uuid"],
             reviewer=data["reviewer"],
             time=data["time"],
@@ -223,9 +229,10 @@ class DotState:
         if self._undo:
             self._dots = self._undo.pop()
 
-    def row(self, review_uuid: str, reviewer: str, seconds: float) -> DotRow:
+    def row(self, set_uuid: str, review_uuid: str, reviewer: str, seconds: float) -> DotRow:
         return DotRow(
             slice=self.slice,
+            set_uuid=set_uuid,
             review_uuid=review_uuid,
             reviewer=reviewer,
             time=datetime.now().astimezone().isoformat(timespec="seconds"),

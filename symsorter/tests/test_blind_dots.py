@@ -21,13 +21,15 @@ from symsorter.blind.dots import (
 
 
 def test_project_round_trip_exact_keys(tmp_path):
-    p = DotProject("rev-1", "ada", ("aaa", "bbb"))
+    p = DotProject("set-1", "rev-1", "ada", ("aaa", "bbb"))
+    assert p.set_uuid == "set-1"
     assert (p.slice_px, p.margin_px, p.classes) == (624, 64, DOT_CLASSES)
     assert tuple(KEYS[k] for k in ("1", "2", "3", "4", "5", "6", "U")) == DOT_CLASSES
     save_project(tmp_path, p)
     raw = json.loads((tmp_path / "project.json").read_text(encoding="utf-8"))
     assert set(raw) == {
         "schema",
+        "set_uuid",
         "review_uuid",
         "reviewer",
         "slices",
@@ -35,6 +37,7 @@ def test_project_round_trip_exact_keys(tmp_path):
         "margin_px",
         "classes",
     }
+    assert raw["set_uuid"] == "set-1"
     assert raw["schema"] == PROJECT_SCHEMA
     assert raw["slices"] == [
         {"slice": "aaa", "image": "images/aaa.jpg"},
@@ -46,7 +49,7 @@ def test_project_round_trip_exact_keys(tmp_path):
 
 
 def test_wrong_schema_raises(tmp_path):
-    save_project(tmp_path, DotProject("rev-1", "ada", ("aaa",)))
+    save_project(tmp_path, DotProject("set-1", "rev-1", "ada", ("aaa",)))
     path = tmp_path / "project.json"
     raw = json.loads(path.read_text(encoding="utf-8"))
     raw["schema"] = "marine_count.slice_project/1"
@@ -56,7 +59,7 @@ def test_wrong_schema_raises(tmp_path):
 
 
 def test_missing_image_raises(tmp_path):
-    save_project(tmp_path, DotProject("rev-1", "ada", ("aaa",)))
+    save_project(tmp_path, DotProject("set-1", "rev-1", "ada", ("aaa",)))
     path = tmp_path / "project.json"
     raw = json.loads(path.read_text(encoding="utf-8"))
     raw["slices"] = [{"slice": "aaa"}]
@@ -65,16 +68,35 @@ def test_missing_image_raises(tmp_path):
         load_project(tmp_path)
 
 
+def test_project_missing_set_uuid_raises(tmp_path):
+    (tmp_path / "project.json").write_text(
+        json.dumps(
+            {
+                "schema": PROJECT_SCHEMA,
+                "review_uuid": "rev-1",
+                "reviewer": "ada",
+                "slices": [{"slice": "aaa", "image": "images/aaa.jpg"}],
+                "slice_px": 624,
+                "margin_px": 64,
+                "classes": list(DOT_CLASSES),
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="set_uuid"):
+        load_project(tmp_path)
+
+
 def test_append_load_last_wins(tmp_path):
     path = tmp_path / "review.jsonl"
     assert load_rows(path) == {}
     st = DotState("s1")
     st.click(1, 2)
-    first = st.row("rev", "ada", 3.0)
+    first = st.row("set-1", "rev", "ada", 3.0)
     append_row(path, first)
     st.click(40, 50)
-    second = st.row("rev", "ada", 8.0)
-    other = DotRow("s2", "rev", "ada", "2026-12-05T18:00:00+08:00", (), 1.0)
+    second = st.row("set-1", "rev", "ada", 8.0)
+    other = DotRow("s2", "set-1", "rev", "ada", "2026-12-05T18:00:00+08:00", (), 1.0)
     append_row(path, other)
     append_row(path, second)
     assert load_rows(path) == {"s1": second, "s2": other}
@@ -85,12 +107,15 @@ def test_append_load_last_wins(tmp_path):
     assert set(raw) == {
         "schema",
         "slice",
+        "set_uuid",
         "review_uuid",
         "reviewer",
         "time",
         "dots",
         "seconds",
     }
+    assert raw["set_uuid"] == "set-1"
+    assert second.set_uuid == "set-1"
     assert raw["dots"] == [
         {"x": 1.0, "y": 2.0, "class": "turtle_surface"},
         {"x": 40.0, "y": 50.0, "class": "turtle_surface"},
@@ -105,6 +130,7 @@ def test_bad_class_raises(tmp_path):
             {
                 "schema": REVIEW_SCHEMA,
                 "slice": "s1",
+                "set_uuid": "set-1",
                 "review_uuid": "rev",
                 "reviewer": "ada",
                 "time": "2026-12-05T18:00:00+08:00",
@@ -119,17 +145,38 @@ def test_bad_class_raises(tmp_path):
         load_rows(path)
 
 
+def test_row_missing_set_uuid_raises(tmp_path):
+    path = tmp_path / "review.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": REVIEW_SCHEMA,
+                "slice": "s1",
+                "review_uuid": "rev",
+                "reviewer": "ada",
+                "time": "2026-12-05T18:00:00+08:00",
+                "dots": [],
+                "seconds": 1.0,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="set_uuid"):
+        load_rows(path)
+
+
 def test_first_not_done():
-    p = DotProject("rev", "ada", ("s1", "s2", "s3"))
+    p = DotProject("set-1", "rev", "ada", ("s1", "s2", "s3"))
     assert first_not_done(p, {}) == 0
-    done = DotRow("s2", "rev", "ada", "t", (), 1.0)
+    done = DotRow("s2", "set-1", "rev", "ada", "t", (), 1.0)
     assert first_not_done(p, {"s2": done}) == 0
     rows = {
-        "s1": DotRow("s1", "rev", "ada", "t", (), 1.0),
+        "s1": DotRow("s1", "set-1", "rev", "ada", "t", (), 1.0),
         "s2": done,
     }
     assert first_not_done(p, rows) == 2
-    rows["s3"] = DotRow("s3", "rev", "ada", "t", (Dot(1, 2, "ray"),), 2.0)
+    rows["s3"] = DotRow("s3", "set-1", "rev", "ada", "t", (Dot(1, 2, "ray"),), 2.0)
     assert first_not_done(p, rows) is None
 
 
