@@ -152,7 +152,7 @@ def test_done_appends_row_and_advances(qapp, tmp_path):
     assert (row.dots[0].x, row.dots[0].y) == pytest.approx(
         (mapped.x(), mapped.y()), abs=0.01
     )
-    assert dlg.status_label.text() == _status(2, 3)
+    assert dlg.status_label.text() == _status(2, 3, "dugong")  # class carries over
 
 
 def test_done_autorepeat_does_not_skip(qapp, tmp_path):
@@ -532,3 +532,15 @@ def test_swatch_shows_previous_class(qapp, tmp_path):
     QTest.keyClick(dlg, Qt.Key_4)
     assert dlg.ref_cell.previous == "dugong"
     assert dlg.ref_cell.lines == ("ray", "4")
+
+
+def test_class_and_previous_carry_to_next_slice(qapp, tmp_path):
+    """Like the review brush: the chosen class (and X's previous) survive D."""
+    _project(tmp_path, n=2)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyClick(dlg, Qt.Key_2)
+    QTest.keyClick(dlg, Qt.Key_D)
+    assert dlg.status_label.text() == _status(2, 2, "turtle_deep")
+    assert dlg.ref_cell.lines == ("turtle_deep", "2")
+    QTest.keyClick(dlg, Qt.Key_X)
+    assert dlg.ref_cell.lines == ("turtle_surface", "1")

@@ -564,7 +564,8 @@ class DotReviewDialog(QDialog):
 
     def _open_at(self, index: int | None) -> None:
         self._close_popup()
-        self._previous = None
+        # The class and the previous class carry over between slices, like the review brush.
+        carried = self._state.cls if self._state is not None else None
         if index is None:
             self._state = None
             self._index = None
@@ -575,6 +576,8 @@ class DotReviewDialog(QDialog):
         sid = self.project.slices[index]
         self._index = index
         self._state = DotState(sid)
+        if carried is not None:
+            self._state.cls = carried
         self._t0 = time.monotonic()
         image = _load_rgb(self.project_dir / "images" / f"{sid}.jpg")
         self.view.set_slice(image, self.project.margin_px, self.project.slice_px, ())
