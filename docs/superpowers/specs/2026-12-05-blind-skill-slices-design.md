@@ -256,8 +256,11 @@ How it is shown (*Claude's call*, agreed by Nick):
 Answers: turtle surface, turtle deep, other animal (class), not an animal, can't tell. "Can't tell" is
 reported both ways (as turtle and as not). **Nick adjudicates** (2026-12-05): he is the most experienced
 eye, and he is not blind anyway (he runs the slicer, holds the key and chose the model), so he is not one of
-the four reviewers. A second person adjudicates a random ~100 of the same points; their agreement with Nick
-(per class, deep and surface separately) is reported as the reference's own uncertainty. Rows go to `adjudication.jsonl` (schema
+the four reviewers. The four blind reviewers then adjudicate a random ~100 of the same points between them
+(about 25 each), **only after their own blind list is complete and synced** (the tool checks), and **never
+points from slices they reviewed**; agreement with Nick (per class, deep and surface separately) is reported as the reference's own
+uncertainty. Having seen model detections, they are not fully blind for any later extension of the set;
+prefer fresh reviewers for extra rounds, or report it. Rows go to `adjudication.jsonl` (schema
 `symsorter.adjudication/1`) with set uuid, point id, answer and time. The adjudicated truth becomes the
 reference for precision, and the model joins the reviewers as an observer in the capture–recapture.
 
