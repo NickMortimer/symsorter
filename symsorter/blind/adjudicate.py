@@ -19,8 +19,11 @@ from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import pdist
 
 from symsorter.blind.adjudication_files import (
+    ANSWERS,
     AdjPoint,
     AdjProject,
+    load_adj_project,
+    load_adj_rows,
     read_gpg_jsonl,
     save_adj_project,
 )
@@ -30,6 +33,9 @@ from symsorter.blind.output import WINDOW_PX, KeyWriter, check_recipient
 POINTS_SCHEMA = "symsorter.adjudication_points/1"
 _CLUSTER_RADIUS = 25.0
 _BOX_GROW = 8.0
+_CLASS_NAMES = list(dict.fromkeys(ANSWERS.values()))
+_ANIMAL = {name for name in _CLASS_NAMES if name not in ("not_animal", "cant_tell")}
+_TURTLE = {"turtle_surface", "turtle_deep"}
 
 
 @dataclass(frozen=True)
@@ -439,14 +445,17 @@ def write_judge_folder(
     save_adj_project(out, project)
     with KeyWriter(out / "points_key.jsonl.gpg", recipient) as writer:
         for point in points:
-            writer.write({
+            record = {
                 "schema": POINTS_SCHEMA,
                 "point": point["point"],
                 "slice": point["slice"],
                 "status": point["status"],
                 "members": point["members"],
                 "image": image_of[str(point["slice"])],
-            })
+            }
+            if point.get("parent"):
+                record["parent"] = str(point["parent"])
+            writer.write(record)
     report = counts(points, slices, reviews)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return project
@@ -532,3 +541,148 @@ def build_adjudication(
         out, Path(set_dir), points, set_uuid, judge, recipient, slices, reviews,
     )
     return counts(points, slices, reviews)
+
+
+def _select_subset(
+    rows: list[dict],
+    reviewer_slices: set[str],
+    n: int,
+    uniform: Callable[[int], list[float]],
+) -> list[dict]:
+    """Disputed points on slices this reviewer did not have. n of them, by uniform draw."""
+    eligible = [
+        row for row in rows
+        if row.get("status") == "disputed" and str(row.get("slice")) not in reviewer_slices
+    ]
+    if n < 0:
+        raise ValueError("n must be non-negative")
+    if n > len(eligible):
+        raise ValueError("not enough disputed points")
+    draw = _draw(uniform, len(eligible))
+    order = sorted(range(len(eligible)), key=lambda index: (draw[index], index))
+    return [eligible[index] for index in order[:n]]
+
+
+def build_subset(
+    adjudication_dir: Path,
+    set_dir: Path,
+    reviewer_dir: Path,
+    n: int,
+    judge: str,
+    out: Path,
+    recipient: str,
+    uniform: Callable[[int], list[float]] | None = None,
+) -> AdjProject:
+    """Hand a reviewer n disputed points from slices outside their own list.
+
+    Refuses, writing nothing, when review.jsonl does not cover every slice in
+    the reviewer folder. The subset folder uses fresh point and image ids; its
+    points key maps each point back to the parent adjudication point id.
+    """
+    reviewer_dir = Path(reviewer_dir)
+    review = load_project(reviewer_dir)
+    reviewed = load_rows(reviewer_dir / "review.jsonl")
+    if any(slice_id not in reviewed for slice_id in review.slices):
+        raise ValueError("review is incomplete")
+    check_recipient(recipient)
+    out = Path(out)
+    if out.exists():
+        raise ValueError("output directory already exists")
+    parent = load_adj_project(adjudication_dir)
+    key_rows = read_gpg_jsonl(Path(adjudication_dir) / "points_key.jsonl.gpg")
+    position = {point.point: (point.x, point.y) for point in parent.points}
+    draw = _urandom_uniform if uniform is None else uniform
+    chosen = _select_subset(key_rows, set(review.slices), int(n), draw)
+    points = []
+    for row in chosen:
+        parent_id = str(row["point"])
+        try:
+            x, y = position[parent_id]
+        except KeyError as exc:
+            raise ValueError("points key does not match the project") from exc
+        points.append({
+            "point": str(uuid.uuid4()),
+            "parent": parent_id,
+            "slice": row["slice"],
+            "x": x,
+            "y": y,
+            "status": row["status"],
+            "members": row["members"],
+        })
+    return write_judge_folder(
+        out, Path(set_dir), points, parent.set_uuid, str(judge), recipient,
+    )
+
+
+def _indicator(left: str, right: str, names: set[str]) -> bool:
+    return (left in names) == (right in names)
+
+
+def _rate(pairs: list[tuple[str, str]], pred: Callable[[str, str], bool]) -> float | None:
+    if not pairs:
+        return None
+    return sum(1 for left, right in pairs if pred(left, right)) / len(pairs)
+
+
+def agreement_report(adjudication_dir: Path, subset_dirs: list[Path]) -> dict:
+    """Compare each subset judge with Nick and write agreement.json (counts only).
+
+    Pooled turtle treats surface and deep as the same class. Deep and surface
+    are also scored on their own. Nick's control consistency is the share of
+    control points he answered as an animal class.
+    """
+    adjudication_dir = Path(adjudication_dir)
+    nick = load_adj_rows(adjudication_dir / "adjudication.jsonl")
+    key_rows = read_gpg_jsonl(adjudication_dir / "points_key.jsonl.gpg")
+    control_ids = [str(row["point"]) for row in key_rows if row.get("status") == "control"]
+    animal = sum(
+        1 for point_id in control_ids
+        if point_id in nick and nick[point_id].answer in _ANIMAL
+    )
+    total = len(control_ids)
+    subsets = []
+    for subset_dir in subset_dirs:
+        subset_dir = Path(subset_dir)
+        project = load_adj_project(subset_dir)
+        rows = load_adj_rows(subset_dir / "adjudication.jsonl")
+        parent_of = {
+            str(row["point"]): str(row.get("parent", row["point"]))
+            for row in read_gpg_jsonl(subset_dir / "points_key.jsonl.gpg")
+        }
+        pairs: list[tuple[str, str]] = []
+        for point in project.points:
+            sub_row = rows.get(point.point)
+            if sub_row is None:
+                continue
+            nick_row = nick.get(parent_of.get(point.point, point.point))
+            if nick_row is None:
+                continue
+            pairs.append((nick_row.answer, sub_row.answer))
+        subsets.append({
+            "judge": project.judge,
+            "n": len(pairs),
+            "agreement": _rate(pairs, lambda left, right: left == right),
+            "by_class": {
+                name: _rate(pairs, lambda left, right, name=name: _indicator(left, right, {name}))
+                for name in _CLASS_NAMES
+            },
+            "turtle_pooled": _rate(pairs, lambda left, right: _indicator(left, right, _TURTLE)),
+            "turtle_deep": _rate(
+                pairs, lambda left, right: _indicator(left, right, {"turtle_deep"}),
+            ),
+            "turtle_surface": _rate(
+                pairs, lambda left, right: _indicator(left, right, {"turtle_surface"}),
+            ),
+        })
+    report = {
+        "controls": {
+            "animal": animal,
+            "total": total,
+            "consistency": (animal / total) if total else None,
+        },
+        "subsets": subsets,
+    }
+    (adjudication_dir / "agreement.json").write_text(
+        json.dumps(report, indent=2) + "\n", encoding="utf-8",
+    )
+    return report
