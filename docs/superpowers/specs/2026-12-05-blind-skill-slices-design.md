@@ -238,6 +238,27 @@ rounds. That is already in the review window and is not part of this design.
   reviewer, time, dots [{x, y, class}] in slice pixels, and seconds on the slice.
 - **Sync.** Laptop sync is the same as for slice projects.
 
+### 7a. Adjudication (Nick 2026-12-05; built with the analysis)
+
+Blind review alone would count real turtles that every human missed as model false alarms. After the blind
+review, an **adjudicator** judges each disputed point:
+- detections of the scored model (at its threshold) that no reviewer dotted;
+- dots made by only one reviewer of a double-reviewed slice;
+- single-reviewed dots the scored model did not find;
+- **controls:** about 10% extra points that both reviewers agreed on, to measure the adjudicator's own
+  consistency.
+
+How it is shown (*Claude's call*, agreed by Nick):
+- the whole 752 px slice, a ring on the one point being judged, zoom allowed;
+- no boxes, no other dots, no scores, and **not who made the point** (model or reviewer);
+- points shuffled across slices.
+
+Answers: turtle surface, turtle deep, other animal (class), not an animal, can't tell. "Can't tell" is
+reported both ways (as turtle and as not). The adjudicator should not be one of the four reviewers; if a
+reviewer must adjudicate, their own dots go to someone else. Rows go to `adjudication.jsonl` (schema
+`symsorter.adjudication/1`) with set uuid, point id, answer and time. The adjudicated truth becomes the
+reference for precision, and the model joins the reviewers as an observer in the capture–recapture.
+
 ### 7. Analysis (separate plan; recorded here so the design is complete)
 
 - **Matching.**
