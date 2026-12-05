@@ -40,6 +40,8 @@ _CLASS_COLOR = {
     "shark": QColor("#4d4d4d"),
     "other_animal": QColor("#ff7f0e"),
     "unsure": QColor("#d4a017"),
+    "not_animal": QColor("#7f7f7f"),
+    "cant_tell": QColor("#d4a017"),
 }
 _DOT_RADIUS = 7.0
 _RING_WIDTH = 2
@@ -190,9 +192,13 @@ class _ClassTile(QFrame):
 
 class _RefPopup(QFrame):
     """One thumb per class, in key order. A tile selects that class and closes; Esc or a
-    click outside closes."""
+    click outside closes.
 
-    def __init__(self, window: "DotReviewDialog"):
+    ``entries`` and ``on_pick`` let the adjudication window reuse this popup for its
+    eight answers. The defaults are the dot reviewer's classes.
+    """
+
+    def __init__(self, window, entries=None, on_pick=None):
         super().__init__(window, Qt.Popup)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self._window = window
@@ -207,11 +213,19 @@ class _RefPopup(QFrame):
         row = QHBoxLayout()
         row.setSpacing(6)
         self.tiles: list[_ClassTile] = []
-        current = window._state.cls if window._state is not None else None
-        for key, name in KEYS.items():
+        items = list(KEYS.items()) if entries is None else list(entries)
+        if on_pick is None:
+            state = window._state
+            current = state.cls if state is not None else None
+            choose = window._pick_class
+        else:
+            current = getattr(window, "_current_answer", None)
+            choose = on_pick
+        for key, name in items:
             tile = _ClassTile(
-                key, name, _CLASS_COLOR[name], window._thumbs.get(name),
-                lambda key=key: window._pick_class(key),
+                key, name, _CLASS_COLOR.get(name, QColor("#888888")),
+                window._thumbs.get(name),
+                lambda key=key, choose=choose: choose(key),
             )
             tile.set_current(name == current)
             self.tiles.append(tile)
@@ -257,6 +271,7 @@ class _SliceView(QWidget):
         self._custom = False
         self._panning = False
         self._pan_last: QPoint | None = None
+        self._show_cell = True
 
     def set_slice(
         self, image: QImage, margin: int, cell: int, dots: tuple[Dot, ...]
@@ -399,9 +414,15 @@ class _SliceView(QWidget):
             self._image.height() * self._zoom,
         )
         painter.drawImage(target, self._image)
-        self._draw_cell(painter)
+        if self._show_cell:
+            self._draw_cell(painter)
         for dot in self._dots:
             self._draw_dot(painter, dot)
+        self._draw_extra(painter)
+
+    def _draw_extra(self, painter: QPainter) -> None:
+        """Overlay for a subclass. The dot viewer draws nothing else."""
+        return
 
     def _draw_cell(self, painter: QPainter) -> None:
         origin = self._widget_point(self._margin, self._margin)
