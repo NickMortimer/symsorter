@@ -454,18 +454,14 @@ logic (no sort switch, no seeds, no reject brush, no C key).
 - **Reference cell** (top-left of the dot window, beside the slice): the current class's first golden thumb, the
   class name and key letter, the marker colour as the brush band (`_draw_band` style), and the previous class as
   a small swatch (`_draw_swatch` style). A class without a thumb shows its marker colour.
-- **Click the cell → reference popup** (`Qt.Popup`, same dark style): one row per dot class in key order 1–6, U;
-  each row shows **every** legend thumb of that class at 96 px, with the class name and key letter under the row's
-  first thumb. Clicking any thumb (or a class's plain tile) selects that class and closes; Esc or a click outside
-  closes.
+- **Click the cell → reference popup** (`Qt.Popup`, same dark style): **one thumb per class** (Nick: "we only
+  need one thumbnail per class"), 7 tiles in key order 1–6, U, each a 96 px thumb with the class name and key
+  letter underneath. Clicking a tile selects that class and closes; Esc or a click outside closes.
 - **X** swaps the current and previous class (as the review's "toggle the last two animals"). Keys 1–6, U still
   select directly; every selection updates the cell and the swatch.
-- **Legend files:** `build_legend` now writes all items of the source version per class:
-  `legend/<class>_<k>.jpg` (k = 1…n, manifest order, sealed-excluded items skipped). `project.json` `"legend"`
-  becomes `{class: ["legend/<class>_1.jpg", ...]}` (empty list when none); `load_project` accepts the 8b form and
-  a missing key (old projects still open). Update the leak test's file-name rule to `<class>_<k>.jpg`.
-- **Tests:** cell shows the current class name and letter; clicking the cell opens a popup with 7 rows in key
-  order and the right thumb counts; clicking a ray thumb selects ray and closes; Esc closes without change; X
+- **Legend files:** unchanged from 8b — one `legend/<class>.jpg` per class (or null).
+- **Tests:** cell shows the current class name and letter; clicking the cell opens a popup with 7 tiles in key
+  order (thumb or plain tile, name, letter); clicking the ray tile selects ray and closes; Esc closes without change; X
   swaps current/previous and back; key 3 then X then X → dugong; swatch shows the previous class.
 
 **Human GUI check (Nick):** compare side by side with the review window's reference cell and popup.
