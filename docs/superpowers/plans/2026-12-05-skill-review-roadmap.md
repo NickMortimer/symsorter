@@ -68,8 +68,7 @@ The critical path is 0 → 1 → (2) → 4 → 5 → 6 → 7. Stage 3 runs along
 
 ## Still open
 
-- The four reviewers' names: four people other than Nick (Nick adjudicates, 2026-12-05).
-- The second adjudicator for the ~100-point agreement check. (the CLI takes `--reviewers a,b,c,d`).
+- The four reviewers' names (the CLI takes `--reviewers a,b,c,d`): four people other than Nick (Nick adjudicates, 2026-12-05).
 - Stage 2's outcome, and with it whether build task 9 exists.
 - The analysis plan (stage 8), written once the set exists.
 - A board NOTE to marine_objects before the new schemas are pushed (Claude), and a later one when stage 11
