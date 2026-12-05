@@ -679,6 +679,79 @@ def adjudication_build(
         typer.echo(f"pattern {name} {count}")
 
 
+def _echo_blind_error(command: str, exc: BaseException) -> None:
+    message = str(exc)
+    if "/" in message or "\\" in message:
+        typer.echo(f"{command}: {type(exc).__name__}", err=True)
+    else:
+        typer.echo(f"{command}: {type(exc).__name__}: {message}", err=True)
+
+
+@app.command(name="adjudication-subset")
+def adjudication_subset(
+    adjudication: Path = typer.Option(..., "--adjudication", help="Parent adjudication directory"),
+    set_dir: Path = typer.Option(..., "--set", help="Blind set directory (slice images)"),
+    reviewer_dir: Path = typer.Option(..., "--reviewer-dir", help="Reviewer folder to draw a subset for"),
+    n: int = typer.Option(25, "--n", help="How many disputed points to draw"),
+    judge: str = typer.Option(..., "--judge", help="Name recorded on the subset"),
+    out: Path = typer.Option(..., "--out", help="New adjudication directory; must not already exist"),
+    gpg_recipient: str = typer.Option(..., "--gpg-recipient", help="gpg key id for the points key"),
+):
+    """Draw a source-blind subset for one reviewer. Prints the point count only."""
+    from .blind.adjudicate import build_subset
+    try:
+        project = build_subset(
+            adjudication, set_dir, reviewer_dir, n, judge, out, gpg_recipient,
+        )
+    except Exception as exc:
+        _echo_blind_error("adjudication-subset", exc)
+        raise typer.Exit(1)
+    typer.echo(f"points {len(project.points)}")
+
+
+@app.command(name="adjudication-agreement")
+def adjudication_agreement(
+    adjudication: Path = typer.Option(..., "--adjudication", help="Nick's adjudication directory"),
+    subset: List[Path] = typer.Option(..., "--subset", help="Reviewer subset directory (repeatable)"),
+    gpg_recipient_home: Optional[Path] = typer.Option(
+        None,
+        "--gpg-recipient-home",
+        help="GNUPGHOME used to decrypt points keys",
+    ),
+):
+    """Compare subset answers with Nick. Prints counts and writes agreement.json."""
+    import os
+    from .blind.adjudicate import agreement_report
+    previous = os.environ.get("GNUPGHOME")
+    if gpg_recipient_home is not None:
+        os.environ["GNUPGHOME"] = str(gpg_recipient_home)
+    try:
+        try:
+            report = agreement_report(adjudication, list(subset))
+        except Exception as exc:
+            _echo_blind_error("adjudication-agreement", exc)
+            raise typer.Exit(1)
+    finally:
+        if gpg_recipient_home is not None:
+            if previous is None:
+                os.environ.pop("GNUPGHOME", None)
+            else:
+                os.environ["GNUPGHOME"] = previous
+    controls = report["controls"]
+    typer.echo(
+        f"controls animal {controls['animal']} total {controls['total']} "
+        f"consistency {controls['consistency']}"
+    )
+    for block in report["subsets"]:
+        typer.echo(
+            f"judge {block['judge']} n {block['n']} "
+            f"agreement {block['agreement']} pooled {block['turtle_pooled']} "
+            f"deep {block['turtle_deep']} surface {block['turtle_surface']}"
+        )
+        for name, value in block["by_class"].items():
+            typer.echo(f"class {name} {value}")
+
+
 @app.command(name="review-simulate")
 def review_simulate(
     flight_dir: Path = typer.Argument(..., help="Built flight folder (candidates.json, embeddings.npz)"),
