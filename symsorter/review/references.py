@@ -14,6 +14,7 @@ from symsorter.review.golden import load_golden
 DEFAULT_SCORE_WEIGHT = 0.8
 AUTO_K = 50
 TURTLE_CLASS = "turtle"
+REJECT_CLASS = "reject"  # reserved golden class: its references rank, a click marks reject
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,12 @@ class Reference:
 def is_turtle(ref: Reference) -> bool:
     """The one definition of "turtle": a reference of the golden class ``turtle`` (any label)."""
     return ref.cls == TURTLE_CLASS
+
+
+def is_reject(ref: Reference) -> bool:
+    """A reference of the reserved golden class ``reject``: sorts like a class, but what it
+    stamps is a reject mark, never a label."""
+    return ref.cls == REJECT_CLASS
 
 
 def label_is_turtle(label: Optional[str], turtle_labels: Collection[str],
@@ -76,6 +83,10 @@ def load_references(golden_root: Path, versions: Optional[Dict[str, str]] = None
         cls = cls_dir.name
         vdir = cls_dir / versions[cls] if cls in versions else _versions(cls_dir)[-1]
         g = load_golden(vdir)
+        for label in g.labels:  # "reject" is the reject class's label and no one else's
+            if (cls == REJECT_CLASS) != (label == REJECT_CLASS):
+                raise ValueError(f"golden class {cls!r} has an item labelled {label!r}: the "
+                                 f"label {REJECT_CLASS!r} belongs to class {REJECT_CLASS!r} only")
         used[cls] = vdir.name
         weight = DEFAULT_SCORE_WEIGHT if g.score_weight is None else g.score_weight
         for i, gid in enumerate(g.ids):

@@ -5,7 +5,7 @@ import pytest
 
 from symsorter.review.contract import ContractError
 from symsorter.review.golden import load_golden
-from symsorter.review.references import Reference, load_references, resolve_range
+from symsorter.review.references import Reference, is_reject, load_references, resolve_range
 from symsorter.tests.review_fixtures import make_lib, unit
 
 
@@ -111,3 +111,26 @@ def test_real_golden_v3_sorts():
     assert load_golden(root / "waves" / "v3").sort == "look"
     assert load_golden(root / "turtle" / "v3").sort == "high"
     assert all(r is None for r in load_golden(root / "waves" / "v3").score_ranges)
+
+
+# --- the reserved class "reject" ------------------------------------------------------------
+
+def test_reject_class_loads_with_label_reject(tmp_path):
+    make_lib(tmp_path, "turtle", "v1", items=[{"label": "turtle_deep"}], seed=1)
+    make_lib(tmp_path, "reject", "v1", items=[{}, {}], seed=2)
+    refs, used = load_references(tmp_path / "golden")
+    rej = [r for r in refs if is_reject(r)]
+    assert [r.label for r in rej] == ["reject", "reject"] and used["reject"] == "v1"
+    assert refs[0].label == "turtle_deep"
+
+
+def test_reject_label_outside_reject_class_is_refused(tmp_path):
+    make_lib(tmp_path, "waves", "v1", items=[{"label": "reject"}], seed=1)
+    with pytest.raises(ValueError, match="reject"):
+        load_references(tmp_path / "golden")
+
+
+def test_other_label_inside_reject_class_is_refused(tmp_path):
+    make_lib(tmp_path, "reject", "v1", items=[{"label": "waves"}], seed=1)
+    with pytest.raises(ValueError, match="reject"):
+        load_references(tmp_path / "golden")
