@@ -353,6 +353,27 @@ T6 (outputs) needs T5. T7 (pipeline + CLI) needs T1–T6. T8 (dot viewer) needs 
   `~/proj/train/2026-12-01-thumbboxes/lake_dets.jsonl` (symlink as `<flight>.jsonl` in a scratch dets dir),
   `--out` in the scratch folder. Report counts and timing; write a contact sheet of 40 excluded looks to the
   scratch folder for the team lead to inspect.
+**Lead notes for Task 7 (2026-12-05, after reviewing T1–T6 as built):**
+- `poses_from_exif` returns `(poses, dropped, sources)`; count `sources` values ("dewarp"/"nominal") per survey in
+  the key's survey record and in the report (counts only).
+- **DewarpFlag guard (modify `symsorter/blind/exifpose.py` + its test):** request EXIF `DewarpFlag` too; use the
+  DewarpData k1–k3 only when `DewarpFlag` is 0 or absent. When it is 1 (image already dewarped in camera), keep
+  DewarpData fx/fy/cx/cy but set k = 0. Test both cases.
+- `DotState.row(set_uuid, review_uuid, reviewer, seconds)`; `load_project` checks images exist, so write images
+  before any test loads a project.
+- **Failed run must not look finished:** write `report.json` and `set.json` last. If anything raises after
+  `--out` is created, write `<out>/FAILED` (one line: the exception type only, no paths) before re-raising.
+  Test: an encoder that raises mid-run → `FAILED` exists, `report.json` and `set.json` do not.
+- `write_set_card` refuses any key containing "survey" and any string containing `/`: use `n_flights`, not
+  `n_surveys`; refer to the predictor by card sha256 and name, never by path.
+- `cells.build_cells` takes ~2 min per LAKE-size survey; print per-survey progress as `survey k/K` (no names).
+- LAKE smoke: use the frozen detector, not thumbboxes. Card:
+  `~/proj/models/frozen/r03c-266be6b17ab8/model.json`; dets: `~/proj/train/2026-12-03-r03c/lake_dets_c.jsonl`
+  symlinked as `<flight>.jsonl` in a scratch dets dir, plus a scratch `manifest.json` you write for it
+  (card_sha256 = sha256 of model.json, weights_sha256 from the card, thr 0.3, script
+  `2026-12-01-ablation/predict_fast.py`, script_commit "unknown", flights from the dets file). Golden root: ask
+  nothing — find the reject golden kinds T4 uses in `symsorter/blind/` and its tests; if a needed path is not
+  discoverable, say so in the report and skip exclusion for the smoke run.
 - [ ] **Step 6: Commit** `feat(blind): blind-slices pipeline and CLI`
 
 ### Task 8: Dot review window
