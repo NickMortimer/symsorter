@@ -40,10 +40,11 @@ class Source:
     y: float
     score: float | None
     box: tuple | None
+    mark_ids: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
         box = None if self.box is None else [float(value) for value in self.box]
-        return {
+        data = {
             "kind": self.kind,
             "ref": self.ref,
             "x": float(self.x),
@@ -51,6 +52,9 @@ class Source:
             "score": None if self.score is None else float(self.score),
             "box": box,
         }
+        if self.kind == "mark":
+            data["mark_ids"] = [str(mark_id) for mark_id in self.mark_ids]
+        return data
 
 
 class _Union:
@@ -192,7 +196,84 @@ def _det_sources(record: dict, dets: dict[str, list], floor: float) -> list[Sour
     return found
 
 
-def _sources_for(record: dict, reviews: dict[str, dict[str, DotRow]], dets: dict[str, list], floor: float) -> list[Source]:
+def _slice_reviewed(record: dict, reviews: dict[str, dict[str, DotRow]]) -> bool:
+    """True when at least one assigned reviewer has a row for this slice."""
+    slice_id = str(record.get("slice") or "")
+    for review_uuid in record.get("review_uuids") or []:
+        rows = reviews.get(str(review_uuid))
+        if rows and slice_id in rows:
+            return True
+    return False
+
+
+def _aid_by_mark(animals: list[dict] | None) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for animal in animals or []:
+        aid = animal.get("aid")
+        if aid is None or aid == "":
+            continue
+        aid_text = str(aid)
+        for mark in animal.get("marks") or []:
+            if not isinstance(mark, dict):
+                continue
+            mark_id = mark.get("mark_id")
+            if mark_id is None or mark_id == "":
+                continue
+            found.setdefault(str(mark_id), aid_text)
+    return found
+
+
+def _one_mark_source(ref: str, marks: list[dict]) -> Source | None:
+    """One mark source: the on-look position, otherwise the median. Dropped outside the window."""
+    on_look = next((mark for mark in marks if mark.get("on_look")), None)
+    if on_look is None:
+        xs = np.asarray([float(mark["x"]) for mark in marks], dtype=np.float64)
+        ys = np.asarray([float(mark["y"]) for mark in marks], dtype=np.float64)
+        x, y = float(np.median(xs)), float(np.median(ys))
+    else:
+        x, y = float(on_look["x"]), float(on_look["y"])
+    if not _in_slice(x, y):
+        return None
+    mark_ids = tuple(
+        str(mark["mark_id"]) for mark in marks if mark.get("mark_id") not in (None, "")
+    )
+    return Source("mark", ref, x, y, None, None, mark_ids)
+
+
+def _mark_sources(record: dict, aid_of: dict[str, str]) -> list[Source]:
+    """Group this slice's marks by animal. One source per animal; ref is the aid."""
+    groups: dict[tuple, tuple[str, list]] = {}
+    order: list[tuple] = []
+    for index, mark in enumerate(record.get("marks") or []):
+        mark_id = str(mark.get("mark_id") or "")
+        aid = aid_of.get(mark_id) if mark_id else None
+        if aid is not None:
+            key = ("aid", aid)
+            ref = aid
+        else:
+            key = ("mark", index)
+            ref = mark_id
+        bucket = groups.get(key)
+        if bucket is None:
+            bucket = (ref, [])
+            groups[key] = bucket
+            order.append(key)
+        bucket[1].append(mark)
+    sources: list[Source] = []
+    for key in order:
+        source = _one_mark_source(*groups[key])
+        if source is not None:
+            sources.append(source)
+    return sources
+
+
+def _sources_for(
+    record: dict,
+    reviews: dict[str, dict[str, DotRow]],
+    dets: dict[str, list],
+    floor: float,
+    aid_of: dict[str, str] | None = None,
+) -> list[Source]:
     slice_id = str(record["slice"])
     sources: list[Source] = []
     for review_uuid in record.get("review_uuids") or []:
@@ -201,11 +282,7 @@ def _sources_for(record: dict, reviews: dict[str, dict[str, DotRow]], dets: dict
             continue
         for dot in row.dots:
             sources.append(Source("dot", str(review_uuid), float(dot.x), float(dot.y), None, None))
-    for mark in record.get("marks") or []:
-        x, y = float(mark["x"]), float(mark["y"])
-        if not _in_slice(x, y):
-            continue
-        sources.append(Source("mark", str(mark["mark_id"]), x, y, None, None))
+    sources.extend(_mark_sources(record, aid_of or {}))
     sources.extend(_det_sources(record, dets, floor))
     return sources
 
@@ -216,16 +293,24 @@ def build_points(
     dets: dict[str, list],
     floor: float,
     uniform: Callable[[int], list[float]],
+    animals: list[dict] | None = None,
 ) -> list[dict]:
     """Disputed points plus ceil(10%) of agreed points, shuffled by `uniform`.
+
+    A slice whose assigned reviewers have no review row contributes nothing.
+    Marks are one source per animal (`animals` are the key's animal records):
+    `ref` is the aid and `mark_ids` lists every mark in the group.
 
     `uniform` is called once with the agreed count (smallest draws become
     controls) and, when anything is kept, once more with the output count.
     """
+    aid_of = _aid_by_mark(animals)
     drafted: list[dict] = []
     for record in slices:
+        if not _slice_reviewed(record, reviews):
+            continue
         reviewers = [str(reviewer) for reviewer in (record.get("review_uuids") or [])]
-        for cluster in cluster_sources(_sources_for(record, reviews, dets, floor)):
+        for cluster in cluster_sources(_sources_for(record, reviews, dets, floor, aid_of)):
             has_model = any(src.kind == "det" for src in cluster)
             xs = np.asarray([src.x for src in cluster], dtype=np.float64)
             ys = np.asarray([src.y for src in cluster], dtype=np.float64)
@@ -258,15 +343,24 @@ def build_points(
     return [kept[index] for index in ranked]
 
 
-def counts(points: list[dict]) -> dict:
+def counts(
+    points: list[dict],
+    slices: list[dict] | None = None,
+    reviews: dict | None = None,
+) -> dict:
     patterns: Counter[str] = Counter()
     for point in points:
         kinds = sorted({member["kind"] for member in point["members"]})
         patterns["+".join(kinds)] += 1
+    if slices is None:
+        unreviewed = 0
+    else:
+        unreviewed = sum(1 for record in slices if not _slice_reviewed(record, reviews or {}))
     return {
         "points": len(points),
         "disputed": sum(point["status"] == "disputed" for point in points),
         "control": sum(point["status"] == "control" for point in points),
+        "slices_unreviewed": unreviewed,
         "patterns": dict(sorted(patterns.items())),
     }
 
@@ -307,6 +401,8 @@ def write_judge_folder(
     set_uuid: str,
     judge: str,
     recipient: str,
+    slices: list[dict] | None = None,
+    reviews: dict | None = None,
 ) -> AdjProject:
     """Copy used slices under fresh image uuids and encrypt the points key."""
     out = Path(out)
@@ -349,7 +445,7 @@ def write_judge_folder(
                 "members": point["members"],
                 "image": image_of[str(point["slice"])],
             })
-    report = counts(points)
+    report = counts(points, slices, reviews)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return project
 
@@ -425,7 +521,12 @@ def build_adjudication(
     for directory, project in loaded:
         reviews[project.review_uuid] = load_rows(directory / "review.jsonl")
     slices = [record for record in records if record.get("kind") == "slice"]
+    animals = [record for record in records if record.get("kind") == "animal"]
     draw = _urandom_uniform if uniform is None else uniform
-    points = build_points(slices, reviews, _load_dets(dets_dir, slices), float(floor), draw)
-    write_judge_folder(out, Path(set_dir), points, set_uuid, judge, recipient)
-    return counts(points)
+    points = build_points(
+        slices, reviews, _load_dets(dets_dir, slices), float(floor), draw, animals,
+    )
+    write_judge_folder(
+        out, Path(set_dir), points, set_uuid, judge, recipient, slices, reviews,
+    )
+    return counts(points, slices, reviews)

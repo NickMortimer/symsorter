@@ -15,6 +15,7 @@ from symsorter.blind.adjudicate import (
     build_points,
     classify,
     cluster_sources,
+    counts,
 )
 from symsorter.blind.adjudication_files import read_gpg_jsonl
 from symsorter.blind.dots import Dot, DotProject, DotRow, append_row, save_project
@@ -42,15 +43,34 @@ def _row(slice_id, review_uuid, dots, set_uuid="set-1"):
     )
 
 
-def _slice(slice_id, review_uuids, marks=None, window=(0, 0)):
+def _slice(slice_id, review_uuids, marks=None, window=(0, 0), frame=FRAME):
     return {
         "kind": "slice",
         "slice": slice_id,
         "survey": SURVEY,
-        "frame": FRAME,
+        "frame": frame,
         "window": [window[0], window[1]],
         "marks": [] if marks is None else marks,
         "review_uuids": list(review_uuids),
+    }
+
+
+def _mark(mark_id, x, y, on_look=False):
+    return {
+        "mark_id": mark_id,
+        "label": "turtle_surface",
+        "x": x,
+        "y": y,
+        "on_look": on_look,
+    }
+
+
+def _animal(aid, mark_ids):
+    return {
+        "kind": "animal",
+        "aid": aid,
+        "survey": SURVEY,
+        "marks": [{"mark_id": mark_id} for mark_id in mark_ids],
     }
 
 
@@ -172,6 +192,130 @@ def test_empty_slice_no_points():
         raise AssertionError(f"unexpected draw of {n}")
 
     assert build_points([sl], reviews, {}, 0.3, uniform) == []
+
+
+def test_unreviewed_slice_no_points(gpg_env, tmp_path):
+    """A slice produces points only after an assigned reviewer has a review row."""
+    ra, rb = "rev-a", "rev-b"
+    # rb reviewed "missed", but the slice is assigned to ra only, and ra has no row.
+    missed = _slice(
+        "missed", [ra], marks=[_mark("mm", 20, 30, on_look=True)], frame="other.jpg",
+    )
+    # One of the two assigned reviewers has a row (no dots). The mark still counts.
+    half = _slice("half", [ra, rb], marks=[_mark("mh", 100, 110, on_look=True)])
+    kept = _slice("kept", [ra])
+    reviews = {
+        ra: {
+            "half": _row("half", ra, []),
+            "kept": _row("kept", ra, [Dot(30, 40, "turtle_surface")]),
+        },
+        rb: {
+            "missed": _row("missed", rb, [Dot(20, 30, "turtle_surface")]),
+        },
+    }
+    # A detection on the unreviewed slice must not become a point either.
+    dets = {"other": [[400, 400, 440, 440, 0.95]]}
+    points = build_points(
+        [missed, half, kept], reviews, dets, 0.3, lambda n: [0.5] * n,
+    )
+    assert {point["slice"] for point in points} == {"half", "kept"}
+    assert counts(points, [missed, half, kept], reviews)["slices_unreviewed"] == 1
+
+    set_uuid = "set-real"
+    set_dir = tmp_path / "set"
+    review_a = _review_folder(
+        set_dir / "reviewer-a", set_uuid, ra, ["half", "kept"],
+        [
+            _row("half", ra, [], set_uuid=set_uuid),
+            _row("kept", ra, [Dot(30, 40, "turtle_surface")], set_uuid=set_uuid),
+        ],
+    )
+    review_b = _review_folder(
+        set_dir / "reviewer-b", set_uuid, rb, ["missed"],
+        [_row("missed", rb, [Dot(20, 30, "turtle_surface")], set_uuid=set_uuid)],
+    )
+    _write_key(set_dir / "key.jsonl.gpg", [
+        {"kind": "run", "set_uuid": set_uuid},
+        missed, half, kept,
+    ])
+    dets_dir = tmp_path / "dets"
+    dets_dir.mkdir()
+    (dets_dir / "FLIGHT.jsonl").write_text(
+        json.dumps({"frame": "other.jpg", "dets": [[400, 400, 440, 440, 0.95]]}) + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "judge"
+    result = CliRunner().invoke(app, [
+        "adjudication-build",
+        "--set", str(set_dir),
+        "--reviews", str(review_a),
+        "--reviews", str(review_b),
+        "--dets-dir", str(dets_dir),
+        "--judge", "nick",
+        "--out", str(out),
+        "--gpg-recipient", RECIPIENT,
+    ])
+    assert result.exit_code == 0, result.output
+    assert "slices_unreviewed 1" in result.output.splitlines()
+    assert "points 2" in result.output.splitlines()
+    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    assert report["slices_unreviewed"] == 1
+    assert report["points"] == 2
+    rows = read_gpg_jsonl(out / "points_key.jsonl.gpg")
+    assert {row["slice"] for row in rows} == {"half", "kept"}
+
+
+def test_animal_marks_from_three_frames_one_point():
+    """Three marks of one animal, 40 px apart, are one point at the on-look mark."""
+    sl = _slice("s", ["ra"], marks=[
+        _mark("m1", 100, 80),
+        _mark("m2", 140, 80),
+        _mark("m3", 180, 80, on_look=True),
+    ])
+    reviews = {"ra": {"s": _row("s", "ra", [])}}
+    animals = [_animal("turtle-1", ["m1", "m2", "m3"])]
+    points = build_points(
+        [sl], reviews, {}, 0.3, lambda n: [0.5] * n, animals=animals,
+    )
+    assert len(points) == 1
+    assert len(points[0]["members"]) == 1
+    mark = points[0]["members"][0]
+    assert mark["kind"] == "mark"
+    assert mark["ref"] == "turtle-1"
+    assert mark["mark_ids"] == ["m1", "m2", "m3"]
+    assert mark["x"] == pytest.approx(180)
+    assert mark["y"] == pytest.approx(80)
+    assert points[0]["x"] == pytest.approx(180)
+    assert points[0]["y"] == pytest.approx(80)
+
+
+def test_two_animals_two_points():
+    """Each animal contributes one mark source, so two animals are two points."""
+    sl = _slice("s", ["ra"], marks=[
+        _mark("a1", 10, 10),
+        _mark("a2", 50, 10, on_look=True),
+        _mark("b1", 300, 400),
+        _mark("b2", 340, 420),
+    ])
+    reviews = {"ra": {"s": _row("s", "ra", [])}}
+    animals = [
+        _animal("aid-a", ["a1", "a2"]),
+        _animal("aid-b", ["b1", "b2"]),
+    ]
+    points = build_points(
+        [sl], reviews, {}, 0.3, lambda n: [0.5] * n, animals=animals,
+    )
+    assert len(points) == 2
+    by_ref = {point["members"][0]["ref"]: point for point in points}
+    assert set(by_ref) == {"aid-a", "aid-b"}
+    mark_a = by_ref["aid-a"]["members"][0]
+    assert mark_a["mark_ids"] == ["a1", "a2"]
+    assert by_ref["aid-a"]["x"] == pytest.approx(50)
+    assert by_ref["aid-a"]["y"] == pytest.approx(10)
+    mark_b = by_ref["aid-b"]["members"][0]
+    assert mark_b["mark_ids"] == ["b1", "b2"]
+    assert by_ref["aid-b"]["x"] == pytest.approx(320)
+    assert by_ref["aid-b"]["y"] == pytest.approx(410)
 
 
 @pytest.fixture(scope="module")
@@ -336,6 +480,7 @@ def test_points_key_maps_back(gpg_env, tmp_path):
     review_uuid = "rev-map"
     slice_id = "slice-map"
     mark_id = "mark-9"
+    aid = "animal-9"
     set_dir = tmp_path / "set"
     review = set_dir / "reviewer-rev-map"
     _review_folder(
@@ -356,6 +501,7 @@ def test_points_key_maps_back(gpg_env, tmp_path):
     )
     _write_key(set_dir / "key.jsonl.gpg", [
         {"kind": "run", "set_uuid": set_uuid},
+        _animal(aid, [mark_id]),
         sl,
     ])
     dets = tmp_path / "dets"
@@ -388,7 +534,10 @@ def test_points_key_maps_back(gpg_env, tmp_path):
     assert dotted["schema"] == "symsorter.adjudication_points/1"
     assert dotted["slice"] == slice_id
     assert dotted["status"] == "disputed"
-    assert {member["ref"] for member in dotted["members"]} == {review_uuid, mark_id}
+    assert {member["ref"] for member in dotted["members"]} == {review_uuid, aid}
+    mark_member = next(member for member in dotted["members"] if member["kind"] == "mark")
+    assert mark_member["mark_ids"] == [mark_id]
+    assert mark_member["ref"] == aid
 
     detected = by_kinds[("det",)]
     assert detected["slice"] == slice_id

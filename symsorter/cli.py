@@ -674,6 +674,7 @@ def adjudication_build(
     typer.echo(f"points {report['points']}")
     typer.echo(f"disputed {report['disputed']}")
     typer.echo(f"control {report['control']}")
+    typer.echo(f"slices_unreviewed {report['slices_unreviewed']}")
     for name, count in report["patterns"].items():
         typer.echo(f"pattern {name} {count}")
 
