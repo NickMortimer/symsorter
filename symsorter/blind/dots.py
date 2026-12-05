@@ -95,11 +95,13 @@ def load_project(directory: Path) -> DotProject:
         )
     try:
         slices: list[str] = []
+        images: list[str] = []
         for entry in data["slices"]:
             if not isinstance(entry, dict) or not entry.get("image"):
                 raise ValueError(f"{path}: missing image")
             slices.append(entry["slice"])
-        return DotProject(
+            images.append(entry["image"])
+        project = DotProject(
             set_uuid=data["set_uuid"],
             review_uuid=data["review_uuid"],
             reviewer=data["reviewer"],
@@ -112,6 +114,10 @@ def load_project(directory: Path) -> DotProject:
         raise
     except (KeyError, TypeError) as e:
         raise ValueError(f"{path}: malformed project ({e})") from e
+    absent = [im for im in images if not (Path(directory) / im).is_file()]
+    if absent:
+        raise ValueError(f"{path}: missing image {absent[0]} ({len(absent)} absent)")
+    return project
 
 
 def _row_dict(row: DotRow) -> dict:

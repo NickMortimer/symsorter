@@ -20,8 +20,15 @@ from symsorter.blind.dots import (
 )
 
 
+def _touch_images(directory, *slices):
+    (directory / "images").mkdir(exist_ok=True)
+    for sid in slices:
+        (directory / "images" / f"{sid}.jpg").write_bytes(b"jpg")
+
+
 def test_project_round_trip_exact_keys(tmp_path):
     p = DotProject("set-1", "rev-1", "ada", ("aaa", "bbb"))
+    _touch_images(tmp_path, "aaa", "bbb")
     assert p.set_uuid == "set-1"
     assert (p.slice_px, p.margin_px, p.classes) == (624, 64, DOT_CLASSES)
     assert tuple(KEYS[k] for k in ("1", "2", "3", "4", "5", "6", "U")) == DOT_CLASSES
@@ -65,6 +72,13 @@ def test_missing_image_raises(tmp_path):
     raw["slices"] = [{"slice": "aaa"}]
     path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(ValueError, match="image"):
+        load_project(tmp_path)
+
+
+def test_missing_image_file_raises(tmp_path):
+    save_project(tmp_path, DotProject("set-1", "rev-1", "ada", ("aaa", "bbb")))
+    _touch_images(tmp_path, "aaa")
+    with pytest.raises(ValueError, match="missing image"):
         load_project(tmp_path)
 
 
