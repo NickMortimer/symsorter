@@ -413,10 +413,12 @@ a thumbnail from the golden thumbs with its name and key letter underneath.
   `symsorter/tests/test_blind_pipeline.py` (update `test_no_leak` for the `legend/` folder)
 
 **Behaviour:**
-- **Zoom/pan:** mouse wheel zooms about the pointer (reuse `zoom_at_pointer` and the 1.15 step from
-  `symsorter/ui/outline_dialog.py`; do not import the OutlineCanvas widget itself). Right- or middle-drag pans.
-  Left click still adds/removes dots, mapped through the current zoom (`to_image` stays correct at any zoom).
-  Every new slice opens fitted; key `F` refits. Zoom is clamped (fit … 8× fit).
+- **Zoom/pan — exactly as the existing slice review / OutlineCanvas (Nick: "it should work exactly the same
+  way"):** copy its behaviour, not an approximation: wheel zooms about the pointer with `zoom_at_pointer` and the
+  same 1.15 step and limits as `symsorter/ui/outline_dialog.py`; pan with middle-drag, right-drag and Alt+left-drag,
+  same cursor feedback. Read OutlineCanvas `wheelEvent`/`mousePressEvent`/`mouseMoveEvent`/`mouseReleaseEvent`
+  and match them; share the helpers rather than duplicating maths. Left click (no Alt) still adds/removes dots,
+  mapped through the current zoom (`to_image` correct at any zoom). Every new slice opens fitted; key `F` refits.
 - **Markers:** filled disc in the class colour, 2 px black ring, radius 7 **screen** px whatever the zoom.
   The key letter next to the disc is dropped (the colour and the legend carry the class).
 - **Legend:** a row (wrapping) of tiles in key order 1–6, U. Each tile: a 96 px thumbnail, then the class name,
