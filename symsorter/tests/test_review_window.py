@@ -1336,3 +1336,13 @@ def test_resume_with_reject_reference_active_opens_reject_brush(qapp, tmp_path):
     w2.show_screen()
     assert s2.active_ref().id == rej_ref(s2) and w2.brush()[0] == rw.REJECT
     assert shown_ids(w2) == shown_ids(w)
+
+
+def test_reject_seed_is_captioned_as_a_seed(qapp, tmp_path):
+    fd, gd, s, w = build_rej(tmp_path)
+    w.show_screen()
+    w.select_ref(rej_ref(s))
+    QTest.keyClick(w, Qt.Key_A)
+    enter(w)
+    assert "reject" in rows(fd)[-1].seeds_added
+    assert cell(w) == ("reject", "look", "seed · reject")

@@ -1296,7 +1296,7 @@ class ReviewWindow(QDialog):
                 p.end()
         b = self._brushes()
         # the brush below: the reference's caption while it stamps the active label
-        caption = x.caption if b.current == self._refs_by_id[x.ref_id].label else brush_name(
+        caption = x.caption if b.current == self._brush_label(x.ref_id) else brush_name(
             b.current)
         band = max(16, side // 8)
         p = QPainter(pm)

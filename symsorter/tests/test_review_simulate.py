@@ -154,3 +154,12 @@ def test_cli_turtle_means_turtle_class(tmp_path):
     r = CliRunner().invoke(app, ["review-simulate", str(fd), "--golden-root", str(gd),
                                  "--truth", str(t), "--tiles", "4"])
     assert r.exit_code != 0 and "no turtle" in str(r.exception)
+
+
+def test_truth_reject_is_left_unstamped_not_a_crash():
+    # a reject reference makes "reject" a reference label, but it is never a stamp: the perfect
+    # reviewer leaves those tiles unstamped (= rejected)
+    refs = [ref("t", "turtle", weight=1.0), ref("x", "reject", cls="reject")]
+    truth = {"c0": "turtle", "c1": "reject", "c2": "turtle"}
+    r = simulate(_eng(refs=refs), truth, {"turtle": "t", "reject": "x"})
+    assert r["carried_wrong"] == 0 and r["groups"][100] is not None

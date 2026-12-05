@@ -5,6 +5,7 @@ import math
 from typing import Collection, Dict, Mapping, Optional
 
 from .engine import ReviewEngine
+from .contract import REJECT_CLASS
 from .references import TURTLE_CLASS, label_is_turtle
 
 MILESTONES = (50, 80, 95, 100)
@@ -62,7 +63,9 @@ def simulate(engine: ReviewEngine, truth: Mapping[str, str],
                     break
             if not shown:
                 break
-        labels = {i: truth[i] for i in shown if truth.get(i) in ref_for_label}
+        # a reject reference's label is never a stamp: those tiles stay unstamped (= rejected)
+        labels = {i: truth[i] for i in shown
+                  if truth.get(i) in ref_for_label and truth[i] != REJECT_CLASS}
         res = engine.commit(labels)
         n = res.screen
         for i, lb in {**res.carried, **res.labels}.items():
