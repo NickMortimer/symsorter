@@ -648,6 +648,37 @@ def blind_slices(
     _echo_blind(report)
 
 
+@app.command(name="adjudication-build")
+def adjudication_build(
+    set_dir: Path = typer.Option(..., "--set", help="Blind set directory (key.jsonl.gpg)"),
+    reviews: List[Path] = typer.Option(..., "--reviews", help="Reviewer folder (repeatable)"),
+    dets_dir: Path = typer.Option(..., "--dets-dir", help="Directory of <flight>.jsonl detections"),
+    thr_floor: float = typer.Option(0.3, "--thr-floor", help="Detection score floor"),
+    judge: str = typer.Option(..., "--judge", help="Name recorded on the adjudication"),
+    out: Path = typer.Option(..., "--out", help="New adjudication directory; must not already exist"),
+    gpg_recipient: str = typer.Option(..., "--gpg-recipient", help="gpg key id for the points key"),
+):
+    """Build a source-blind adjudication folder. Prints counts only."""
+    from .blind.adjudicate import build_adjudication
+    try:
+        report = build_adjudication(
+            set_dir, list(reviews), dets_dir, thr_floor, judge, out, gpg_recipient,
+        )
+    except Exception as exc:
+        message = str(exc)
+        if "/" in message or "\\" in message:
+            typer.echo(f"adjudication-build: {type(exc).__name__}", err=True)
+        else:
+            typer.echo(f"adjudication-build: {type(exc).__name__}: {message}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"points {report['points']}")
+    typer.echo(f"disputed {report['disputed']}")
+    typer.echo(f"control {report['control']}")
+    typer.echo(f"slices_unreviewed {report['slices_unreviewed']}")
+    for name, count in report["patterns"].items():
+        typer.echo(f"pattern {name} {count}")
+
+
 @app.command(name="review-simulate")
 def review_simulate(
     flight_dir: Path = typer.Argument(..., help="Built flight folder (candidates.json, embeddings.npz)"),
