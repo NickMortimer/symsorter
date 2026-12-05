@@ -72,9 +72,10 @@ rounds. That is already in the review window and is not part of this design.
   the CLI reports per survey how many frames had a labelme file.
 - **Frame pose: the CLI builds it from EXIF/XMP** (GPS, `RelativeAltitude`, gimbal yaw) into the pose CSV
   that `symsorter/review/pose.py` reads, as `~/proj/review/build_v2/lake_pose.py` did for LAKE.
-  - **Intrinsics** are nominal per camera model, from the EXIF focal length and a sensor-size table for
-    the DJI models in use. There is no lens-distortion correction, because a cell is about a slice and
-    distortion is small at that scale.
+  - **Intrinsics** come from the frame's DJI lens calibration (XMP `DewarpData`: fx, fy, centre offsets,
+    k1, k2, k3) when present; LAKE's P4 RTK has k1 ≈ −0.26, which moves edge pixels by metres, so it must not
+    be ignored (found by the Task 1 LAKE check, 2026-12-05). Without it, the camera is nominal from the EXIF
+    focal length and a sensor-size table, with no distortion, and the report counts such frames.
   - **Height offset** (*Claude's call*): h = RelativeAltitude + a per-flight offset that the CLI **fits
     itself**. It picks the offset (searched −5…+15 m in 0.5 m steps) that minimises the ground spread of
     Oceane's repeat marks of the same turtle across overlapping frames. That is the check that confirmed
