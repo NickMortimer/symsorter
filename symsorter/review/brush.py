@@ -1,8 +1,8 @@
-"""The review window's brush, Qt-free: the label a click stamps (or REJECT) and the previous
-one, like Paint's two colour swatches, each with the reference it came with. Display state
-only, never logged: a session opens with the active reference's brush and no previous one.
-Also the full-coverage rule: a tile is covered once it is stamped (any label), marked reject,
-or unsure."""
+"""The review window's brush, Qt-free: the animal label a click stamps and the previous one,
+like Paint's two colour swatches, each with the reference it came with (X swaps them). Reject
+is never a brush: it is held (C) or hunted (a reject reference), and the pair stays. Display
+state only, never logged. Also the full-coverage rule: a tile is covered once it is stamped
+(any label), marked reject, or unsure."""
 from __future__ import annotations
 
 from typing import Collection, List, Mapping, Optional, Sequence
@@ -18,12 +18,13 @@ def brush_name(label: Optional[str]) -> Optional[str]:
 
 
 class Brush:
-    """Two slots, each a (label, reference): the brush a click stamps with, and the previous
-    one. The reference is the one active when the slot was set, so X brings both back."""
+    """Two slots, each an animal (label, reference): the one a click stamps with and the
+    previous one. The reference is the one active when the slot was set, so X brings both
+    back."""
 
     def __init__(self, label: str, ref: str) -> None:
-        if not label:
-            raise ValueError("a brush needs a label")
+        if not label or label == REJECT:
+            raise ValueError("a brush is an animal label")
         self.current: str = label
         self.current_ref: str = ref
         self.previous: Optional[str] = None
@@ -31,13 +32,11 @@ class Brush:
 
     def pick(self, label: str, ref: str) -> None:
         """A new brush; the old one becomes previous (only if it is a change)."""
+        if not label or label == REJECT:
+            raise ValueError("a brush is an animal label")
         if (label, ref) != (self.current, self.current_ref):
             self.previous, self.previous_ref = self.current, self.current_ref
             self.current, self.current_ref = label, ref
-
-    def reject(self, ref: str) -> None:
-        """R: the reject brush, keeping ``ref`` (the active reference) so the sort stays."""
-        self.pick(REJECT, ref)
 
     def swap(self) -> None:
         """X: brush and previous trade places; nothing happens with no previous yet."""

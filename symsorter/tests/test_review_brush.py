@@ -40,23 +40,20 @@ def test_swap_without_previous_does_nothing_then_toggles():
 
 def test_swap_swaps_refs_too():
     b = Brush("turtle_deep", "d")
-    b.pick(REJECT, "r")
+    b.pick("turtle_surface", "s")
     b.swap()
-    assert (b.current_ref, b.previous_ref) == ("d", "r")
+    assert (b.current_ref, b.previous_ref) == ("d", "s")
     b.swap()
-    assert (b.current, b.current_ref) == (REJECT, "r")
+    assert (b.current, b.current_ref) == ("turtle_surface", "s")
 
 
-def test_reject_is_a_colour_x_toggles_against():
-    b = Brush("turtle_surface", "s")
-    b.reject("s")  # R keeps the active reference: no re-rank
-    assert (b.current, b.previous) == (REJECT, "turtle_surface")
-    assert (b.current_ref, b.previous_ref) == ("s", "s")
-    b.swap()
-    assert (b.current, b.previous) == ("turtle_surface", REJECT)
-    b.reject("s")
-    b.reject("s")  # already reject with that reference: previous kept
-    assert (b.current, b.previous) == (REJECT, "turtle_surface")
+def test_brush_holds_animals_only():
+    with pytest.raises(ValueError):
+        Brush(REJECT, "r")
+    b = Brush("turtle_deep", "d")
+    with pytest.raises(ValueError):
+        b.pick(REJECT, "r")
+    assert not hasattr(b, "reject")
 
 
 def test_brush_names():

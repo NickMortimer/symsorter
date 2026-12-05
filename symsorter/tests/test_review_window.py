@@ -1053,43 +1053,64 @@ def test_x_on_an_unmarked_screen_reranks_at_once_like_a_pick(qapp, tmp_path):
     assert rows(fd) == []
 
 
-def test_x_to_reject_keeps_the_reference(qapp, tmp_path):
+def test_hold_c_marks_reject_and_never_moves_the_sort(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
     ids = shown_ids(w)
-    QTest.keyClick(w, Qt.Key_R)
-    QTest.keyClick(w, Qt.Key_X)
-    QTest.keyClick(w, Qt.Key_X)  # back to reject: no reference for it, the active one stays
+    QTest.keyPress(w, Qt.Key_C)
     assert w.brush() == (rw.REJECT, "turtle_deep")
+    assert w.ref_cell.brush == ("reject", "turtle_deep") and cell(w)[2] == "reject"
+    QTest.mouseClick(w._tiles[0], Qt.LeftButton)
+    QTest.keyRelease(w, Qt.Key_C)
+    assert w.brush() == ("turtle_deep", None) and cell(w)[2] == "turtle_deep"
+    QTest.mouseClick(w._tiles[1], Qt.LeftButton)
+    assert w.rejects() == {ids[0]} and w.stamps() == {ids[1]: "turtle_deep"}
     assert s.active_ref().id == ref_id(s, "turtle_deep") and shown_ids(w) == ids
 
 
-def test_r_selects_reject_and_reject_marks_are_distinct(qapp, tmp_path):
+def test_c_is_let_go_when_the_window_loses_focus(qapp, tmp_path):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QFocusEvent
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    QTest.keyPress(w, Qt.Key_C)
+    w.focusOutEvent(QFocusEvent(QEvent.FocusOut))
+    assert w.brush()[0] == "turtle_deep"
+
+
+def test_r_does_nothing_now(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    QTest.keyClick(w, Qt.Key_R)
+    assert w.brush() == ("turtle_deep", None)
+
+
+def test_c_click_marks_reject_and_reject_marks_are_distinct(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
     ids = shown_ids(w)
     plain = w._tiles[0].pixmap()
-    QTest.keyClick(w, Qt.Key_R)
-    assert w.brush() == (rw.REJECT, "turtle_deep")
-    assert w.ref_cell.brush == ("reject", "turtle_deep") and cell(w)[2] == "reject"
+    QTest.keyPress(w, Qt.Key_C)
     QTest.mouseClick(w._tiles[0], Qt.LeftButton)
     assert w.rejects() == {ids[0]} and w.stamps() == {}
     red = rw.X_BADGE.getRgb()[:3]
     assert _has_colour(w._tiles[0].pixmap(), red) and not _has_colour(plain, red)
     assert "#dc1e1e" in w._tiles[0].styleSheet()  # red frame
-    QTest.keyClick(w, Qt.Key_X)
-    assert w.brush() == ("turtle_deep", rw.REJECT)
+    QTest.keyRelease(w, Qt.Key_C)
     QTest.mouseClick(w._tiles[0], Qt.LeftButton)  # reject -> stamp
     assert w.rejects() == set() and w.stamps() == {ids[0]: "turtle_deep"}
-    QTest.keyClick(w, Qt.Key_X)
+    QTest.keyPress(w, Qt.Key_C)
     QTest.mouseClick(w._tiles[0], Qt.LeftButton)  # stamp -> reject
     QTest.mouseClick(w._tiles[1], Qt.LeftButton, Qt.ShiftModifier)  # range in reject
     assert w.rejects() == {ids[0], ids[1]}
     QTest.mouseClick(w._tiles[1], Qt.LeftButton)  # reject again on a rejected tile: cleared
     assert w.rejects() == {ids[0]}
+    QTest.keyRelease(w, Qt.Key_C)
     w.toggle_unsure(0)  # U and reject never sit on one tile
     assert w.rejects() == set() and w.unsure_ids() == {ids[0]}
+    QTest.keyPress(w, Qt.Key_C)
     QTest.mouseClick(w._tiles[0], Qt.LeftButton)
+    QTest.keyRelease(w, Qt.Key_C)
     assert w.rejects() == {ids[0]} and w.unsure_ids() == set()
     QTest.keyClick(w, Qt.Key_Delete)
     assert w.rejects() == set() and w.stamps() == {}
@@ -1104,8 +1125,9 @@ def test_mixed_labels_on_one_screen_commit_with_seeds_and_carried(qapp, tmp_path
     w.stamp(1)
     QTest.keyClick(w, Qt.Key_X)  # back to turtle_deep
     w.stamp(2)
-    QTest.keyClick(w, Qt.Key_R)
+    QTest.keyPress(w, Qt.Key_C)
     QTest.keyClick(w, Qt.Key_A)  # the rest reject: covered, auto-commit armed
+    QTest.keyRelease(w, Qt.Key_C)
     assert w.rejects() == set(ids[3:]) and w._auto_timer.isActive()
     QTest.keyClick(w, Qt.Key_Return)  # Enter before the delay commits at once
     assert not w._auto_timer.isActive()
@@ -1134,8 +1156,9 @@ def test_reject_mark_is_logged_as_an_unstamped_tile(qapp, tmp_path):
         w.explode(4).toggle_reject(next(m for m in s.members(ids[4]) if m != ids[4]))
         w._close_popup()
         if use_reject:
-            QTest.keyClick(w, Qt.Key_R)
+            QTest.keyPress(w, Qt.Key_C)
             QTest.keyClick(w, Qt.Key_A)
+            QTest.keyRelease(w, Qt.Key_C)
             QTest.keyClick(w, Qt.Key_Return)
         else:
             w.session.commit(w.stamps(), [], sorted(w.single_rejects()))  # unstamped, no rule
@@ -1179,7 +1202,7 @@ def test_auto_commit_waits_restarts_and_cancels(qapp, tmp_path):
     w.stamp(len(ids) - 1)  # the last tile covered: armed
     assert w._auto_timer.isActive() and w._auto_timer.interval() == rw.AUTO_COMMIT_MS
     assert w._auto_timer.isSingleShot()
-    QTest.keyClick(w, Qt.Key_R)
+    QTest.keyPress(w, Qt.Key_C)
     w.stamp(0)  # still covered (now reject): restarted
     assert w._auto_timer.isActive() and w._auto_timer.remainingTime() > rw.AUTO_COMMIT_MS - 200
     w.stamp(0)  # cleared: not covered, cancelled
@@ -1200,15 +1223,16 @@ def test_auto_commit_fires_and_z_undoes_it(qapp, tmp_path, monkeypatch):
     w.show_screen()
     first = shown_ids(w)
     w.stamp(0)
-    QTest.keyClick(w, Qt.Key_R)
-    QTest.keyClick(w, Qt.Key_A)  # fills with the brush (reject) and commits after the delay
+    QTest.keyPress(w, Qt.Key_C)
+    QTest.keyClick(w, Qt.Key_A)  # fills with reject and commits after the delay
+    QTest.keyRelease(w, Qt.Key_C)
     assert _wait_until(qapp, lambda: len(rows(fd)) == 1)
     assert rows(fd)[0].labels == {first[0]: "turtle_deep"}
     assert shown_ids(w) != first and w.stamps() == {} and w.rejects() == set()
-    assert w.brush() == (rw.REJECT, "turtle_deep")  # the brush stays across screens
+    assert w.brush() == ("turtle_deep", None)  # C let go: back to the animal
     QTest.keyClick(w, Qt.Key_Z)
     assert shown_ids(w) == first and rows(fd)[-1].undo == 1
-    assert w.brush() == ("turtle_deep", rw.REJECT)  # Z: back to the screen's reference
+    assert w.brush() == ("turtle_deep", None)  # Z: the screen's reference
     QTest.qWait(100)
     assert len(rows(fd)) == 2  # nothing committed again after the undo
     QTest.keyClick(w, Qt.Key_A)  # fill with turtle_deep
@@ -1237,13 +1261,14 @@ def test_resume_after_mixed_and_reject_screens_matches_live(qapp, tmp_path):
     w.stamp(0)
     w.select_ref(ref_id(s, "turtle_surface"))
     w.stamp(1)
-    QTest.keyClick(w, Qt.Key_R)
+    QTest.keyPress(w, Qt.Key_C)
     QTest.keyClick(w, Qt.Key_A)
+    QTest.keyRelease(w, Qt.Key_C)
     QTest.keyClick(w, Qt.Key_Return)
-    QTest.keyClick(w, Qt.Key_X)
-    w.stamp(0)
-    QTest.keyClick(w, Qt.Key_X)
+    w.stamp(0)  # turtle_surface (X here would clear a seed live but not on resume: known)
+    QTest.keyPress(w, Qt.Key_C)
     QTest.keyClick(w, Qt.Key_A)
+    QTest.keyRelease(w, Qt.Key_C)
     QTest.keyClick(w, Qt.Key_Return)
     s2 = ReviewSession(fd, gd, local(tmp_path))
     w2 = make_window(s2)
@@ -1296,32 +1321,36 @@ def test_reject_reference_gives_reject_brush_and_reranks(qapp, tmp_path):
     assert w.rejects() == {ids[0]} and w.stamps() == {}
 
 
-def test_r_keeps_sort_and_next_screen_stays_on_turtle(qapp, tmp_path, monkeypatch):
+def test_c_a_keeps_sort_and_next_screen_stays_on_turtle(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(rw, "AUTO_COMMIT_MS", 30)
     fd, gd, s, w = build_rej(tmp_path)
     w.show_screen()
     turtle = s.active_ref().id
     w.stamp(0)
-    QTest.keyClick(w, Qt.Key_R)
+    QTest.keyPress(w, Qt.Key_C)
     assert s.active_ref().id == turtle
     QTest.keyClick(w, Qt.Key_A)
+    QTest.keyRelease(w, Qt.Key_C)
     assert _wait_until(qapp, lambda: len(rows(fd)) == 1)
     assert rows(fd)[0].active_ref == turtle and s.active_ref().id == turtle
     assert "reject" in rows(fd)[0].seeds_added and "reject" not in rows(fd)[0].labels.values()
 
 
-def test_x_toggles_between_reject_hunt_and_turtle(qapp, tmp_path):
+def test_x_leaves_a_reject_hunt_for_the_animal_and_never_returns_to_it(qapp, tmp_path):
     fd, gd, s, w = build_rej(tmp_path)
     w.show_screen()
     turtle = s.active_ref().id
-    w.select_ref(rej_ref(s))
+    w.select_ref(ref_id(s, "turtle_surface"))
+    w.select_ref(rej_ref(s))  # hunting rejects: the animal pair is kept
+    assert w.brush() == (rw.REJECT, "turtle_surface")
     hunt = shown_ids(w)
     QTest.mouseClick(w._tiles[0], Qt.LeftButton)  # a mark: X's re-rank waits for Enter
-    QTest.keyClick(w, Qt.Key_X)
-    assert s.active_ref().id == turtle and w.brush() == ("turtle_deep", rw.REJECT)
-    assert shown_ids(w) == hunt
-    QTest.keyClick(w, Qt.Key_X)
-    assert s.active_ref().id == rej_ref(s) and w.brush() == (rw.REJECT, "turtle_deep")
+    assert w.rejects() == {hunt[0]}
+    QTest.keyClick(w, Qt.Key_X)  # back to the animal the hunt started from
+    assert s.active_ref().id == ref_id(s, "turtle_surface")
+    assert w.brush() == ("turtle_surface", "turtle_deep") and shown_ids(w) == hunt
+    QTest.keyClick(w, Qt.Key_X)  # then the two animals, never the hunt
+    assert s.active_ref().id == turtle and w.brush() == ("turtle_deep", "turtle_surface")
 
 
 def test_resume_with_reject_reference_active_opens_reject_brush(qapp, tmp_path):
