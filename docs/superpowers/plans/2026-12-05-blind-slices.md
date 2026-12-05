@@ -400,3 +400,44 @@ T6 (outputs) needs T5. T7 (pipeline + CLI) needs T1–T6. T8 (dot viewer) needs 
 
 **Human GUI check (Nick):** open a reviewer folder from the LAKE smoke set; place, remove, undo dots; D through
 5 slices; close and reopen.
+
+### Task 8b: Dot viewer — wheel zoom, solid markers, class legend with golden thumbs (Nick 2026-12-05)
+
+Nick's requests after seeing T8: zoom with the mouse wheel; markers solid with a black ring; each class shown as
+a thumbnail from the golden thumbs with its name and key letter underneath.
+
+**Files:**
+- Modify: `symsorter/ui/dot_review.py`, `symsorter/blind/pipeline.py`
+- Create: `symsorter/blind/legend.py`
+- Test: `symsorter/tests/test_blind_dot_ui.py`, `symsorter/tests/test_blind_legend.py`,
+  `symsorter/tests/test_blind_pipeline.py` (update `test_no_leak` for the `legend/` folder)
+
+**Behaviour:**
+- **Zoom/pan:** mouse wheel zooms about the pointer (reuse `zoom_at_pointer` and the 1.15 step from
+  `symsorter/ui/outline_dialog.py`; do not import the OutlineCanvas widget itself). Right- or middle-drag pans.
+  Left click still adds/removes dots, mapped through the current zoom (`to_image` stays correct at any zoom).
+  Every new slice opens fitted; key `F` refits. Zoom is clamped (fit … 8× fit).
+- **Markers:** filled disc in the class colour, 2 px black ring, radius 7 **screen** px whatever the zoom.
+  The key letter next to the disc is dropped (the colour and the legend carry the class).
+- **Legend:** a row (wrapping) of tiles in key order 1–6, U. Each tile: a 96 px thumbnail, then the class name,
+  then the key letter (`1` … `6`, `U`) underneath. The current class tile is highlighted; clicking a tile selects
+  that class (same as pressing its key). A class with no thumbnail shows a plain tile in its marker colour.
+- **Legend thumbs (`legend.py`):** `build_legend(golden_root: Path, out_dir: Path, exclude_surveys: set[str]) ->
+  dict[str, str | None]` writes `out_dir/<class>.jpg` per dot class, re-encoded from a fresh `Image.new("RGB")`
+  paste (no EXIF/ICC/XMP), 96×96. Source: the golden library's newest version per class, using the first item in
+  manifest order: `turtle_surface` / `turtle_deep` = first `turtle` item with that `label`; `ray`, `shark`,
+  `dugong` = first item of that class dir if it exists; `other_animal`, `unsure` = none. Skip any item whose
+  `survey_id` last path part is in `exclude_surveys` (pass the flights being sliced) and take the next. Returns
+  class → `legend/<class>.jpg` or None.
+- **Pipeline:** each `reviewer-<uuid>/` gets `legend/` from `build_legend` (same files for all reviewers).
+  `project.json` gains `"legend": {class: "legend/<class>.jpg" | null}` — update T5's exact key set, its test, and
+  `load_project` (missing legend key → treat as all null, so old projects still open; a listed legend file must
+  exist). The key's run record lists the golden version and item id used per class.
+- `test_no_leak` now allows exactly `project.json`, `images/`, `legend/`; legend files are named only
+  `<class>.jpg`, contain no EXIF, and no file contains a survey or frame name.
+- **Tests:** wheel up then `to_image` maps a click to the right image pixel; right-drag pans and adds no dot;
+  `F` refits; marker draws with a black ring (render to QImage, sample the ring pixel); legend tiles in key order
+  with name and letter; clicking a tile sets the class; `build_legend` on a tmp golden tree (with a survey to
+  exclude); a class with no source → None and a plain tile.
+
+**Human GUI check (Nick):** zoom and pan feel; marker size; legend legibility.
