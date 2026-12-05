@@ -170,3 +170,15 @@ def test_decision_row_sort_round_trips_and_old_rows_read_as_none(tmp_path):
     assert DecisionRow.from_dict(old).sort is None
     with pytest.raises(ContractError, match="sort"):
         DecisionRow.from_dict({**old, "sort": "sideways"})
+
+
+def test_decision_row_how_round_trips_and_old_rows_read_as_none(tmp_path):
+    row = _row(how={"a#0": "click", "a#1": "fill"})
+    assert row.to_dict()["how"] == {"a#0": "click", "a#1": "fill"}
+    append_decision(tmp_path / "d.jsonl", row)
+    assert load_decisions(tmp_path / "d.jsonl")[0].how == {"a#0": "click", "a#1": "fill"}
+    old = _row().to_dict()
+    del old["how"]  # a row written before drag-to-paint
+    assert DecisionRow.from_dict(old).how is None
+    with pytest.raises(ContractError, match="how"):
+        DecisionRow.from_dict({**old, "how": {"a#0": "telepathy"}})

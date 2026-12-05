@@ -55,8 +55,8 @@ def neighbours_in_crop(c, items) -> list:
 
 
 HELP = ("click stamp with the brush (again: clear) · Shift-click range · X toggle the last two "
-        "animals (and their references) · hold C: clicks mark reject (sort stays) · A fill "
-        "unmarked tiles (C+A: reject) · right-click group (click a sighting: ✕ reject it only) · U unsure · Delete clear · every tile must be marked: the "
+        "animals (and their references) · hold C: clicks mark reject (sort stays) · drag: paint "
+        "unmarked tiles (C+drag: reject) · A fill unmarked tiles (C+A: reject) · right-click group (click a sighting: ✕ reject it only) · U unsure · Delete clear · every tile must be marked: the "
         "screen then commits by itself, or Enter / double-click · Z undo · Space boxes · "
         "hover/wheel zoom · +/- centre zoom · click the top-left reference cell to pick the "
         "reference to stamp and rank by (a reject thumb hunts rejects), or set a class's sort "
@@ -214,6 +214,17 @@ class _Tile(QLabel):
             self._window._click(self.index, bool(event.modifiers() & Qt.ShiftModifier))
         elif event.button() == Qt.RightButton:
             self._window.explode(self.index)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        """Button down: Qt keeps sending moves to the pressed tile; paint the tile under it."""
+        if event.buttons() & Qt.LeftButton:
+            i = self._window._tile_at(event.globalPosition().toPoint())
+            if i is not None:
+                self._window.drag_over(i)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._window.end_drag()
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
@@ -549,6 +560,9 @@ class ReviewWindow(QDialog):
         self._marks_gen = 0  # bumped on every change of stamps / unsure / ✕
         self._brush: Optional[Brush] = None  # made from the active reference when first needed
         self._reject_held = False  # C is down: clicks mark reject
+        self._how: Dict[str, str] = {}  # tile id -> how its mark was made (logged as "how")
+        self._dragging = False  # the left button is down after a press on a tile
+        self._drag: Optional[str] = None  # what the drag paints (None: the press cleared)
         self._auto_timer = QTimer(self)  # armed while every tile is marked
         self._auto_timer.setSingleShot(True)
         self._auto_timer.timeout.connect(self._auto_commit)
@@ -683,6 +697,7 @@ class ReviewWindow(QDialog):
         self._unsure.clear()
         self._xs.clear()
         self._group_ids = {}
+        self._how = {}
         self._marks_gen += 1
         self._auto_timer.stop()
         self._flash.clear()
@@ -795,11 +810,13 @@ class ReviewWindow(QDialog):
             self._popup.refresh()
         self._check_cover()
 
-    def _mark(self, cid: str, label: str) -> None:
+    def _mark(self, cid: str, label: str, how: str) -> None:
         """Stamp (or reject-mark) one tile with ``label``; it is no longer unsure. A labelled
-        shown sighting can't also be rejected on its own; a reject mark keeps its ✕."""
+        shown sighting can't also be rejected on its own; a reject mark keeps its ✕. ``how``
+        (contract.HOWS) is logged with the screen."""
         self._unsure.discard(cid)
         self._stamps[cid] = label
+        self._how[cid] = how
         if label != REJECT:
             self._xs.discard(cid)
 
@@ -812,7 +829,7 @@ class ReviewWindow(QDialog):
         if cid not in self._unsure and self._stamps.get(cid) == label:
             del self._stamps[cid]
         else:
-            self._mark(cid, label)
+            self._mark(cid, label, "click")
         self._anchor = i
         self._changed(i)
 
@@ -826,7 +843,9 @@ class ReviewWindow(QDialog):
         label = self._effective()
         lo, hi = sorted((self._anchor, i))
         for k in range(lo, hi + 1):
-            self._mark(self._screen[k].id, label)
+            cid = self._screen[k].id
+            if self._stamps.get(cid) != label or cid in self._unsure:  # already so: as it was
+                self._mark(cid, label, "range")
         self._changed(*range(lo, hi + 1))
 
     def fill_uncovered(self) -> None:
@@ -836,8 +855,32 @@ class ReviewWindow(QDialog):
         todo = self.uncovered()
         label = self._effective()
         for k in todo:
-            self._mark(self._screen[k].id, label)
+            self._mark(self._screen[k].id, label, "fill")
         self._changed(*todo)
+
+    def drag_over(self, i: int) -> None:
+        """The pointer, button down, crossed tile ``i``: an unmarked tile gets what the press
+        painted (reject while C was held, else the animal); a marked one is left alone."""
+        if not self._dragging or self._drag is None or not self._editable(i):
+            return
+        cid = self._screen[i].id
+        if cid in self._stamps or cid in self._unsure:
+            return
+        self._mark(cid, self._drag, "drag")
+        self._changed(i)
+
+    def end_drag(self) -> None:
+        """Button up: the auto-commit's full delay starts now if every tile is marked."""
+        if self._dragging:
+            self._dragging, self._drag = False, None
+            self._check_cover()
+
+    def _tile_at(self, pos: QPoint) -> Optional[int]:
+        """The tile under a global screen point, if any (the reference cell is none)."""
+        for i, tile in enumerate(self._tiles):
+            if tile.isVisible() and tile.rect().contains(tile.mapFromGlobal(pos)):
+                return i
+        return None
 
     def toggle_unsure(self, i: int) -> None:
         """U: mark the tile unsure (clears its stamp and ✕); again: clear the mark."""
@@ -850,6 +893,7 @@ class ReviewWindow(QDialog):
             self._unsure.add(cid)
             self._stamps.pop(cid, None)
             self._xs.discard(cid)
+            self._how[cid] = "key"
         self._changed(i)
 
     def clear_screen(self) -> None:
@@ -884,6 +928,11 @@ class ReviewWindow(QDialog):
         else:
             self.stamp(i)
         self._before_click = (i, before, self._marks_gen)
+        # a drag from here paints what this press put on the tile; a press that cleared it
+        # paints nothing
+        cid = self._screen[i].id if i < len(self._screen) else None
+        self._dragging = True
+        self._drag = self._stamps.get(cid) if cid is not None else None
 
     def _double_click(self, i: Optional[int]) -> None:
         """Commit like Enter, after undoing what the double-click's first click changed."""
@@ -1064,7 +1113,9 @@ class ReviewWindow(QDialog):
         self._auto_timer.stop()
         unsure = [c.id for c in self._screen if c.id in self._unsure]
         try:
-            row = self.session.commit(self.stamps(), unsure, sorted(self._xs))
+            how = {c.id: self._how.get(c.id, "click") for c in self._screen
+                   if c.id in self._stamps or c.id in self._unsure}
+            row = self.session.commit(self.stamps(), unsure, sorted(self._xs), how)
         except (OSError, ValueError) as exc:
             self._show_message(f"This screen was not saved: {exc}")
             return None
@@ -1085,7 +1136,7 @@ class ReviewWindow(QDialog):
     def _auto_commit(self) -> None:
         """The delay ran out with every tile marked. Waits (re-arms) while a tile is loading
         or a popup is open."""
-        if self.loading() or self._popup is not None:
+        if self.loading() or self._popup is not None or self._dragging:
             self._auto_timer.start(AUTO_COMMIT_MS)
             return
         self.commit()
@@ -1385,8 +1436,9 @@ class ReviewWindow(QDialog):
         super().keyReleaseEvent(event)
 
     def focusOutEvent(self, event) -> None:  # noqa: N802
-        """A C released in another window never arrives: let it go here."""
+        """A C or a button released in another window never arrives: let them go here."""
         self.hold_reject(False)
+        self.end_drag()
         super().focusOutEvent(event)
 
 

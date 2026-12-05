@@ -1074,8 +1074,9 @@ def test_c_is_let_go_when_the_window_loses_focus(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
     QTest.keyPress(w, Qt.Key_C)
+    w._click(0, False)  # a drag in progress ends too
     w.focusOutEvent(QFocusEvent(QEvent.FocusOut))
-    assert w.brush()[0] == "turtle_deep"
+    assert w.brush()[0] == "turtle_deep" and not w._dragging
 
 
 def test_r_does_nothing_now(qapp, tmp_path):
@@ -1375,3 +1376,111 @@ def test_reject_seed_is_captioned_as_a_seed(qapp, tmp_path):
     enter(w)
     assert "reject" in rows(fd)[-1].seeds_added
     assert cell(w) == ("reject", "look", "seed · reject")
+
+
+# --- drag to paint; how each tile was decided ---------------------------------------------------
+
+def test_drag_with_c_paints_unmarked_tiles_reject_and_skips_marked(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    ids = shown_ids(w)
+    w.stamp(1)  # a turtle the sweep must not touch
+    w.toggle_unsure(3)
+    QTest.keyPress(w, Qt.Key_C)
+    w._click(0, False)
+    for i in (1, 2, 2, 3, 4):  # crossing tile 2 twice changes nothing more
+        w.drag_over(i)
+    w.end_drag()
+    QTest.keyRelease(w, Qt.Key_C)
+    assert w.rejects() == {ids[0], ids[2], ids[4]}
+    assert w.stamps() == {ids[1]: "turtle_deep"} and w.unsure_ids() == {ids[3]}
+
+
+def test_plain_drag_paints_the_animal(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    ids = shown_ids(w)
+    w._click(2, False)
+    w.drag_over(3)
+    w.drag_over(4)
+    w.end_drag()
+    assert w.stamps() == {ids[k]: "turtle_deep" for k in (2, 3, 4)}
+
+
+def test_drag_from_a_tile_that_was_cleared_paints_nothing(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    w.stamp(0)
+    w._click(0, False)  # clears tile 0: the press was an unmark, so the drag is too
+    w.drag_over(1)
+    w.end_drag()
+    assert w.stamps() == {} and w.rejects() == set()
+
+
+def test_tile_at_maps_a_screen_point_to_its_tile(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show()
+    w.show_screen()
+    qapp.processEvents()
+    t = w._tiles[2]
+    assert w._tile_at(t.mapToGlobal(t.rect().center())) == 2
+    assert w._tile_at(w.ref_cell.mapToGlobal(w.ref_cell.rect().center())) is None
+
+
+def test_auto_commit_waits_until_the_drag_ends(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(rw, "AUTO_COMMIT_MS", 20)
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    n = len(shown_ids(w))
+    QTest.keyPress(w, Qt.Key_C)
+    w._click(0, False)
+    for i in range(1, n):
+        w.drag_over(i)
+    QTest.qWait(80)
+    assert rows(fd) == []  # every tile marked, but the mouse is still down
+    w.end_drag()
+    QTest.keyRelease(w, Qt.Key_C)
+    assert _wait_until(qapp, lambda: len(rows(fd)) == 1)
+
+
+def test_how_each_tile_was_decided_is_logged(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    ids = shown_ids(w)
+    w._click(0, False)
+    w._click(2, True)  # Shift: range 0..2, tiles 1 and 2 by range
+    w._click(3, False)
+    w.drag_over(4)
+    w.end_drag()
+    w._hover = 5
+    QTest.keyClick(w, Qt.Key_U)
+    QTest.keyPress(w, Qt.Key_C)
+    QTest.keyClick(w, Qt.Key_A)
+    QTest.keyRelease(w, Qt.Key_C)
+    enter(w)
+    how = rows(fd)[-1].how
+    assert how[ids[0]] == "click" and how[ids[1]] == how[ids[2]] == "range"
+    assert how[ids[3]] == "click" and how[ids[4]] == "drag" and how[ids[5]] == "key"
+    assert all(how[i] == "fill" for i in ids[6:]) and set(how) == set(ids)
+
+
+def test_real_mouse_drag_events_paint_across_tiles(qapp, tmp_path):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+    fd, gd, s, w = build(tmp_path)
+    w.show()
+    w.show_screen()
+    qapp.processEvents()
+    ids = shown_ids(w)
+    t0, t1 = w._tiles[0], w._tiles[1]
+
+    def ev(kind, tile_from, target, buttons):
+        g = QPointF(target.mapToGlobal(target.rect().center()))
+        loc = QPointF(tile_from.mapFromGlobal(g.toPoint()))
+        return QMouseEvent(kind, loc, g, Qt.LeftButton, buttons, Qt.NoModifier)
+
+    qapp.sendEvent(t0, ev(QEvent.MouseButtonPress, t0, t0, Qt.LeftButton))
+    qapp.sendEvent(t0, ev(QEvent.MouseMove, t0, t1, Qt.LeftButton))
+    qapp.sendEvent(t0, ev(QEvent.MouseButtonRelease, t0, t1, Qt.NoButton))
+    assert w.stamps() == {ids[0]: "turtle_deep", ids[1]: "turtle_deep"}
+    assert not w._dragging

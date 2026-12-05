@@ -215,7 +215,8 @@ class ReviewSession:
     # --- decisions --------------------------------------------------------------------------
 
     def commit(self, labels: Dict[str, str], unsure: Sequence[str] = (),
-               single_rejects: Sequence[str] = ()) -> DecisionRow:
+               single_rejects: Sequence[str] = (),
+               how: Optional[Dict[str, str]] = None) -> DecisionRow:
         eng = self._need_engine()
         grid = self.grid if self.grid is not None else self._prov
         res = eng.commit(labels, unsure, single_rejects)
@@ -225,7 +226,8 @@ class ReviewSession:
             reviewer=self.local.reviewer, time=_now(), screen=res.screen, key="Enter",
             active_ref=res.active_ref, active_range=res.active_range, shown=res.shown,
             labels=res.labels, unsure=res.unsure, single_rejects=res.single_rejects,
-            carried=res.carried, seeds_added=res.seeds_added, zoom=self.zoom, sort=res.sort)
+            carried=res.carried, seeds_added=res.seeds_added, zoom=self.zoom, sort=res.sort,
+            how=None if how is None else dict(how))
         try:
             append_decision(self.log_path, row)
         except BaseException:

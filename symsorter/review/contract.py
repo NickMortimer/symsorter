@@ -22,6 +22,7 @@ DECISIONS_SCHEMA_V1 = "symsorter.review_decisions/1"
 GOLDEN_SCHEMA = "symsorter.review_golden/1"
 # how a golden class ranks its screens: detector score high first, low first, or similarity only
 SORTS = ("high", "low", "look")
+HOWS = ("click", "range", "drag", "fill", "key")  # how a tile's mark was made (log field "how")
 REJECT_CLASS = "reject"  # reserved golden class: its references rank, a click marks reject (no label)
 
 Box = Tuple[float, float, float, float]
@@ -186,6 +187,7 @@ class DecisionRow:
     zoom: Optional[int]
     undo: Optional[int] = None
     sort: Optional[str] = None  # the sort that ranked this screen; None (old rows) = manifest's
+    how: Optional[Dict[str, str]] = None  # shown id -> HOWS for marked tiles; None (old rows)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -200,6 +202,7 @@ class DecisionRow:
             "unsure": list(self.unsure), "single_rejects": list(self.single_rejects),
             "carried": dict(self.carried), "seeds_added": dict(self.seeds_added),
             "zoom": self.zoom, "undo": self.undo, "sort": self.sort,
+            "how": None if self.how is None else dict(self.how),
         }
 
     @staticmethod
@@ -213,6 +216,9 @@ class DecisionRow:
         sort = d.get("sort")
         if sort is not None and sort not in SORTS:
             raise ContractError(f"sort must be one of {SORTS} or absent, got {sort!r}")
+        how = d.get("how")
+        if how is not None and (not isinstance(how, dict) or not set(how.values()) <= set(HOWS)):
+            raise ContractError(f"how must map tile ids to {HOWS} or be absent, got {how!r}")
         try:
             ar = d["active_range"]
             return DecisionRow(
@@ -225,7 +231,7 @@ class DecisionRow:
                 shown=tuple(d["shown"]), labels=dict(d["labels"]), unsure=tuple(d["unsure"]),
                 single_rejects=tuple(d["single_rejects"]), carried=dict(d["carried"]),
                 seeds_added=dict(d["seeds_added"]), zoom=d.get("zoom"), undo=d.get("undo"),
-                sort=sort,
+                sort=sort, how=None if how is None else dict(how),
             )
         except (KeyError, TypeError, ValueError, IndexError) as e:
             raise ContractError(f"malformed decision row ({e!r})") from e
