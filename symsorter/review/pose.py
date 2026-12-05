@@ -113,3 +113,61 @@ def project(p: Pose, u: float, v: float) -> Tuple[float, float]:
     psi = math.radians(p.yaw)
     return (p.easting + fm * math.sin(psi) + rm * math.cos(psi),
             p.northing + fm * math.cos(psi) - rm * math.sin(psi))
+
+
+def unproject(p: Pose, e: float, n: float) -> Tuple[float, float]:
+    """(easting, northing) on the plane -> pixel (u, v). Inverse of project.
+
+    Closed form when k1 = k2 = k3 = 0. Otherwise Newton on project (tol 1e-3 px).
+    """
+    u, v = _unproject_nodist(p, e, n)
+    if p.k1 == 0.0 and p.k2 == 0.0 and p.k3 == 0.0:
+        return u, v
+    return _unproject_newton(p, e, n, u, v)
+
+
+def _unproject_nodist(p: Pose, e: float, n: float) -> Tuple[float, float]:
+    """Invert project ignoring distortion: ground point -> undistorted pixel."""
+    de = e - p.easting
+    dn = n - p.northing
+    psi = math.radians(p.yaw)
+    fm = de * math.sin(psi) + dn * math.cos(psi)
+    rm = de * math.cos(psi) - dn * math.sin(psi)
+    t = math.radians(p.tilt)
+    r = math.radians(p.roll)
+    # Undo heading (done above), then tilt, then roll. Scale is fixed by
+    # the camera sitting h metres above the plane.
+    f0 = fm * math.cos(t) - p.h * math.sin(t)
+    d0 = fm * math.sin(t) + p.h * math.cos(t)
+    r0 = rm
+    scale = r0 * math.sin(r) + d0 * math.cos(r)
+    if scale <= 0:
+        raise ValueError("ray points at or above the horizon; check tilt/roll")
+    x = (r0 * math.cos(r) - d0 * math.sin(r)) / scale
+    y = -f0 / scale
+    return x * p.fx + p.cx, y * p.fy + p.cy
+
+
+def _unproject_newton(p: Pose, e: float, n: float, u: float, v: float,
+                      tol: float = 1e-3, iters: int = 20) -> Tuple[float, float]:
+    """Refine a pixel so project(p, u, v) hits (e, n). Stop when the step < tol px."""
+    for _ in range(iters):
+        pe, pn = project(p, u, v)
+        re, rn = pe - e, pn - n
+        eps = 1e-2
+        pe_u, pn_u = project(p, u + eps, v)
+        pe_v, pn_v = project(p, u, v + eps)
+        j00 = (pe_u - pe) / eps
+        j10 = (pn_u - pn) / eps
+        j01 = (pe_v - pe) / eps
+        j11 = (pn_v - pn) / eps
+        det = j00 * j11 - j01 * j10
+        if abs(det) < 1e-18:
+            break
+        du = (-re * j11 + rn * j01) / det
+        dv = (re * j10 - rn * j00) / det
+        u += du
+        v += dv
+        if math.hypot(du, dv) < tol:
+            break
+    return u, v
