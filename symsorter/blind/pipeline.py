@@ -390,14 +390,17 @@ def _land_flags(looks, image_of, encoder, bank, kinds, bank_encoder):
     """
     if not looks:
         return []
-    flags = []
+    # Batch in frame order so each frame is decoded once, then restore look order.
+    order = sorted(range(len(looks)), key=lambda i: str(looks[i].frame))
+    out = np.zeros(len(looks), dtype=bool)
     step = 64
-    for start in range(0, len(looks), step):
+    for start in range(0, len(order), step):
+        idx = order[start:start + step]
         emb = embed_looks(
-            looks[start:start + step], image_of, encoder, bank_encoder=bank_encoder,
+            [looks[i] for i in idx], image_of, encoder, bank_encoder=bank_encoder,
         )
-        flags.append(land_like(emb, bank, kinds))
-    return np.concatenate(flags)
+        out[idx] = land_like(emb, bank, kinds)
+    return out
 
 
 def _group_cells(surveys: list[_Survey]) -> dict[str, list[_Cell]]:
