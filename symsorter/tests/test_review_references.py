@@ -103,14 +103,18 @@ def test_non_turtle_default_range_is_none_and_auto_still_works(tmp_path):
         ("turtle", None), ("glare", "auto"), ("waves", None), ("waves", "auto")]
 
 
-def test_real_golden_v3_sorts():
-    """waves/v3 (score_weight 0, score_range null) -> look; turtle/v3 -> high (read-only)."""
+def test_real_golden_library_loads():
+    """The live library (read-only): reject/v1 sorts look with no score range, turtle/v3 high,
+    and the whole root passes the reserved-name check."""
     root = Path.home() / "proj" / "review" / "golden"
-    if not (root / "waves" / "v3").is_dir() or not (root / "turtle" / "v3").is_dir():
+    if not (root / "reject" / "v1").is_dir() or not (root / "turtle" / "v3").is_dir():
         pytest.skip("golden library not on this machine")
-    assert load_golden(root / "waves" / "v3").sort == "look"
+    rej = load_golden(root / "reject" / "v1")
+    assert rej.sort == "look" and all(r is None for r in rej.score_ranges)
+    assert set(rej.labels) == {"reject"}
     assert load_golden(root / "turtle" / "v3").sort == "high"
-    assert all(r is None for r in load_golden(root / "waves" / "v3").score_ranges)
+    refs, used = load_references(root)
+    assert "waves" not in used and "boat" not in used and used["reject"] == "v1"
 
 
 # --- the reserved class "reject" ------------------------------------------------------------
