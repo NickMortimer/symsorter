@@ -43,7 +43,9 @@ def test_project_round_trip_exact_keys(tmp_path):
         "slice_px",
         "margin_px",
         "classes",
+        "legend",
     }
+    assert raw["legend"] == {name: None for name in DOT_CLASSES}
     assert raw["set_uuid"] == "set-1"
     assert raw["schema"] == PROJECT_SCHEMA
     assert raw["slices"] == [
@@ -53,6 +55,51 @@ def test_project_round_trip_exact_keys(tmp_path):
     assert set(raw["slices"][0]) == {"slice", "image"}
     assert raw["classes"] == list(DOT_CLASSES)
     assert load_project(tmp_path) == p
+
+
+def test_missing_legend_key_is_all_null(tmp_path):
+    _touch_images(tmp_path, "aaa")
+    (tmp_path / "project.json").write_text(
+        json.dumps(
+            {
+                "schema": PROJECT_SCHEMA,
+                "set_uuid": "set-1",
+                "review_uuid": "rev-1",
+                "reviewer": "ada",
+                "slices": [{"slice": "aaa", "image": "images/aaa.jpg"}],
+                "slice_px": 624,
+                "margin_px": 64,
+                "classes": list(DOT_CLASSES),
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_project(tmp_path)
+    assert getattr(loaded, "legend", None) == {name: None for name in DOT_CLASSES}
+
+
+def test_listed_legend_file_must_exist(tmp_path):
+    _touch_images(tmp_path, "aaa")
+    legend = {name: None for name in DOT_CLASSES}
+    legend["ray"] = "legend/ray.jpg"
+    (tmp_path / "project.json").write_text(
+        json.dumps(
+            {
+                "schema": PROJECT_SCHEMA,
+                "set_uuid": "set-1",
+                "review_uuid": "rev-1",
+                "reviewer": "ada",
+                "slices": [{"slice": "aaa", "image": "images/aaa.jpg"}],
+                "slice_px": 624,
+                "margin_px": 64,
+                "classes": list(DOT_CLASSES),
+                "legend": legend,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="legend"):
+        load_project(tmp_path)
 
 
 def test_wrong_schema_raises(tmp_path):
