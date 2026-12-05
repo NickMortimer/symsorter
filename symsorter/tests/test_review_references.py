@@ -114,7 +114,12 @@ def test_real_golden_library_loads():
     assert set(rej.labels) == {"reject"}
     assert load_golden(root / "turtle" / "v3").sort == "high"
     refs, used = load_references(root)
-    assert "waves" not in used and "boat" not in used and used["reject"] == "v1"
+    assert "waves" not in used and "boat" not in used and "reject" in used
+    # reject ids never clash with a retired library a laptop may still hold (it is not deleted
+    # by review-sync pull): "duplicate reference id" would stop the session opening
+    retired = {i for d in (root.parent / "golden_retired").glob("*/v*") if d.is_dir()
+               for i in load_golden(d).ids}
+    assert not retired & {r.id for r in refs if is_reject(r)}
 
 
 # --- the reserved class "reject" ------------------------------------------------------------
