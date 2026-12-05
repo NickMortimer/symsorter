@@ -14,6 +14,7 @@ import pytest
 from PIL import Image
 
 from symsorter.blind.cells import build_cells, cell_side, cluster_animals, strata
+from symsorter.blind.dots import DOT_CLASSES
 from symsorter.blind.exifpose import LocalFrame, flights, poses_from_exif
 from symsorter.blind.marks import read_labelme
 from symsorter.blind.output import sha256_file
@@ -32,7 +33,7 @@ OCEAN = np.array([0, 1, 0, 0], np.float32)
 ANIMAL = np.array([0, 0, 1, 0], np.float32)
 PROJECT_KEYS = {
     "schema", "set_uuid", "review_uuid", "reviewer", "slices",
-    "slice_px", "margin_px", "classes",
+    "slice_px", "margin_px", "classes", "legend",
 }
 
 
@@ -338,6 +339,14 @@ def _decrypt(path: Path) -> list[dict]:
     return [json.loads(line) for line in proc.stdout.decode().splitlines() if line]
 
 
+def _assert_clean_jpeg(path: Path) -> None:
+    with Image.open(path) as im:
+        assert len(im.getexif()) == 0
+        assert "icc_profile" not in im.info
+        assert "exif" not in im.info
+        assert "xmp" not in im.info
+
+
 def _reviewer_dirs(out: Path) -> list[Path]:
     return sorted(p for p in out.iterdir() if p.is_dir() and p.name.startswith("reviewer-"))
 
@@ -410,22 +419,43 @@ def test_no_leak(built):
     forbidden.extend(sorted(world["stems"]))
     for folder in folders:
         names = {path.name for path in folder.iterdir()}
-        assert names == {"project.json", "images"}
+        assert names == {"project.json", "images", "legend"}
         images = list((folder / "images").iterdir())
         assert images and all(path.is_file() and path.suffix == ".jpg" for path in images)
+        legend_dir = folder / "legend"
+        assert legend_dir.is_dir()
+        legend_files = list(legend_dir.iterdir())
+        assert all(path.is_file() and path.suffix == ".jpg" and path.stem in DOT_CLASSES
+                   for path in legend_files)
         raw = (folder / "project.json").read_text(encoding="utf-8")
         project = json.loads(raw)
         assert set(project) == PROJECT_KEYS
+        assert set(project["legend"]) == set(DOT_CLASSES)
+        for name, rel in project["legend"].items():
+            if rel is None:
+                assert not (legend_dir / f"{name}.jpg").exists()
+            else:
+                assert rel == f"legend/{name}.jpg"
+                assert (folder / rel).is_file()
         blob = raw.encode("utf-8")
         for image in images:
             blob += image.read_bytes()
-            with Image.open(image) as im:
-                assert len(im.getexif()) == 0
-                assert "icc_profile" not in im.info
-                assert "exif" not in im.info
-                assert "xmp" not in im.info
+            _assert_clean_jpeg(image)
+        for image in legend_files:
+            blob += image.read_bytes()
+            _assert_clean_jpeg(image)
         for token in forbidden:
             assert token.encode("utf-8") not in blob
+    legends = [
+        json.loads((folder / "project.json").read_text(encoding="utf-8"))["legend"]
+        for folder in folders
+    ]
+    assert legends[0] == legends[1] == legends[2] == legends[3]
+    packs = [
+        sorted((path.name, path.read_bytes()) for path in (folder / "legend").iterdir())
+        for folder in folders
+    ]
+    assert packs[0] == packs[1] == packs[2] == packs[3]
 
 
 def test_reviewer_lists_follow_global_order(built):
@@ -558,6 +588,16 @@ def test_dets_manifest_must_match_card(world, gpg_env, tmp_path):
     with pytest.raises(ValueError, match="weights_sha256"):
         _run(world, out, dets_dir=dets)
     assert not out.exists()
+
+
+def test_key_lists_legend_version_and_item(built, gpg_env):
+    from symsorter.blind.legend import legend_record
+
+    records = _decrypt(built["out"] / "key.jsonl.gpg")
+    run_rec = next(rec for rec in records if rec["kind"] == "run")
+    assert run_rec["legend"] == legend_record(
+        built["world"]["golden"], {USED.split("/")[-1]}
+    )
 
 
 def test_set_card_written(built, gpg_env):

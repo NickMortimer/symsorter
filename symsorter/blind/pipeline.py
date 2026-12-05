@@ -11,6 +11,7 @@ import csv
 import fnmatch
 import json
 import math
+import shutil
 import subprocess
 import uuid
 from collections import Counter, defaultdict, deque
@@ -30,6 +31,7 @@ from symsorter.blind.cells import (
 )
 from symsorter.blind.dots import DotProject, save_project
 from symsorter.blind.exclude import embed_looks, land_like, load_bank
+from symsorter.blind.legend import build_legend, legend_record
 from symsorter.blind.exifpose import (
     LocalFrame,
     fit_height_offset,
@@ -250,11 +252,21 @@ def _build(opts, out, card, shares, reviewers, budget, double, exif_reader, enco
             "predictor_score": cell.score,
         })
 
+    flights_sliced = _flight_names(prepared)
+    legend_rel: dict[str, str | None] | None = None
+    legend_src: Path | None = None
     for name in reviewers:
         directory = out / f"reviewer-{review_of[name]}"
         directory.mkdir(parents=True, exist_ok=True)
+        legend_dir = directory / "legend"
+        if legend_rel is None or legend_src is None:
+            legend_rel = build_legend(opts.golden_root, legend_dir, flights_sliced)
+            legend_src = legend_dir
+        else:
+            shutil.copytree(legend_src, legend_dir)
         save_project(directory, DotProject(
             set_uuid, review_of[name], name, tuple(per_reviewer[name]),
+            legend=legend_rel,
         ))
 
     write_slices_csv(out / "slices.csv", csv_rows)
@@ -473,6 +485,7 @@ def _key_records(
         "took_all": took_all,
         "review_uuids": review_of,
         "args": _args_dict(opts),
+        "legend": legend_record(opts.golden_root, _flight_names(surveys)),
     }]
     for survey in surveys:
         counts = Counter(survey.stratum_of.values())
@@ -718,6 +731,11 @@ def _locate(parts: list[str], roots) -> Path | None:
         if candidate.is_dir():
             return candidate
     return None
+
+
+def _flight_names(surveys) -> set[str]:
+    """Last path part of each survey line being sliced."""
+    return {survey.line.strip().rstrip("/").split("/")[-1] for survey in surveys}
 
 
 def _reject_versions(golden_root: Path) -> list[str]:

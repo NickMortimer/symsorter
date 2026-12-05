@@ -50,6 +50,15 @@ class DotProject:
     slice_px: int = 624
     margin_px: int = 64
     classes: tuple[str, ...] = DOT_CLASSES
+    legend: dict[str, str | None] | None = None
+
+    def __post_init__(self) -> None:
+        raw = self.legend if isinstance(self.legend, dict) else {}
+        full: dict[str, str | None] = {}
+        for name in self.classes:
+            value = raw.get(name)
+            full[name] = value if isinstance(value, str) and value else None
+        object.__setattr__(self, "legend", full)
 
 
 @dataclass(frozen=True)
@@ -75,6 +84,7 @@ def save_project(directory: Path, project: DotProject) -> None:
         "slice_px": project.slice_px,
         "margin_px": project.margin_px,
         "classes": list(project.classes),
+        "legend": {name: (project.legend or {}).get(name) for name in project.classes},
     }
     path = Path(directory) / "project.json"
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -109,6 +119,7 @@ def load_project(directory: Path) -> DotProject:
             slice_px=int(data["slice_px"]),
             margin_px=int(data["margin_px"]),
             classes=tuple(data["classes"]),
+            legend=_read_legend(data, tuple(data["classes"]), path, directory),
         )
     except ValueError:
         raise
@@ -118,6 +129,27 @@ def load_project(directory: Path) -> DotProject:
     if absent:
         raise ValueError(f"{path}: missing image {absent[0]} ({len(absent)} absent)")
     return project
+
+
+def _read_legend(data: dict, classes: tuple[str, ...], path: Path, directory: Path) -> dict[str, str | None]:
+    """Missing ``legend`` is all null so an older project still opens."""
+    if "legend" not in data or data["legend"] is None:
+        return {name: None for name in classes}
+    raw = data["legend"]
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: legend must be an object")
+    out: dict[str, str | None] = {}
+    for name in classes:
+        value = raw.get(name)
+        if value is None:
+            out[name] = None
+            continue
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{path}: bad legend entry for {name}")
+        if not (Path(directory) / value).is_file():
+            raise ValueError(f"{path}: missing legend {value}")
+        out[name] = value
+    return out
 
 
 def _row_dict(row: DotRow) -> dict:

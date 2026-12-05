@@ -1,13 +1,23 @@
 """Dot review window: class keys, clicks in image pixels, save and resume."""
+import json
+
 import pytest
 from PIL import Image
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel
 
 import symsorter.ui.slice_review as sr
-from symsorter.blind.dots import DotProject, DotRow, append_row, load_rows, save_project
+from symsorter.blind.dots import (
+    DOT_CLASSES,
+    DotProject,
+    DotRow,
+    append_row,
+    load_rows,
+    save_project,
+)
+from symsorter.outline.edit_geom import fit_view, zoom_at_pointer
 from symsorter.ui.dot_review import DotReviewDialog
 from symsorter.ui.slice_review import open_slice_project_dialog
 
@@ -203,3 +213,211 @@ def test_open_slice_project_dialog_routes_dot_schema(qapp, tmp_path, monkeypatch
     finally:
         dlg.close()
         sr._OPEN.clear()
+
+
+def _wheel(widget, pos: QPointF, delta: int) -> None:
+    local = QPointF(pos)
+    event = QWheelEvent(
+        local,
+        QPointF(widget.mapToGlobal(local.toPoint())),
+        QPoint(0, 0),
+        QPoint(0, delta),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    widget.wheelEvent(event)
+
+
+def _mouse(widget, kind, pos: QPoint, button, buttons, mods=Qt.NoModifier) -> None:
+    local = QPointF(pos)
+    event = QMouseEvent(
+        kind,
+        local,
+        QPointF(widget.mapToGlobal(pos)),
+        button,
+        buttons,
+        mods,
+    )
+    if kind == QEvent.Type.MouseButtonPress:
+        widget.mousePressEvent(event)
+    elif kind == QEvent.Type.MouseMove:
+        widget.mouseMoveEvent(event)
+    else:
+        widget.mouseReleaseEvent(event)
+
+
+def _render(widget) -> QImage:
+    image = QImage(widget.size(), QImage.Format_ARGB32)
+    image.fill(QColor(20, 20, 20))
+    painter = QPainter(image)
+    try:
+        widget.render(painter, QPoint())
+    finally:
+        painter.end()
+    return image
+
+
+def test_wheel_up_maps_click_to_zoomed_pixel(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    pointer = QPointF(80, 30)
+    other = QPointF(200, 150)
+    focus_before = dlg.to_image(pointer)
+    z, ox, oy = fit_view(view_w=400, view_h=300, img_w=752, img_h=752)
+    nz, nox, noy = zoom_at_pointer(
+        zoom=z, offset_x=ox, offset_y=oy,
+        pointer_x=float(pointer.x()), pointer_y=float(pointer.y()), factor=1.15,
+    )
+    _wheel(dlg.view, pointer, 120)
+    focus = dlg.to_image(pointer)
+    mapped = dlg.to_image(other)
+    assert (focus.x(), focus.y()) == pytest.approx(
+        (focus_before.x(), focus_before.y()), abs=0.05
+    )
+    assert (mapped.x(), mapped.y()) == pytest.approx(
+        ((other.x() - nox) / nz, (other.y() - noy) / nz), abs=0.05
+    )
+    QTest.mouseClick(dlg.view, Qt.LeftButton, Qt.NoModifier, QPoint(200, 150))
+    assert len(dlg.dots) == 1
+    assert (dlg.dots[0].x, dlg.dots[0].y) == pytest.approx(
+        (mapped.x(), mapped.y()), abs=0.05
+    )
+
+
+def test_right_drag_pans_and_adds_no_dot(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    before = dlg.to_image(QPointF(200, 150))
+    view = dlg.view
+    _mouse(view, QEvent.Type.MouseButtonPress, QPoint(100, 100),
+           Qt.RightButton, Qt.RightButton)
+    assert view.cursor().shape() == Qt.ClosedHandCursor
+    _mouse(view, QEvent.Type.MouseMove, QPoint(150, 130),
+           Qt.NoButton, Qt.RightButton)
+    _mouse(view, QEvent.Type.MouseButtonRelease, QPoint(150, 130),
+           Qt.RightButton, Qt.NoButton)
+    assert view.cursor().shape() == Qt.ArrowCursor
+    after = dlg.to_image(QPointF(200, 150))
+    zoom = 300 / 752
+    assert after.x() == pytest.approx(before.x() - 50 / zoom, abs=0.05)
+    assert after.y() == pytest.approx(before.y() - 30 / zoom, abs=0.05)
+    assert dlg.dots == ()
+
+
+def test_alt_left_drag_pans_and_adds_no_dot(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    before = dlg.to_image(QPointF(200, 150))
+    view = dlg.view
+    mods = Qt.AltModifier
+    _mouse(view, QEvent.Type.MouseButtonPress, QPoint(80, 40),
+           Qt.LeftButton, Qt.LeftButton, mods)
+    assert view.cursor().shape() == Qt.ClosedHandCursor
+    _mouse(view, QEvent.Type.MouseMove, QPoint(110, 70),
+           Qt.NoButton, Qt.LeftButton, mods)
+    _mouse(view, QEvent.Type.MouseButtonRelease, QPoint(110, 70),
+           Qt.LeftButton, Qt.NoButton, mods)
+    after = dlg.to_image(QPointF(200, 150))
+    zoom = 300 / 752
+    assert after.x() == pytest.approx(before.x() - 30 / zoom, abs=0.05)
+    assert after.y() == pytest.approx(before.y() - 30 / zoom, abs=0.05)
+    assert dlg.dots == ()
+
+
+def test_f_refits(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    _wheel(dlg.view, QPointF(80, 30), 120)
+    zoomed = dlg.to_image(QPointF(200, 150))
+    assert (zoomed.x(), zoomed.y()) != pytest.approx((376, 376), abs=1)
+    QTest.keyClick(dlg, Qt.Key_F)
+    fitted = dlg.to_image(QPointF(200, 150))
+    assert (fitted.x(), fitted.y()) == pytest.approx((376, 376), abs=0.05)
+
+
+def test_new_slice_opens_fitted(qapp, tmp_path):
+    _project(tmp_path, n=2)
+    dlg = _open(qapp, tmp_path)
+    _wheel(dlg.view, QPointF(80, 30), 120)
+    zoomed = dlg.to_image(QPointF(200, 150))
+    assert (zoomed.x(), zoomed.y()) != pytest.approx((376, 376), abs=1)
+    QTest.keyClick(dlg, Qt.Key_D)
+    assert dlg.status_label.text() == _status(2, 2)
+    fitted = dlg.to_image(QPointF(200, 150))
+    assert (fitted.x(), fitted.y()) == pytest.approx((376, 376), abs=0.05)
+
+
+def test_marker_is_filled_disc_with_black_ring(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyClick(dlg, Qt.Key_3)
+    QTest.mouseClick(dlg.view, Qt.LeftButton, Qt.NoModifier, QPoint(200, 150))
+    qapp.processEvents()
+    dlg.view.repaint()
+
+    def _assert_ring(image: QImage) -> None:
+        fill = image.pixelColor(200, 150)
+        assert fill.blue() > 140 and fill.blue() > fill.red()
+        inner = image.pixelColor(203, 150)
+        assert inner.blue() > 100
+        ring = image.pixelColor(207, 150)
+        assert ring.red() < 40 and ring.green() < 40 and ring.blue() < 40
+
+    _assert_ring(_render(dlg.view))
+    _wheel(dlg.view, QPointF(200, 150), 120)
+    dlg.view.repaint()
+    _assert_ring(_render(dlg.view))
+
+
+def test_legend_tiles_in_key_order_with_name_and_letter(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    tiles = getattr(dlg, "legend_tiles", None)
+    assert tiles is not None and len(tiles) == 7
+    assert [tile.key for tile in tiles] == ["1", "2", "3", "4", "5", "6", "U"]
+    assert [tile.class_name for tile in tiles] == list(DOT_CLASSES)
+    assert [tile.name_label.text() for tile in tiles] == list(DOT_CLASSES)
+    assert [tile.letter_label.text() for tile in tiles] == ["1", "2", "3", "4", "5", "6", "U"]
+    assert tiles[0].current
+    assert all(tile.plain for tile in tiles)
+    colour = tiles[2].swatch.pixmap().toImage().pixelColor(8, 8)
+    assert colour.name() == QColor("#1f77b4").name()
+
+
+def test_legend_click_sets_class(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    tiles = dlg.legend_tiles
+    QTest.mouseClick(tiles[4], Qt.LeftButton)
+    qapp.processEvents()
+    assert dlg.status_label.text() == _status(1, 1, "shark")
+    assert tiles[4].current
+    assert not tiles[0].current
+    QTest.mouseClick(dlg.view, Qt.LeftButton, Qt.NoModifier, _CLICK)
+    assert len(dlg.dots) == 1
+    assert dlg.dots[0].cls == "shark"
+
+
+def test_legend_thumb_or_plain_tile(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    legend = tmp_path / "legend"
+    legend.mkdir()
+    Image.new("RGB", (40, 20), (240, 10, 10)).save(legend / "ray.jpg", quality=92)
+    path = tmp_path / "project.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["legend"] = {name: None for name in DOT_CLASSES}
+    raw["legend"]["ray"] = "legend/ray.jpg"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    dlg = _open(qapp, tmp_path)
+    by_name = {tile.class_name: tile for tile in dlg.legend_tiles}
+    assert by_name["dugong"].plain
+    plain = by_name["dugong"].swatch.pixmap().toImage().pixelColor(8, 8)
+    assert plain.name() == QColor("#1f77b4").name()
+    ray = by_name["ray"]
+    assert not ray.plain
+    assert ray.swatch.pixmap().width() == 96
+    assert ray.swatch.pixmap().height() == 96
+    red = ray.swatch.pixmap().toImage().pixelColor(8, 8)
+    assert red.red() > 180 and red.green() < 80 and red.blue() < 80
