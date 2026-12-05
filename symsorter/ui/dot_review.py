@@ -1,8 +1,8 @@
 """Dot review window: the reviewer's own dots on a blind slice.
 
 No outlines, scores, strata, or file names. Rows append to ``review.jsonl``.
-Wheel zoom and drag-pan match the outline canvas. A legend under the image
-shows each class.
+Wheel zoom and drag-pan match the outline canvas. The class is chosen from a
+reference cell, the same way the review window picks its brush.
 """
 from __future__ import annotations
 
@@ -11,13 +11,12 @@ from pathlib import Path
 
 from PIL import Image
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QWheelEvent
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QWheelEvent
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
+    QHBoxLayout,
     QLabel,
-    QLayout,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -46,6 +45,9 @@ _DOT_RADIUS = 7.0
 _RING_WIDTH = 2
 _ZOOM_STEP = 1.15  # same step as OutlineCanvas.wheelEvent
 _DONE = "All slices done"
+POPUP_THUMB = 96  # reference thumbs in the reference popup
+ACTIVE_OUTLINE = "#ffb000"
+_KEY_OF = {name: key for key, name in KEYS.items()}
 
 
 def _load_rgb(path: Path) -> QImage:
@@ -72,128 +74,97 @@ def _thumb_pixmap(project_dir: Path, rel: str | None) -> QPixmap | None:
     return QPixmap.fromImage(image)
 
 
-class _FlowLayout(QLayout):
-    """One wrapping row of legend tiles."""
+def _draw_band(p: QPainter, r: QRect, text: str, bold: bool,
+               fill: QColor = QColor(0, 0, 0, 170)) -> None:
+    p.fillRect(r, fill)
+    f = QFont()
+    f.setBold(bold)
+    f.setPixelSize(max(10, min(18, r.height() - 6)))
+    p.setFont(f)
+    p.setPen(QColor(255, 255, 255))
+    p.drawText(r.adjusted(4, 0, -4, 0), Qt.AlignCenter,
+               p.fontMetrics().elidedText(text, Qt.ElideRight, r.width() - 8))
 
-    def __init__(self, spacing: int = 8):
+
+def _draw_swatch(p: QPainter, r: QRect, label: str, fill: QColor) -> None:
+    """The previous class, small (bottom right, above the brush band): its colour and name."""
+    p.fillRect(r, fill)
+    p.setPen(QPen(QColor(255, 255, 255), 1))
+    p.drawRect(r.adjusted(0, 0, -1, -1))
+    f = QFont()
+    f.setPixelSize(max(8, min(12, r.height() // 3)))
+    p.setFont(f)
+    p.setPen(QColor(255, 255, 255))
+    p.drawText(r.adjusted(2, 0, -2, 0), Qt.AlignCenter | Qt.TextWordWrap,
+               label.replace("_", " "))
+
+
+def _square_pixmap(color: QColor, source: QPixmap | None, side: int) -> QPixmap:
+    """A ``side`` square: the thumb letterboxed, or a plain fill of the marker colour."""
+    shown = QPixmap(side, side)
+    if source is None or source.isNull():
+        shown.fill(color)
+        return shown
+    shown.fill(QColor(32, 32, 32))
+    pic = source.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    painter = QPainter(shown)
+    painter.drawPixmap((side - pic.width()) // 2, (side - pic.height()) // 2, pic)
+    painter.end()
+    return shown
+
+
+class _RefCell(QLabel):
+    """Top-left of the dot window: the current class thumb, its name and key, the marker
+    colour as the brush band, and the previous class as a small swatch. A click opens the
+    reference popup."""
+
+    def __init__(self, window: "DotReviewDialog"):
         super().__init__()
-        self.setContentsMargins(0, 4, 0, 4)
-        self._spacing = spacing
-        self._items: list = []
+        self._window = window
+        self.lines: tuple[str, str] = ("", "")  # (class, key) as drawn
+        self.previous: str | None = None
+        self.setObjectName("refcell")
+        self.setAlignment(Qt.AlignCenter)
+        self.setFixedSize(200, 200)
+        self.setStyleSheet(f"QLabel#refcell {{ border: 3px solid {ACTIVE_OUTLINE}; }}")
 
-    def addItem(self, item) -> None:  # noqa: N802
-        self._items.append(item)
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._window.open_ref_popup()
+        event.accept()
 
-    def count(self) -> int:
-        return len(self._items)
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        event.accept()
 
-    def itemAt(self, index: int):  # noqa: N802
-        if 0 <= index < len(self._items):
-            return self._items[index]
-        return None
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.accept()
 
-    def takeAt(self, index: int):  # noqa: N802
-        if 0 <= index < len(self._items):
-            return self._items.pop(index)
-        return None
-
-    def expandingDirections(self):  # noqa: N802
-        return Qt.Orientation(0)
-
-    def hasHeightForWidth(self) -> bool:  # noqa: N802
-        return True
-
-    def heightForWidth(self, width: int) -> int:  # noqa: N802
-        return self._arrange(QRect(0, 0, width, 0), test=True)
-
-    def setGeometry(self, rect) -> None:  # noqa: N802
-        super().setGeometry(rect)
-        self._arrange(rect, test=False)
-
-    def sizeHint(self) -> QSize:  # noqa: N802
-        margins = self.contentsMargins()
-        width = margins.left() + margins.right()
-        height = 0
-        for item in self._items:
-            hint = item.sizeHint()
-            width += hint.width() + self._spacing
-            height = max(height, hint.height())
-        if self._items:
-            width -= self._spacing
-        return QSize(max(width, 1), max(height + margins.top() + margins.bottom(), 1))
-
-    def minimumSize(self) -> QSize:  # noqa: N802
-        size = QSize()
-        for item in self._items:
-            size = size.expandedTo(item.minimumSize())
-        margins = self.contentsMargins()
-        return size + QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
-
-    def _arrange(self, rect: QRect, test: bool) -> int:
-        margins = self.contentsMargins()
-        space = self._spacing
-        x = rect.x() + margins.left()
-        y = rect.y() + margins.top()
-        line_h = 0
-        right = rect.right() - margins.right()
-        origin = rect.x() + margins.left()
-        for item in self._items:
-            hint = item.sizeHint()
-            w, h = hint.width(), hint.height()
-            if x + w > right + 1 and x > origin:
-                x = origin
-                y += line_h + space
-                line_h = 0
-            if not test:
-                item.setGeometry(QRect(x, y, w, h))
-            x += w + space
-            line_h = max(line_h, h)
-        return y + line_h + margins.bottom() - rect.y()
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._window._render_cell()
 
 
-class _LegendBar(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._flow = _FlowLayout()
-        self.setLayout(self._flow)
-        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        policy.setHeightForWidth(True)
-        self.setSizePolicy(policy)
+class _ClassTile(QFrame):
+    """One class in the popup: a 96 px thumb, the class name, then the key letter."""
 
-    def hasHeightForWidth(self) -> bool:  # noqa: N802
-        return True
-
-    def heightForWidth(self, width: int) -> int:  # noqa: N802
-        return self._flow.heightForWidth(width)
-
-
-class _LegendTile(QFrame):
-    """96 px thumb, class name, then the key letter. A plain swatch if there is no thumb."""
-
-    clicked = Signal(str)
-
-    def __init__(self, key: str, name: str, color: QColor, pixmap: QPixmap | None):
+    def __init__(self, key: str, name: str, color: QColor, pixmap: QPixmap | None, on_click):
         super().__init__()
         self.key = key
         self.class_name = name
         self.plain = pixmap is None
-        self.current = False
-        self.setObjectName("legendTile")
+        self._on_click = on_click
+        self.setObjectName("classTile")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(2)
         self.swatch = QLabel()
-        self.swatch.setFixedSize(96, 96)
-        if pixmap is None:
-            shown = QPixmap(96, 96)
-            shown.fill(color)
-        else:
-            shown = pixmap.scaled(96, 96, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-        self.swatch.setPixmap(shown)
+        self.swatch.setFixedSize(POPUP_THUMB, POPUP_THUMB)
+        self.swatch.setAlignment(Qt.AlignCenter)
+        self.swatch.setPixmap(_square_pixmap(color, pixmap, POPUP_THUMB))
         self.name_label = QLabel(name)
         self.name_label.setAlignment(Qt.AlignHCenter)
         self.name_label.setWordWrap(True)
-        self.name_label.setFixedWidth(96)
+        self.name_label.setFixedWidth(POPUP_THUMB)
         self.letter_label = QLabel(key)
         self.letter_label.setAlignment(Qt.AlignHCenter)
         layout.addWidget(self.swatch)
@@ -204,18 +175,60 @@ class _LegendTile(QFrame):
         self.set_current(False)
 
     def set_current(self, on: bool) -> None:
-        self.current = on
-        border = "#f0c000" if on else "#333333"
+        border = ACTIVE_OUTLINE if on else "transparent"
         self.setStyleSheet(
-            f"QFrame#legendTile {{ border: 3px solid {border}; background: #1c1c1c; }}"
-            "QFrame#legendTile QLabel { color: white; }"
+            f"QFrame#classTile {{ border: 3px solid {border}; background: #1c1c1c; }}"
+            "QFrame#classTile QLabel { color: #ddd; }"
         )
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
-            self.clicked.emit(self.key)
+            self._on_click()
             return
         super().mousePressEvent(event)
+
+
+class _RefPopup(QFrame):
+    """One thumb per class, in key order. A tile selects that class and closes; Esc or a
+    click outside closes."""
+
+    def __init__(self, window: "DotReviewDialog"):
+        super().__init__(window, Qt.Popup)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self._window = window
+        self.setObjectName("refpopup")
+        self.setStyleSheet(
+            "QFrame#refpopup { background: #202020; border: 2px solid #888; } "
+            "QLabel { color: #ddd; }"
+        )
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 6, 6, 6)
+        outer.addWidget(QLabel("click a class · Esc closes"))
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.tiles: list[_ClassTile] = []
+        current = window._state.cls if window._state is not None else None
+        for key, name in KEYS.items():
+            tile = _ClassTile(
+                key, name, _CLASS_COLOR[name], window._thumbs.get(name),
+                lambda key=key: window._pick_class(key),
+            )
+            tile.set_current(name == current)
+            self.tiles.append(tile)
+            row.addWidget(tile)
+        outer.addLayout(row)
+        self.adjustSize()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_Escape:
+            self.close()
+        else:
+            super().keyPressEvent(event)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self._window._popup is self:
+            self._window._popup = None
+        super().closeEvent(event)
 
 
 class _SliceView(QWidget):
@@ -426,6 +439,12 @@ class DotReviewDialog(QDialog):
         self._state: DotState | None = None
         self._index: int | None = None
         self._t0 = 0.0
+        self._previous: str | None = None
+        self._popup: _RefPopup | None = None
+        legend = self.project.legend or {}
+        self._thumbs = {
+            name: _thumb_pixmap(self.project_dir, legend.get(name)) for name in KEYS.values()
+        }
 
         self.setWindowTitle("Dot review")
         self.resize(980, 980)
@@ -433,19 +452,13 @@ class DotReviewDialog(QDialog):
         self.view.clicked.connect(self._on_click)
         self.status_label = QLabel("")
         self.status_label.setFocusPolicy(Qt.NoFocus)
-        self._legend = _LegendBar()
-        self.legend_tiles: list[_LegendTile] = []
-        legend = self.project.legend or {}
-        for key, name in KEYS.items():
-            tile = _LegendTile(
-                key, name, _CLASS_COLOR[name], _thumb_pixmap(self.project_dir, legend.get(name))
-            )
-            tile.clicked.connect(self._on_legend)
-            self._legend._flow.addWidget(tile)
-            self.legend_tiles.append(tile)
+        self.ref_cell = _RefCell(self)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.ref_cell, 0, Qt.AlignTop)
+        row.addWidget(self.view, 1)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.view, stretch=1)
-        layout.addWidget(self._legend)
+        layout.addLayout(row, stretch=1)
         layout.addWidget(self.status_label)
         self._open_at(first_not_done(self.project, self._rows))
 
@@ -461,44 +474,123 @@ class DotReviewDialog(QDialog):
         super().showEvent(event)
         self.setFocus()
 
+    def open_ref_popup(self) -> _RefPopup | None:
+        """Click on the reference cell: one thumb per class."""
+        if self._state is None:
+            return None
+        self._close_popup()
+        pop = _RefPopup(self)
+        self._popup = pop
+        at = self.ref_cell.mapToGlobal(QPoint(0, 0))
+        pop.move(at.x(), at.y())
+        pop.show()
+        return pop
+
+    def _close_popup(self) -> None:
+        if self._popup is not None:
+            self._popup.close()
+
+    def _pick_class(self, key: str) -> None:
+        self._close_popup()
+        self._select_class(key)
+
+    def _select_class(self, key: str) -> None:
+        if self._state is None or self._index is None:
+            return
+        old = self._state.cls
+        self._state.set_class(key)
+        if self._state.cls != old:
+            self._previous = old
+        self.status_label.setText(
+            _status_text(self._index + 1, len(self.project.slices), self._state.cls)
+        )
+        self._render_cell()
+
+    def _swap_class(self) -> None:
+        """X: the current and previous class trade places. Nothing, with no previous yet."""
+        if self._state is None or self._index is None or self._previous is None:
+            return
+        key = _KEY_OF.get(self._previous)
+        if key is None:
+            return
+        current = self._state.cls
+        self._state.set_class(key)
+        self._previous = current
+        self.status_label.setText(
+            _status_text(self._index + 1, len(self.project.slices), self._state.cls)
+        )
+        self._render_cell()
+
+    def _render_cell(self) -> None:
+        # setFixedSize runs from _RefCell.__init__, before this attribute exists.
+        cell = getattr(self, "ref_cell", None)
+        if cell is None:
+            return
+        size = cell.size() - QSize(6, 6)
+        side = max(1, min(size.width(), size.height())) if size.width() > 1 else 160
+        if self._state is None:
+            pm = QPixmap(side, side)
+            pm.fill(QColor(32, 32, 32))
+            cell.setPixmap(pm)
+            cell.lines = ("", "")
+            cell.previous = None
+            cell.setToolTip("")
+            return
+        name = self._state.cls
+        key = _KEY_OF[name]
+        color = _CLASS_COLOR.get(name, QColor("white"))
+        pm = _square_pixmap(color, self._thumbs.get(name), side)
+        band = max(16, side // 8)
+        painter = QPainter(pm)
+        _draw_band(painter, QRect(0, 0, side, band), f"{name} · {key}", True)
+        _draw_band(
+            painter, QRect(0, side - band, side, band), name.replace("_", " "), True, color
+        )
+        previous = self._previous
+        if previous:
+            sw = max(24, side // 3)
+            _draw_swatch(
+                painter,
+                QRect(side - sw - 3, side - band - sw // 2 - 3, sw, sw // 2),
+                previous,
+                _CLASS_COLOR.get(previous, QColor("white")),
+            )
+        painter.end()
+        cell.setPixmap(pm)
+        cell.lines = (name, key)
+        cell.previous = previous
+        extra = f" (X: {previous})" if previous else ""
+        cell.setToolTip(f"{name} · {key}{extra} · click: pick a class")
+
     def _open_at(self, index: int | None) -> None:
+        self._close_popup()
+        # The class and the previous class carry over between slices, like the review brush.
+        carried = self._state.cls if self._state is not None else None
         if index is None:
             self._state = None
             self._index = None
             self.view.set_done(_DONE)
             self.status_label.setText(_DONE)
-            self._sync_legend()
+            self._render_cell()
             return
         sid = self.project.slices[index]
         self._index = index
         self._state = DotState(sid)
+        if carried is not None:
+            self._state.cls = carried
         self._t0 = time.monotonic()
         image = _load_rgb(self.project_dir / "images" / f"{sid}.jpg")
         self.view.set_slice(image, self.project.margin_px, self.project.slice_px, ())
         self.status_label.setText(
             _status_text(index + 1, len(self.project.slices), self._state.cls)
         )
-        self._sync_legend()
-
-    def _sync_legend(self) -> None:
-        current = self._state.cls if self._state is not None else None
-        for tile in self.legend_tiles:
-            tile.set_current(tile.class_name == current)
+        self._render_cell()
 
     def _on_click(self, x: float, y: float) -> None:
         if self._state is None:
             return
         self._state.click(x, y)
         self.view.set_dots(self._state.dots)
-
-    def _on_legend(self, key: str) -> None:
-        if self._state is None or self._index is None:
-            return
-        self._state.set_class(key)
-        self.status_label.setText(
-            _status_text(self._index + 1, len(self.project.slices), self._state.cls)
-        )
-        self._sync_legend()
 
     def _class_key(self, event) -> str | None:
         key = event.key()
@@ -519,14 +611,13 @@ class DotReviewDialog(QDialog):
         if self._state is None or self._index is None:
             super().keyPressEvent(event)
             return
+        if event.key() == Qt.Key_X:
+            if not event.isAutoRepeat() and not (mods & Qt.ShiftModifier):
+                self._swap_class()
+            return
         cls = self._class_key(event)
-        index = self._index
         if cls is not None:
-            self._state.set_class(cls)
-            self.status_label.setText(
-                _status_text(index + 1, len(self.project.slices), self._state.cls)
-            )
-            self._sync_legend()
+            self._select_class(cls)
             return
         if event.key() == Qt.Key_Z:
             self._state.undo()

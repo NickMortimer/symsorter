@@ -152,7 +152,7 @@ def test_done_appends_row_and_advances(qapp, tmp_path):
     assert (row.dots[0].x, row.dots[0].y) == pytest.approx(
         (mapped.x(), mapped.y()), abs=0.01
     )
-    assert dlg.status_label.text() == _status(2, 3)
+    assert dlg.status_label.text() == _status(2, 3, "dugong")  # class carries over
 
 
 def test_done_autorepeat_does_not_skip(qapp, tmp_path):
@@ -371,36 +371,69 @@ def test_marker_is_filled_disc_with_black_ring(qapp, tmp_path):
     _assert_ring(_render(dlg.view))
 
 
-def test_legend_tiles_in_key_order_with_name_and_letter(qapp, tmp_path):
+def _popup(qapp, dlg):
+    QTest.mouseClick(dlg.ref_cell, Qt.LeftButton)
+    qapp.processEvents()
+    pop = dlg._popup
+    assert pop is not None and pop.isVisible()
+    return pop
+
+
+def _near(colour, expected, tol=8) -> bool:
+    return (
+        abs(colour.red() - expected.red()) <= tol
+        and abs(colour.green() - expected.green()) <= tol
+        and abs(colour.blue() - expected.blue()) <= tol
+    )
+
+
+def _count_near(image, expected) -> int:
+    n = 0
+    for y in range(image.height()):
+        for x in range(image.width()):
+            if _near(image.pixelColor(x, y), expected):
+                n += 1
+    return n
+
+
+def test_cell_shows_current_class_name_and_letter(qapp, tmp_path):
     _project(tmp_path, n=1)
     dlg = _open(qapp, tmp_path)
-    tiles = getattr(dlg, "legend_tiles", None)
-    assert tiles is not None and len(tiles) == 7
+    assert dlg.ref_cell.x() < dlg.view.x()
+    assert dlg.ref_cell.y() <= dlg.view.y()
+    assert "#ffb000" in dlg.ref_cell.styleSheet()
+    assert dlg.ref_cell.lines == ("turtle_surface", "1")
+    assert dlg.ref_cell.previous is None
+    assert not dlg.ref_cell.pixmap().isNull()
+    image = dlg.ref_cell.pixmap().toImage()
+    side = image.width()
+    assert _near(image.pixelColor(side // 2, side // 2), QColor("#2ca02c"))
+    QTest.keyClick(dlg, Qt.Key_3)
+    assert dlg.ref_cell.lines == ("dugong", "3")
+    assert dlg.status_label.text() == _status(1, 1, "dugong")
+
+
+def test_click_cell_opens_popup_tiles_in_key_order(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    pop = _popup(qapp, dlg)
+    assert pop.windowFlags() & Qt.Popup
+    assert pop.testAttribute(Qt.WA_DeleteOnClose)
+    assert "#202020" in pop.styleSheet()
+    tiles = pop.tiles
+    assert len(tiles) == 7
     assert [tile.key for tile in tiles] == ["1", "2", "3", "4", "5", "6", "U"]
     assert [tile.class_name for tile in tiles] == list(DOT_CLASSES)
     assert [tile.name_label.text() for tile in tiles] == list(DOT_CLASSES)
     assert [tile.letter_label.text() for tile in tiles] == ["1", "2", "3", "4", "5", "6", "U"]
-    assert tiles[0].current
     assert all(tile.plain for tile in tiles)
     colour = tiles[2].swatch.pixmap().toImage().pixelColor(8, 8)
     assert colour.name() == QColor("#1f77b4").name()
+    assert tiles[2].swatch.pixmap().width() == 96
+    assert tiles[2].swatch.pixmap().height() == 96
 
 
-def test_legend_click_sets_class(qapp, tmp_path):
-    _project(tmp_path, n=1)
-    dlg = _open(qapp, tmp_path)
-    tiles = dlg.legend_tiles
-    QTest.mouseClick(tiles[4], Qt.LeftButton)
-    qapp.processEvents()
-    assert dlg.status_label.text() == _status(1, 1, "shark")
-    assert tiles[4].current
-    assert not tiles[0].current
-    QTest.mouseClick(dlg.view, Qt.LeftButton, Qt.NoModifier, _CLICK)
-    assert len(dlg.dots) == 1
-    assert dlg.dots[0].cls == "shark"
-
-
-def test_legend_thumb_or_plain_tile(qapp, tmp_path):
+def test_popup_ray_tile_selects_ray_and_closes(qapp, tmp_path):
     _project(tmp_path, n=1)
     legend = tmp_path / "legend"
     legend.mkdir()
@@ -411,7 +444,8 @@ def test_legend_thumb_or_plain_tile(qapp, tmp_path):
     raw["legend"]["ray"] = "legend/ray.jpg"
     path.write_text(json.dumps(raw), encoding="utf-8")
     dlg = _open(qapp, tmp_path)
-    by_name = {tile.class_name: tile for tile in dlg.legend_tiles}
+    pop = _popup(qapp, dlg)
+    by_name = {tile.class_name: tile for tile in pop.tiles}
     assert by_name["dugong"].plain
     plain = by_name["dugong"].swatch.pixmap().toImage().pixelColor(8, 8)
     assert plain.name() == QColor("#1f77b4").name()
@@ -419,5 +453,94 @@ def test_legend_thumb_or_plain_tile(qapp, tmp_path):
     assert not ray.plain
     assert ray.swatch.pixmap().width() == 96
     assert ray.swatch.pixmap().height() == 96
-    red = ray.swatch.pixmap().toImage().pixelColor(8, 8)
+    red = ray.swatch.pixmap().toImage().pixelColor(ray.swatch.pixmap().width() // 2,
+                                                   ray.swatch.pixmap().height() // 2)
     assert red.red() > 180 and red.green() < 80 and red.blue() < 80
+    QTest.mouseClick(ray, Qt.LeftButton)
+    assert dlg._popup is None
+    assert dlg.status_label.text() == _status(1, 1, "ray")
+    assert dlg.ref_cell.lines == ("ray", "4")
+    assert dlg.ref_cell.previous == "turtle_surface"
+    cell = dlg.ref_cell.pixmap().toImage()
+    side = cell.width()
+    assert _near(cell.pixelColor(side // 2, side // 2), QColor(240, 10, 10), tol=30)
+    band = max(16, side // 8)
+    assert _near(cell.pixelColor(2, side - band // 2), QColor("#9467bd"))
+    QTest.mouseClick(dlg.view, Qt.LeftButton, Qt.NoModifier, _CLICK)
+    assert len(dlg.dots) == 1
+    assert dlg.dots[0].cls == "ray"
+
+
+def test_esc_closes_popup_without_change(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    pop = _popup(qapp, dlg)
+    QTest.keyClick(pop, Qt.Key_Escape)
+    assert dlg._popup is None
+    assert dlg.status_label.text() == _status(1, 1)
+    assert dlg.ref_cell.lines == ("turtle_surface", "1")
+    assert dlg.ref_cell.previous is None
+
+
+def test_x_swaps_current_and_previous(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyClick(dlg, Qt.Key_X)
+    assert dlg.status_label.text() == _status(1, 1)
+    assert dlg.ref_cell.previous is None
+    QTest.keyClick(dlg, Qt.Key_5)
+    assert dlg.ref_cell.lines == ("shark", "5")
+    assert dlg.ref_cell.previous == "turtle_surface"
+    QTest.keyClick(dlg, Qt.Key_X)
+    assert dlg.status_label.text() == _status(1, 1, "turtle_surface")
+    assert dlg.ref_cell.lines == ("turtle_surface", "1")
+    assert dlg.ref_cell.previous == "shark"
+    QTest.keyClick(dlg, Qt.Key_X)
+    assert dlg.status_label.text() == _status(1, 1, "shark")
+    assert dlg.ref_cell.lines == ("shark", "5")
+    assert dlg.ref_cell.previous == "turtle_surface"
+
+
+def test_key_3_then_x_then_x_returns_to_dugong(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyClick(dlg, Qt.Key_3)
+    QTest.keyClick(dlg, Qt.Key_X)
+    assert dlg.status_label.text() == _status(1, 1, "turtle_surface")
+    QTest.keyClick(dlg, Qt.Key_X)
+    assert dlg.status_label.text() == _status(1, 1, "dugong")
+    assert dlg.ref_cell.lines == ("dugong", "3")
+    assert dlg.ref_cell.previous == "turtle_surface"
+    QTest.mouseClick(dlg.view, Qt.LeftButton, Qt.NoModifier, _CLICK)
+    assert len(dlg.dots) == 1
+    assert dlg.dots[0].cls == "dugong"
+
+
+def test_swatch_shows_previous_class(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyClick(dlg, Qt.Key_3)
+    assert dlg.ref_cell.previous == "turtle_surface"
+    image = dlg.ref_cell.pixmap().toImage()
+    assert _count_near(image, QColor("#2ca02c")) > 40
+    assert _count_near(image, QColor("#1f77b4")) > _count_near(image, QColor("#2ca02c"))
+    QTest.keyClick(dlg, Qt.Key_4)
+    assert dlg.ref_cell.lines == ("ray", "4")
+    assert dlg.ref_cell.previous == "dugong"
+    image = dlg.ref_cell.pixmap().toImage()
+    assert _count_near(image, QColor("#1f77b4")) > 40
+    QTest.keyClick(dlg, Qt.Key_4)
+    assert dlg.ref_cell.previous == "dugong"
+    assert dlg.ref_cell.lines == ("ray", "4")
+
+
+def test_class_and_previous_carry_to_next_slice(qapp, tmp_path):
+    """Like the review brush: the chosen class (and X's previous) survive D."""
+    _project(tmp_path, n=2)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyClick(dlg, Qt.Key_2)
+    QTest.keyClick(dlg, Qt.Key_D)
+    assert dlg.status_label.text() == _status(2, 2, "turtle_deep")
+    assert dlg.ref_cell.lines == ("turtle_deep", "2")
+    QTest.keyClick(dlg, Qt.Key_X)
+    assert dlg.ref_cell.lines == ("turtle_surface", "1")
