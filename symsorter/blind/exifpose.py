@@ -27,16 +27,18 @@ SENSOR_MM: Dict[str, Tuple[float, float]] = {
     "FC6310S": (13.2, 8.8),
 }
 
-_EXIF_TAGS = (
+_REQUIRED_TAGS = (
     "GPSLatitude", "GPSLongitude", "RelativeAltitude", "GimbalYawDegree",
     "GimbalPitchDegree", "Model", "FocalLength", "ImageWidth", "ImageHeight",
     "DateTimeOriginal",
 )
+# DewarpData is optional: missing or unparseable falls back to the sensor table.
+_EXIF_TAGS = _REQUIRED_TAGS + ("DewarpData",)
 _FLOAT_TAGS = (
     "GPSLatitude", "GPSLongitude", "RelativeAltitude", "GimbalYawDegree",
     "GimbalPitchDegree", "FocalLength", "ImageWidth", "ImageHeight",
 )
-_NEEDED = ("SourceFile",) + _EXIF_TAGS
+_NEEDED = ("SourceFile",) + _REQUIRED_TAGS
 _BATCH = 500
 _PAIR_FRAMES = (1, 3)  # inclusive frame-index gap in time order
 _PAIR_METRES = 4.0
@@ -60,6 +62,29 @@ class LocalFrame:
         lat = self.lat0 + math.degrees(y / R_EARTH)
         lon = self.lon0 + math.degrees(x / (R_EARTH * math.cos(lat0)))
         return lat, lon
+
+
+def parse_dewarp(value: object) -> Optional[Tuple[float, float, float, float, float, float, float]]:
+    """Parse DJI DewarpData 'date;fx,fy,cx_offset,cy_offset,k1,k2,p1,p2,k3'.
+
+    Returns fx, fy, cx_offset, cy_offset, k1, k2, k3. Tangential p1 and p2 are
+    dropped (Pose has no tangential terms). None when value is missing or not
+    that shape. Surrounding whitespace is ignored.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if ";" not in text:
+        return None
+    _date, rest = text.split(";", 1)
+    parts = [part.strip() for part in rest.split(",")]
+    if len(parts) != 9:
+        return None
+    try:
+        fx, fy, cx_off, cy_off, k1, k2, _p1, _p2, k3 = (float(part) for part in parts)
+    except ValueError:
+        return None
+    return fx, fy, cx_off, cy_off, k1, k2, k3
 
 
 def _as_float(value: object) -> float:
@@ -98,7 +123,10 @@ def _coerce(row: dict) -> dict:
 
 
 def read_exif(paths: Sequence[Path]) -> List[dict]:
-    """exiftool -n -json, in batches of 500. Numeric strings become floats."""
+    """exiftool -n -json, in batches of 500. Numeric strings become floats.
+
+    DewarpData is requested and left as a string; it is not required.
+    """
     files = [Path(p) for p in paths]
     rows: List[dict] = []
     for start in range(0, len(files), _BATCH):
@@ -124,16 +152,22 @@ def _incomplete(row: dict) -> bool:
     return False
 
 
-def poses_from_exif(rows: Sequence[dict], frame: LocalFrame,
-                     offset: float) -> Tuple[Dict[str, Pose], List[str]]:
-    """Poses keyed by frame stem, and stems dropped for a missing field.
+def poses_from_exif(
+    rows: Sequence[dict], frame: LocalFrame, offset: float,
+) -> Tuple[Dict[str, Pose], List[str], Dict[str, str]]:
+    """Poses keyed by frame stem, stems dropped for a missing field, and the camera source.
 
-    h = RelativeAltitude + offset, tilt = 90 + gimbal pitch, roll = 0,
-    fx = fy = focal_length / sensor_width * image_width, k = 0.
+    h = RelativeAltitude + offset, tilt = 90 + gimbal pitch, roll = 0.
+    When DewarpData parses, fx, fy, cx, cy, k1, k2, k3 come from it
+    (cx = W/2 + cx_offset, cy = H/2 + cy_offset). Otherwise the nominal
+    sensor-table camera is used: fx = fy = focal_length / sensor_width * image_width,
+    cx, cy = W/2, H/2, k = 0.
+    The third dict maps each kept stem to "dewarp" or "nominal".
     An unknown Model raises ValueError naming that model.
     """
     poses: Dict[str, Pose] = {}
     dropped: List[str] = []
+    sources: Dict[str, str] = {}
     for row in rows:
         stem = _stem(row)
         if _incomplete(row):
@@ -155,14 +189,24 @@ def poses_from_exif(rows: Sequence[dict], frame: LocalFrame,
         model = str(row["Model"]).strip()
         if model not in SENSOR_MM:
             raise ValueError(f"unknown camera model {model}")
-        sensor_w = SENSOR_MM[model][0]
-        fx = focal / sensor_w * width
+        dewarp = parse_dewarp(row.get("DewarpData"))
+        if dewarp is None:
+            sensor_w = SENSOR_MM[model][0]
+            fx = fy = focal / sensor_w * width
+            cx, cy = width / 2.0, height / 2.0
+            k1 = k2 = k3 = 0.0
+            sources[stem] = "nominal"
+        else:
+            fx, fy, cx_off, cy_off, k1, k2, k3 = dewarp
+            cx = width / 2.0 + cx_off
+            cy = height / 2.0 + cy_off
+            sources[stem] = "dewarp"
         east, north = frame.to_xy(lat, lon)
         poses[stem] = Pose(
             stem, east, north, rel + float(offset), yaw, 90.0 + pitch, 0.0,
-            fx, fx, width / 2.0, height / 2.0, 0.0, 0.0, 0.0, time,
+            fx, fy, cx, cy, k1, k2, k3, time,
         )
-    return poses, dropped
+    return poses, dropped, sources
 
 
 def flights(poses: Dict[str, Pose]) -> Dict[str, int]:
@@ -267,7 +311,7 @@ def fit_height_offset(
     Pairs are chosen at offset 0. Returns (None, info) when fewer than min_pairs
     qualify. info has pairs (count), spread_at_0 and spread_best (metres, or None).
     """
-    base, _dropped = poses_from_exif(rows, frame, 0.0)
+    base, _dropped, _sources = poses_from_exif(rows, frame, 0.0)
     pairs = _repeat_pairs(base, marks)
     info: dict = {"pairs": len(pairs), "spread_at_0": None, "spread_best": None}
     if len(pairs) < min_pairs:
