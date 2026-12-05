@@ -617,11 +617,27 @@ def _is_dot_project(project_dir: Path) -> bool:
     return data.get("schema") == PROJECT_SCHEMA
 
 
+def _is_adjudication_project(project_dir: Path) -> bool:
+    path = Path(project_dir) / "project.json"
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    from symsorter.blind.adjudication_files import PROJECT_SCHEMA
+    return data.get("schema") == PROJECT_SCHEMA
+
+
 def open_slice_project_dialog(parent, project_dir: Optional[Path] = None,
                               survey_roots: Optional[List[Path]] = None) -> Optional[QDialog]:
-    """Open the Slice review window, or the dot review window when ``project.json``
-    is ``symsorter.dot_project/1``. ``survey_roots`` (e.g. from the command line) replace the
-    project's saved roots and are saved; on a first open they prefill the settings dialog."""
+    """Open the Slice review window, the dot review window when ``project.json``
+    is ``symsorter.dot_project/1``, or the adjudication window when it is
+    ``symsorter.adjudication_project/1``. ``survey_roots`` (e.g. from the command line)
+    replace the project's saved roots and are saved; on a first open they prefill the
+    settings dialog."""
     if project_dir is None:
         chosen = QFileDialog.getExistingDirectory(parent, "Open slice project")
         if not chosen:
@@ -638,6 +654,16 @@ def open_slice_project_dialog(parent, project_dir: Optional[Path] = None,
         try:
             from symsorter.ui.dot_review import DotReviewDialog
             dlg = DotReviewDialog(project_dir, parent)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(parent, "Cannot open slice project", str(exc))
+            return None
+        _OPEN[key] = dlg
+        dlg.show()
+        return dlg
+    if _is_adjudication_project(project_dir):
+        try:
+            from symsorter.ui.adjudication import AdjudicationDialog
+            dlg = AdjudicationDialog(project_dir, parent)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(parent, "Cannot open slice project", str(exc))
             return None
