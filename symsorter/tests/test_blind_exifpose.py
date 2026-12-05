@@ -91,6 +91,52 @@ def test_poses_from_exif_dewarp_intrinsics():
     assert p.k3 == pytest.approx(k3)
 
 
+def test_dewarp_flag_zero_keeps_radial():
+    """DewarpFlag 0 means the file is still distorted, so k1–k3 stay."""
+    poses, dropped, sources = poses_from_exif(
+        [_lake_row(DewarpData=DEWARP_EXAMPLE, DewarpFlag=0)],
+        LocalFrame(0.0, 0.0), 0.0,
+    )
+    assert dropped == []
+    assert sources == {"frame": "dewarp"}
+    pose = poses["frame"]
+    fx, fy, cx_off, cy_off, k1, k2, k3 = _DEWARP_EXPECTED
+    assert pose.fx == pytest.approx(fx)
+    assert pose.fy == pytest.approx(fy)
+    assert pose.cx == pytest.approx(5472 / 2 + cx_off)
+    assert pose.cy == pytest.approx(3648 / 2 + cy_off)
+    assert pose.k1 == pytest.approx(k1)
+    assert pose.k2 == pytest.approx(k2)
+    assert pose.k3 == pytest.approx(k3)
+
+
+def test_dewarp_flag_one_zeros_radial():
+    """DewarpFlag 1 means the camera already applied the distortion, so k = 0.
+
+    fx, fy, cx and cy still come from DewarpData. A string flag is the same as 1.
+    """
+    for flag in (1, "1", 1.0):
+        poses, dropped, sources = poses_from_exif(
+            [_lake_row(DewarpData=DEWARP_EXAMPLE, DewarpFlag=flag)],
+            LocalFrame(0.0, 0.0), 0.0,
+        )
+        assert dropped == []
+        assert sources == {"frame": "dewarp"}
+        pose = poses["frame"]
+        fx, fy, cx_off, cy_off, _k1, _k2, _k3 = _DEWARP_EXPECTED
+        assert pose.fx == pytest.approx(fx)
+        assert pose.fy == pytest.approx(fy)
+        assert pose.cx == pytest.approx(5472 / 2 + cx_off)
+        assert pose.cy == pytest.approx(3648 / 2 + cy_off)
+        assert (pose.k1, pose.k2, pose.k3) == (0.0, 0.0, 0.0)
+
+
+def test_exif_tags_include_dewarp_flag():
+    from symsorter.blind import exifpose
+    assert "DewarpFlag" in exifpose._EXIF_TAGS
+    assert "DewarpFlag" not in exifpose._REQUIRED_TAGS
+
+
 def test_poses_from_exif_nominal_without_dewarp():
     poses, dropped, sources = poses_from_exif([_lake_row()], LocalFrame(0.0, 0.0), 0.0)
     assert dropped == []
