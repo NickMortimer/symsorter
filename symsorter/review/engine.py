@@ -10,6 +10,7 @@ from scipy.stats import rankdata
 
 from .contract import REJECT_CLASS, SORTS, ContractError, DecisionRow
 
+
 BLEND = 0.8
 REJECTED = "rejected"
 UNSURE = "unsure"

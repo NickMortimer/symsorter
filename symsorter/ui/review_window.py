@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from symsorter.review.brush import REJECT, Brush, brush_name, uncovered
 from symsorter.review.crops import ZOOM_LEVELS, context_rect, zoom_rect
 from symsorter.review.contract import SORTS
+from symsorter.review.references import is_reject
 from symsorter.review.session import (
     REF_CELLS, ReviewSession, load_review_local, min_grid, save_review_local,
 )
@@ -54,12 +55,12 @@ def neighbours_in_crop(c, items) -> list:
 
 
 HELP = ("click stamp with the brush (again: clear) · Shift-click range · X swap brush and previous "
-        "(the reference follows) "
-        "· R reject brush · A fill unmarked tiles with the brush · right-click group (click a "
-        "sighting: ✕ reject it only) · U unsure · Delete clear · every tile must be marked: the "
+        "(and their references) · R reject brush (sort stays) · A fill unmarked tiles with the "
+        "brush · right-click group (click a sighting: ✕ reject it only) · U unsure · Delete clear · every tile must be marked: the "
         "screen then commits by itself, or Enter / double-click · Z undo · Space boxes · "
         "hover/wheel zoom · +/- centre zoom · click the top-left reference cell to pick the "
-        "reference to stamp and rank by, or set a class's sort (high / low / look)")
+        "reference to stamp and rank by (a reject thumb hunts rejects), or set a class's sort "
+        "(high / low / look)")
 X_BADGE = QColor(220, 30, 30)  # a tile whose group has a sighting marked "reject this one only"
 ACTIVE_OUTLINE = "#ffb000"
 GROUP_BADGE = QColor(255, 176, 0)  # amber chip, bottom left: how many sightings the group has
@@ -547,7 +548,6 @@ class ReviewWindow(QDialog):
         self._group_ids: Dict[str, List[str]] = {}  # shown id -> its group's member ids
         self._marks_gen = 0  # bumped on every change of stamps / unsure / ✕
         self._brush: Optional[Brush] = None  # made from the active reference when first needed
-        self._ref_for_label: Dict[str, str] = {}  # brush label -> reference X brings back
         self._auto_timer = QTimer(self)  # armed while every tile is marked
         self._auto_timer.setSingleShot(True)
         self._auto_timer.timeout.connect(self._auto_commit)
@@ -920,18 +920,21 @@ class ReviewWindow(QDialog):
             pop.close()
 
     # ---- brush ----------------------------------------------------------------------
+    def _brush_label(self, ref_id: str) -> str:
+        """What a click stamps while this reference is picked: its label, or REJECT for a
+        reference of the reject class."""
+        ref = self._refs_by_id[ref_id]
+        return REJECT if is_reject(ref) else ref.label
+
     def _brushes(self) -> Brush:
-        if self._brush is None:  # on open and resume: the active reference's label
-            ref = self.session.active_ref()
-            self._brush = Brush(ref.label)
-            self._ref_for_label[ref.label] = ref.id
+        if self._brush is None:  # on open and resume: the active reference's brush
+            ref_id = self.session.active_ref().id
+            self._brush = Brush(self._brush_label(ref_id), ref_id)
         return self._brush
 
     def _brush_to_ref(self, ref_id: str) -> None:
-        """The brush takes this reference's label, and X will come back to this reference."""
-        label = self._refs_by_id[ref_id].label
-        self._brushes().pick(label)
-        self._ref_for_label[label] = ref_id
+        """The brush takes this reference (its label, or reject); X will come back to it."""
+        self._brushes().pick(self._brush_label(ref_id), ref_id)
 
     def brush(self) -> Tuple[str, Optional[str]]:
         """(brush, previous brush): what a click stamps (a label or REJECT), and the other."""
@@ -943,26 +946,25 @@ class ReviewWindow(QDialog):
         self._update_header()
 
     def swap_brush(self) -> None:
-        """X: brush and previous brush trade places, and the reference follows the brush: the
-        one last used for its label becomes active, re-ranking as a popup pick would (an
-        unmarked screen at once, otherwise the next screen after Enter). Reject has no
-        reference: the active one stays."""
+        """X: brush and previous brush trade places, and so do their references: if the new
+        brush's reference is not the active one it becomes active, re-ranking as a popup pick
+        would (an unmarked screen at once, otherwise the next screen after Enter)."""
         if self._blocked or self._finished:
             return
         b = self._brushes()
         b.swap()
-        ref = self._ref_for_label.get(b.current)
-        if ref is not None and ref != self.session.active_ref().id:
-            self._strip().select(ref)
-            self._activate(ref)
+        if b.current_ref != self.session.active_ref().id:
+            self._strip().select(b.current_ref)
+            self._activate(b.current_ref)
         else:
             self._brush_changed()
 
     def reject_brush(self) -> None:
-        """R: the brush becomes reject; the old one is previous (X toggles back)."""
+        """R: the brush becomes reject at the active reference (the sort stays); the old one is
+        previous (X toggles back)."""
         if self._blocked or self._finished:
             return
-        self._brushes().reject()
+        self._brushes().reject(self.session.active_ref().id)
         self._brush_changed()
 
     # ---- references -----------------------------------------------------------------

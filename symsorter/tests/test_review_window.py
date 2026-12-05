@@ -1266,3 +1266,73 @@ def test_auto_commit_waits_while_a_popup_is_open(qapp, tmp_path, monkeypatch):
     assert rows(fd) == [] and w._auto_timer.isActive()
     pop.close()
     assert _wait_until(qapp, lambda: len(rows(fd)) == 1)
+
+
+# --- the reject class: hunting rejects ----------------------------------------------------------
+
+def build_rej(tmp_path, n=30, grid=(4, 2)):
+    """build() plus golden/reject/v1 (two reject references)."""
+    fd, gd = flight(tmp_path, n)
+    make_lib(tmp_path, "reject", "v1", [{}, {}], score_range=None, encoder=ENC, seed=7,
+             lib_extra={"sort": "look"})
+    s = ReviewSession(fd, gd, local(tmp_path), tiles_for=lambda: grid)
+    return fd, gd, s, make_window(s)
+
+
+def rej_ref(s):
+    return next(r.id for r in s.refs if r.cls == "reject")
+
+
+def test_reject_reference_gives_reject_brush_and_reranks(qapp, tmp_path):
+    fd, gd, s, w = build_rej(tmp_path)
+    w.show_screen()
+    by_turtle = shown_ids(w)
+    w.select_ref(rej_ref(s))  # unmarked screen: re-ranked at once by the reject reference
+    assert s.active_ref().id == rej_ref(s) and shown_ids(w) != by_turtle
+    assert w.brush() == (rw.REJECT, "turtle_deep")
+    assert cell(w)[0] == "reject" and cell(w)[2] == "reject"
+    ids = shown_ids(w)
+    QTest.mouseClick(w._tiles[0], Qt.LeftButton)
+    assert w.rejects() == {ids[0]} and w.stamps() == {}
+
+
+def test_r_keeps_sort_and_next_screen_stays_on_turtle(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(rw, "AUTO_COMMIT_MS", 30)
+    fd, gd, s, w = build_rej(tmp_path)
+    w.show_screen()
+    turtle = s.active_ref().id
+    w.stamp(0)
+    QTest.keyClick(w, Qt.Key_R)
+    assert s.active_ref().id == turtle
+    QTest.keyClick(w, Qt.Key_A)
+    assert _wait_until(qapp, lambda: len(rows(fd)) == 1)
+    assert rows(fd)[0].active_ref == turtle and s.active_ref().id == turtle
+    assert "reject" in rows(fd)[0].seeds_added and "reject" not in rows(fd)[0].labels.values()
+
+
+def test_x_toggles_between_reject_hunt_and_turtle(qapp, tmp_path):
+    fd, gd, s, w = build_rej(tmp_path)
+    w.show_screen()
+    turtle = s.active_ref().id
+    w.select_ref(rej_ref(s))
+    hunt = shown_ids(w)
+    QTest.mouseClick(w._tiles[0], Qt.LeftButton)  # a mark: X's re-rank waits for Enter
+    QTest.keyClick(w, Qt.Key_X)
+    assert s.active_ref().id == turtle and w.brush() == ("turtle_deep", rw.REJECT)
+    assert shown_ids(w) == hunt
+    QTest.keyClick(w, Qt.Key_X)
+    assert s.active_ref().id == rej_ref(s) and w.brush() == (rw.REJECT, "turtle_deep")
+
+
+def test_resume_with_reject_reference_active_opens_reject_brush(qapp, tmp_path):
+    fd, gd, s, w = build_rej(tmp_path)
+    w.show_screen()
+    w.select_ref(rej_ref(s))
+    QTest.keyClick(w, Qt.Key_A)
+    enter(w)
+    assert "reject" in rows(fd)[-1].seeds_added
+    s2 = ReviewSession(fd, gd, local(tmp_path), tiles_for=lambda: (4, 2))
+    w2 = make_window(s2)
+    w2.show_screen()
+    assert s2.active_ref().id == rej_ref(s2) and w2.brush()[0] == rw.REJECT
+    assert shown_ids(w2) == shown_ids(w)
