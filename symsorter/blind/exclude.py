@@ -116,16 +116,30 @@ def embed_looks(looks, image_path_of, encoder, *, bank_encoder: str | None = Non
     """
     if bank_encoder is not None:
         check_encoder(bank_encoder, encoder)
-    tights: list[Image.Image] = []
-    contexts: list[Image.Image] = []
-    for look in looks:
-        with Image.open(_frame_path(image_path_of, look.frame)) as im:
-            im.load()
-            tight, context = crop_pair(im, probe_box(look))
-            tights.append(tight.copy())
-            contexts.append(context.copy())
-    if not tights:
+    looks = list(looks)
+    if not looks:
         return np.zeros((0, 0), np.float32)
+    # Decode each frame once: a 20 MP frame serves several looks.
+    order = sorted(range(len(looks)), key=lambda i: str(looks[i].frame))
+    tights: list = [None] * len(looks)
+    contexts: list = [None] * len(looks)
+    im = None
+    current = None
+    try:
+        for i in order:
+            look = looks[i]
+            if look.frame != current:
+                if im is not None:
+                    im.close()
+                im = Image.open(_frame_path(image_path_of, look.frame))
+                im.load()
+                current = look.frame
+            tight, context = crop_pair(im, probe_box(look))
+            tights[i] = tight.copy()
+            contexts[i] = context.copy()
+    finally:
+        if im is not None:
+            im.close()
     return combined(encoder(tights), encoder(contexts))
 
 

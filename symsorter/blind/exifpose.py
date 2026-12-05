@@ -32,11 +32,13 @@ _REQUIRED_TAGS = (
     "GimbalPitchDegree", "Model", "FocalLength", "ImageWidth", "ImageHeight",
     "DateTimeOriginal",
 )
-# DewarpData is optional: missing or unparseable falls back to the sensor table.
-_EXIF_TAGS = _REQUIRED_TAGS + ("DewarpData",)
+# DewarpData and DewarpFlag are optional. Missing DewarpData falls back to the
+# sensor table. DewarpFlag 1 means the camera already dewarped the pixels.
+_EXIF_TAGS = _REQUIRED_TAGS + ("DewarpData", "DewarpFlag")
 _FLOAT_TAGS = (
     "GPSLatitude", "GPSLongitude", "RelativeAltitude", "GimbalYawDegree",
     "GimbalPitchDegree", "FocalLength", "ImageWidth", "ImageHeight",
+    "DewarpFlag",
 )
 _NEEDED = ("SourceFile",) + _REQUIRED_TAGS
 _BATCH = 500
@@ -125,7 +127,8 @@ def _coerce(row: dict) -> dict:
 def read_exif(paths: Sequence[Path]) -> List[dict]:
     """exiftool -n -json, in batches of 500. Numeric strings become floats.
 
-    DewarpData is requested and left as a string; it is not required.
+    DewarpData is requested and left as a string. DewarpFlag is requested too
+    and coerced to float when present. Neither tag is required.
     """
     files = [Path(p) for p in paths]
     rows: List[dict] = []
@@ -139,6 +142,17 @@ def read_exif(paths: Sequence[Path]) -> List[dict]:
             raise RuntimeError(proc.stderr.strip() or "exiftool failed")
         rows.extend(_coerce(row) for row in json.loads(proc.stdout))
     return rows
+
+
+def _dewarp_flag_applied(row: dict) -> bool:
+    """True when DewarpFlag is 1: the stored pixels are already dewarped."""
+    flag = row.get("DewarpFlag")
+    if flag is None or flag == "":
+        return False
+    try:
+        return int(float(flag)) == 1
+    except (TypeError, ValueError):
+        return False
 
 
 def _stem(row: dict) -> str:
@@ -159,7 +173,9 @@ def poses_from_exif(
 
     h = RelativeAltitude + offset, tilt = 90 + gimbal pitch, roll = 0.
     When DewarpData parses, fx, fy, cx, cy, k1, k2, k3 come from it
-    (cx = W/2 + cx_offset, cy = H/2 + cy_offset). Otherwise the nominal
+    (cx = W/2 + cx_offset, cy = H/2 + cy_offset), except when DewarpFlag is 1:
+    the camera has already dewarped the pixels, so k1 = k2 = k3 = 0 while
+    fx, fy, cx, cy stay. DewarpFlag 0 or absent keeps k. Otherwise the nominal
     sensor-table camera is used: fx = fy = focal_length / sensor_width * image_width,
     cx, cy = W/2, H/2, k = 0.
     The third dict maps each kept stem to "dewarp" or "nominal".
@@ -198,6 +214,8 @@ def poses_from_exif(
             sources[stem] = "nominal"
         else:
             fx, fy, cx_off, cy_off, k1, k2, k3 = dewarp
+            if _dewarp_flag_applied(row):
+                k1 = k2 = k3 = 0.0
             cx = width / 2.0 + cx_off
             cy = height / 2.0 + cy_off
             sources[stem] = "dewarp"

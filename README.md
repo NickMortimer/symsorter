@@ -349,6 +349,25 @@ The merge re-reads each thumb's JSON and only writes where the thumb still has n
 - Prefer clear surface (then clear deep) for the first cleaned batch; wave/double-flipper / heavy blur cases → leave unlocked or skip.
 - Lock (`K`) only when the outline is good enough that you do not want to redo it.
 
+## Blind skill slices
+
+`symsorter blind-slices` draws a probability sample of ground cells from drone surveys and writes a blind slice set for reviewers. Each reviewer folder contains only `project.json` and 752×752 JPEG slices (quality 92, no EXIF). The map from a slice back to its frame is a gpg-encrypted key. Never train on a blind set; score a final model against it once and append that use to `benchmark_uses.jsonl`.
+
+Do not point the command at a sealed survey. Sealed surveys are listed in `~/proj/slices/sealed_surveys.txt` (`manual=yes`). The default `--exclude '*/GRAV/*'` drops those survey lines without opening them. Development runs use a synthetic survey or the unsealed LAKE survey. `--out` must not already exist, and a dets manifest whose weights hash does not match `--predictor-card` is refused before anything is written.
+
+```bash
+symsorter blind-slices \
+  --surveys surveys.txt \
+  --survey-root ROOT \
+  --dets-dir DETS \
+  --golden-root ~/proj/review/golden \
+  --predictor-card model.json \
+  --gpg-recipient KEYID \
+  --out SET_DIR
+```
+
+`surveys.txt` is one `country/site/flight` per line (`#` starts a comment). The command prints counts and an effort table only: slice reviews, unique slices, doubles, and hours at 20 s and 30 s per reviewer.
+
 ## Slice review
 
 Review 624 px slices cut from full drone frames (a `marine_count` slice project) and mark each complete, rejected or skipped. File > **Open Slice Project...**, or `symsorter-gui --slice-project DIR [--survey-root ROOT ...]` (`--survey-root` is repeatable and replaces the project's saved roots, keeping the reviewer name). The first open asks for survey roots (prefilled from Set Survey Roots) and a reviewer name, saved in `project.local.json` (laptop only). Frames are found by flight + stem and must match `frame_wh`; a slice whose frame is missing or the wrong size shows the problem and cannot be saved.

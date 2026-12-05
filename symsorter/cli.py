@@ -561,6 +561,93 @@ def review_build(
     typer.echo(f"{out / 'candidates.json'}\n{out / 'embeddings.npz'}")
 
 
+def _echo_blind(report: dict) -> None:
+    """Counts and the effort table. No survey names, paths or frame names."""
+    typer.echo(f"surveys_used {report['surveys_used']}")
+    typer.echo(f"surveys_excluded {report['surveys_excluded']}")
+    typer.echo(f"surveys_refused {report['surveys_refused']}")
+    strata = report["strata"]
+    typer.echo(f"strata M {strata['M']} N {strata['N']} R {strata['R']}")
+    typer.echo(f"excluded_land {report['excluded_land']}")
+    typer.echo(f"uncovered {report['uncovered']}")
+    typer.echo(f"animals {report['animals']}")
+    typer.echo(f"animals_split {report['animals_split']}")
+    typer.echo(f"frames_without_labelme {report['frames_without_labelme']}")
+    typer.echo(f"frames_without_pose {report['frames_without_pose']}")
+    source = report["pose_source"]
+    typer.echo(f"pose_dewarp {source['dewarp']} pose_nominal {source['nominal']}")
+    if report.get("took_all"):
+        typer.echo("budget exceeds population; every eligible cell taken")
+    effort = report["effort"]
+    typer.echo(f"slice_reviews {effort['slice_reviews']}")
+    typer.echo(f"unique {effort['unique']}")
+    typer.echo(f"doubles {effort['doubles']}")
+    for row in effort["per_reviewer"]:
+        typer.echo(
+            f"reviewer {row['reviewer']}: {row['slices']} slices, "
+            f"{row['hours_20s']:.2f} h at 20 s, {row['hours_30s']:.2f} h at 30 s"
+        )
+
+
+@app.command(name="blind-slices")
+def blind_slices(
+    surveys: Path = typer.Option(..., "--surveys", help="Survey list: lines country/site/flight, # comments"),
+    survey_root: List[Path] = typer.Option(..., "--survey-root", help="Survey root (repeatable); first that contains the survey wins"),
+    dets_dir: Path = typer.Option(..., "--dets-dir", help="Directory of <flight>.jsonl dets plus manifest.json"),
+    golden_root: Path = typer.Option(..., "--golden-root", help="Golden library root (reject kinds for land exclusion)"),
+    out: Path = typer.Option(..., "--out", help="New output directory; must not already exist"),
+    budget: int = typer.Option(1900, "--budget", help="Unique slices to draw"),
+    shares: str = typer.Option("0.25,0.25,0.50", "--shares", help="M,N,R stratum shares"),
+    lam: float = typer.Option(0.3, "--lam", help="Defensive uniform share in the weights"),
+    eps: float = typer.Option(0.01, "--eps", help="Score floor so every inclusion probability is positive"),
+    reviewers: str = typer.Option("a,b,c,d", "--reviewers", help="Comma-separated reviewer names"),
+    double: float = typer.Option(0.25, "--double", help="Fraction of slices given to two reviewers"),
+    exclude: List[str] = typer.Option(["*/GRAV/*"], "--exclude", help="Glob matched against the survey line (repeatable)"),
+    height_offsets: Optional[Path] = typer.Option(None, "--height-offsets", help="CSV survey,offset; overrides the fitted height"),
+    gpg_recipient: str = typer.Option(..., "--gpg-recipient", help="gpg key id; the frame map is encrypted to this key"),
+    predictor_card: Path = typer.Option(..., "--predictor-card", help="Frozen model.json; dets manifest weights must match"),
+    device: Optional[str] = typer.Option(None, "--device", help="Torch device for the exclusion encoder"),
+):
+    """Draw a blind skill-review slice set.
+
+    Each reviewer folder has only project.json and JPEG slices (no EXIF, no
+    survey names). The map from slice to frame is gpg-encrypted. Refuses to
+    start unless the recipient exists and the dets manifest matches the
+    predictor card, and refuses to write into an existing --out. The default
+    --exclude drops every */GRAV/* survey line. Do not point this at a sealed
+    survey; development runs use a synthetic survey or the unsealed LAKE survey.
+    """
+    from .blind.pipeline import BlindOptions, run
+    opts = BlindOptions(
+        surveys=surveys,
+        survey_roots=tuple(survey_root),
+        dets_dir=dets_dir,
+        golden_root=golden_root,
+        out=out,
+        gpg_recipient=gpg_recipient,
+        predictor_card=predictor_card,
+        budget=budget,
+        shares=shares,
+        lam=lam,
+        eps=eps,
+        reviewers=reviewers,
+        double=double,
+        exclude=tuple(exclude),
+        height_offsets=height_offsets,
+        device=device,
+    )
+    try:
+        report = run(opts)
+    except Exception as exc:
+        message = str(exc)
+        if "/" in message or "\\" in message:
+            typer.echo(f"blind-slices: {type(exc).__name__}", err=True)
+        else:
+            typer.echo(f"blind-slices: {type(exc).__name__}: {message}", err=True)
+        raise typer.Exit(1)
+    _echo_blind(report)
+
+
 @app.command(name="review-simulate")
 def review_simulate(
     flight_dir: Path = typer.Argument(..., help="Built flight folder (candidates.json, embeddings.npz)"),

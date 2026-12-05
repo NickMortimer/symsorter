@@ -192,3 +192,23 @@ def test_real_bank_loads():
     assert set(kinds) >= {"waves", "benthic", "ocean", "beach", "boat", "animal"}
     assert emb.shape[0] == len(kinds) and emb.ndim == 2
     assert encoder == "dinov3:dinov2-base"
+
+
+def test_embed_looks_decodes_each_frame_once(tmp_path, monkeypatch):
+    """Looks are grouped by frame: one decode per frame, results in the caller's order."""
+    import symsorter.blind.exclude as ex
+
+    paths = {}
+    for i, shade in enumerate((10, 200)):
+        paths[f"f{i}"] = tmp_path / f"f{i}.jpg"
+        Image.new("RGB", (400, 300), (shade, shade, shade)).save(paths[f"f{i}"])
+    looks = [SimpleNamespace(frame=f, u=200.0, v=150.0) for f in ("f0", "f1", "f0", "f1", "f0")]
+    opened = []
+    real_open = ex.Image.open
+    monkeypatch.setattr(ex.Image, "open", lambda p, *a, **k: (opened.append(Path(p).stem), real_open(p, *a, **k))[1])
+    enc = _FakeEncoder()
+    out = embed_looks(looks, paths, enc)
+    assert sorted(opened) == ["f0", "f1"]
+    # caller order kept: rows for f0 equal each other and differ from f1
+    assert np.allclose(out[0], out[2]) and np.allclose(out[0], out[4])
+    assert np.allclose(out[1], out[3]) and not np.allclose(out[0], out[1])
