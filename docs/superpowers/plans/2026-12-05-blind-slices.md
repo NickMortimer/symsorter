@@ -80,7 +80,8 @@ T6 (outputs) needs T5. T7 (pipeline + CLI) needs T1–T6. T8 (dot viewer) needs 
   - `exifpose.read_exif(paths: list[Path]) -> list[dict]` — `exiftool -n -json` in batches of 500 with tags
     GPSLatitude, GPSLongitude, RelativeAltitude, GimbalYawDegree, GimbalPitchDegree, Model, FocalLength,
     ImageWidth, ImageHeight, DateTimeOriginal. Values like `"+74.90"` parse as float.
-  - `exifpose.poses_from_exif(rows: list[dict], frame: LocalFrame, offset: float) -> tuple[dict[str, Pose], list[str]]`
+  - `exifpose.poses_from_exif(rows: list[dict], frame: LocalFrame, offset: float) -> tuple[dict[str, Pose], list[str], dict[str, str]]`
+    (as built: third dict = camera source per stem, `"dewarp"` from XMP DewarpData or `"nominal"`)
     — returns poses by frame stem and the stems dropped for missing fields. `h = RelativeAltitude + offset`,
     `yaw = GimbalYawDegree`, `tilt = 90 + GimbalPitchDegree`, `roll = 0`, `fx = fy = FocalLength/sensor_w·ImageWidth`,
     `cx, cy = W/2, H/2`, k = 0, time from DateTimeOriginal.
@@ -251,8 +252,8 @@ T6 (outputs) needs T5. T7 (pipeline + CLI) needs T1–T6. T8 (dot viewer) needs 
   `load_rows(path) -> dict[str, DotRow]` (last row per slice wins; bad class → `ValueError`).
 - `first_not_done(p: DotProject, rows) -> int | None`.
 - `DotState(slice: str)`: `.cls` (default `turtle_surface`), `.set_class(key)`, `.click(x, y)` (removes the
-  nearest dot within 12 px, else adds one with `.cls`), `.undo()`, `.dots`, `.row(review_uuid, reviewer,
-  seconds) -> DotRow`.
+  nearest dot within 12 px, else adds one with `.cls`), `.undo()`, `.dots`, `.row(set_uuid, review_uuid,
+  reviewer, seconds) -> DotRow` (as built). `load_project` also checks each image file exists.
 - [ ] **Step 1: Failing tests:** project round trip and exact key set; wrong schema raises; append/load last
   wins; `first_not_done`; click add/remove/undo (undo of a removal restores the dot); `set_class("3")` →
   dugong; unknown key ignored.
