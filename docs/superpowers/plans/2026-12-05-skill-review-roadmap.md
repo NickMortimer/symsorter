@@ -57,6 +57,17 @@ Every result names the model it is for, and every model that produced a result i
 The critical path is 0 → 1 → (2) → 4 → 5 → 6 → 7. Stage 3 runs alongside 1–2 now. Stage 7 is the long one
 (reviewer time), and stage 8 can be built while it runs.
 
+## Optional experiments (not on the critical path)
+
+- **Raw vs dewarped frames for finding turtles** (Nick 2026-12-05). Slices stay raw crops (no resampling;
+  geometry is handled by the lens model). On LAKE only: run the chosen model on raw and on dewarped frames
+  and compare recall against the LAKE marks, split by distance from the frame centre. Retraining on dewarped
+  data only if a clear edge effect shows. Needs the GPU.
+- **Nick's OpenCV calibrations.** Nick is finding the calibrations he made with OpenCV. When found: add
+  `--calibration FILE` matched by camera serial (EXIF `SerialNumber`), priority Nick's calibration >
+  DJI `DewarpData` (k applied only when `DewarpFlag` is 0) > nominal, and compare them on LAKE by the
+  repeat-mark ground spread; the lower spread becomes the default. The key records the source per survey.
+
 ## Decisions taken
 
 - Sampling: ground cells, most-nadir look, strata M/N/R, defensive mixture (λ 0.3), sequential Poisson order
