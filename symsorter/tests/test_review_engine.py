@@ -455,3 +455,52 @@ def test_apply_sets_the_sort_from_the_row_and_old_rows_keep_it():
     c = mk()
     c.apply(_row(a.history[0], sort=None))  # an old row: no sort, manifest default kept
     assert c.sort_of("turtle") == "high"
+
+
+# --- reject references: rejected tiles seed the reject sort ------------------------------------
+
+def test_reject_seed_is_least_like_reject_refs():
+    # reject ref along x; c1 (sim .5) is less like it than c0 (sim 1) -> seed c1
+    emb = np.stack([_vec(1), _vec(1, 0, np.sqrt(3)), _vec(0, 1), _vec(0, 0, 0, 1)])
+    refs = [ref("t", "turtle_deep", emb=_vec(0, 1)), ref("r", "reject", emb=_vec(1), cls="reject")]
+    e = engine(scores=[0.9, 0.8, 0.7, 0.6], refs=refs, tiles=4, emb=emb)
+    assert e.current_screen() == ["c0", "c1", "c2", "c3"]
+    r = e.commit({"c2": "turtle_deep"}, unsure=["c3"])
+    assert r.seeds_added == {"turtle_deep": "c2", "reject": "c1"}
+    assert r.labels == {"c2": "turtle_deep"}
+    assert e.seeds["reject"] == ["c1"]
+
+
+def test_no_reject_seed_without_reject_refs():
+    e = engine(scores=[0.9, 0.8], refs=[ref("t", "turtle_deep")], tiles=2)
+    assert e.commit({}).seeds_added == {}
+
+
+def test_reject_seed_skips_x_groups_and_unsure():
+    # c0 (group g, mate c2 ✕'d) stays in the queue; c1 unsure: nothing rejected outright
+    e = engine(groups=["g", "h", "g"], scores=[0.9, 0.8, 0.1], tiles=2,
+               refs=[ref("t", "turtle_deep"), ref("r", "reject", cls="reject")])
+    assert e.current_screen() == ["c0", "c1"]
+    r = e.commit({}, unsure=["c1"], single_rejects=["c2"])
+    assert "reject" not in r.seeds_added
+
+
+def test_reject_is_not_a_stamp_label():
+    e = engine(scores=[0.9], refs=[ref("t", "turtle_deep"), ref("r", "reject", cls="reject")],
+               tiles=1)
+    with pytest.raises(ValueError, match="reject"):
+        e.commit({"c0": "reject"})
+
+
+def test_reject_seed_replays():
+    refs = _REFS2 + [ref("r", "reject", cls="reject")]
+    a = engine(groups=_GROUPS, refs=refs, tiles=3, seed=3)
+    s = a.current_screen()
+    r1 = a.commit({s[0]: "turtle_deep"})
+    a.set_active("r")
+    r2 = a.commit({})
+    assert "reject" in r1.seeds_added and "reject" in r2.seeds_added
+    b = engine(groups=_GROUPS, refs=refs, tiles=3, seed=3)
+    for r in (r1, r2):
+        b.apply(_row(r))
+    assert b.seeds == a.seeds and b.current_screen() == a.current_screen()

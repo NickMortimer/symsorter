@@ -22,6 +22,7 @@ DECISIONS_SCHEMA_V1 = "symsorter.review_decisions/1"
 GOLDEN_SCHEMA = "symsorter.review_golden/1"
 # how a golden class ranks its screens: detector score high first, low first, or similarity only
 SORTS = ("high", "low", "look")
+REJECT_CLASS = "reject"  # reserved golden class: its references rank, a click marks reject (no label)
 
 Box = Tuple[float, float, float, float]
 

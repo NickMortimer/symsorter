@@ -8,7 +8,7 @@ from typing import Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 from scipy.stats import rankdata
 
-from .contract import SORTS, ContractError, DecisionRow
+from .contract import REJECT_CLASS, SORTS, ContractError, DecisionRow
 
 BLEND = 0.8
 REJECTED = "rejected"
@@ -259,6 +259,9 @@ class ReviewEngine:
         bad = {v for v in labels.values() if v not in known}
         if bad:
             raise ValueError(f"labels without a reference: {sorted(bad)}")
+        if REJECT_CLASS in labels.values():
+            raise ValueError(f"{REJECT_CLASS!r} is not a stamp label: a reject-marked tile is "
+                             "logged unstamped")
         groups_on = {int(self._group_of[k]) for k in idx}
         for x in xs:
             k = self._index.get(x)
@@ -270,6 +273,7 @@ class ReviewEngine:
         res_labels: Dict[str, str] = {}
         carried: Dict[str, str] = {}
         rejects: List[str] = []
+        rejected_shown: List[int] = []  # shown tiles whose group was rejected outright
         decide: List[int] = []
         for k in idx:
             sid = self._ids[k]
@@ -285,6 +289,7 @@ class ReviewEngine:
                 fate = UNSURE
             elif not gx:
                 fate = REJECTED
+                rejected_shown.append(k)
             else:
                 fate = None  # only the single-rejected sightings are decided; the group stays
             if fate is None:
@@ -296,10 +301,9 @@ class ReviewEngine:
         seeds_added: Dict[str, str] = {}
         for label in dict.fromkeys(res_labels.values()):
             stamped = [k for k in idx if res_labels.get(self._ids[k]) == label]
-            target = self._label_sim[label][stamped]
-            if label in self._seed_sim:
-                target = np.maximum(target, self._seed_sim[label][stamped])
-            seeds_added[label] = self._ids[stamped[int(np.argmin(target))]]
+            seeds_added[label] = self._ids[self._least_like(label, stamped)]
+        if REJECT_CLASS in self._label_sim and rejected_shown:  # only with reject references
+            seeds_added[REJECT_CLASS] = self._ids[self._least_like(REJECT_CLASS, rejected_shown)]
 
         ref = self._refs[ref_id]
         self._prev_snapshot = self._snapshot
@@ -321,6 +325,14 @@ class ReviewEngine:
         self._screen_no += 1
         self._cache = None
         return res
+
+    def _least_like(self, label: str, ks: List[int]) -> int:
+        """The one of ``ks`` least like ``label``'s references and seeds so far: the new seed
+        that widens what the label's ranking finds."""
+        target = self._label_sim[label][ks]
+        if label in self._seed_sim:
+            target = np.maximum(target, self._seed_sim[label][ks])
+        return ks[int(np.argmin(target))]
 
     # --- undo / replay ----------------------------------------------------------------------
 

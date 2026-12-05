@@ -8,13 +8,13 @@ from typing import Collection, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
+from symsorter.review.contract import REJECT_CLASS
 from symsorter.review.engine import RefSpec
 from symsorter.review.golden import load_golden
 
 DEFAULT_SCORE_WEIGHT = 0.8
 AUTO_K = 50
 TURTLE_CLASS = "turtle"
-REJECT_CLASS = "reject"  # reserved golden class: its references rank, a click marks reject
 
 
 @dataclass(frozen=True)
