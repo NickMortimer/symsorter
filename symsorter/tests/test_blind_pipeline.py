@@ -733,3 +733,16 @@ def test_unreadable_frame_skipped_and_counted(world, gpg_env, tmp_path):
     assert report["frames_unreadable"] == 1
     frames = {str(record.get("frame")) for record in _decrypt(out / "key.jsonl.gpg") if record.get("frame")}
     assert Path(bad).stem not in {Path(f).stem for f in frames}
+
+
+def test_dry_run_counts_and_writes_nothing(world, gpg_env, tmp_path):
+    out = tmp_path / "dry"
+    report = _run(world, out, dry_run=True)
+    assert report["dry_run"] is True
+    assert not out.exists()
+    assert set(report["strata"]) == set(report["would_take"])
+    assert sum(report["would_take"].values()) == min(report["budget"], sum(report["strata"].values()))
+    full = _run(world, tmp_path / "real")
+    assert report["strata"] == full["strata"]
+    text = json.dumps(report)
+    assert "FLIGHTONE" not in text

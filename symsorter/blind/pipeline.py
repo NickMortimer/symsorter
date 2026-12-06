@@ -95,6 +95,7 @@ class BlindOptions:
     height_offsets: Path | None = None
     device: str | None = None
     registry: Path | None = None
+    dry_run: bool = False  # count cells per stratum and what the budget would take; write nothing
 
 
 @dataclass
@@ -172,6 +173,8 @@ def run(
             "dets manifest weights_sha256 does not match the predictor card"
         )
     check_recipient(opts.gpg_recipient)
+    if opts.dry_run:
+        return _build(opts, None, card, shares, reviewers, budget, double, exif_reader, encoder, uniform)
     out = Path(opts.out)
     if out.exists():
         raise ValueError("output directory already exists")
@@ -225,6 +228,23 @@ def _build(opts, out, card, shares, reviewers, budget, double, exif_reader, enco
     n_eligible = sum(len(groups[name]) for name in _STRATA)
     take = allocate(budget, shares, {name: len(groups[name]) for name in _STRATA})
     took_all = budget >= n_eligible
+    if out is None:  # dry run: counts only, nothing written, no random draw
+        return {
+            "dry_run": True,
+            "surveys_used": len(prepared),
+            "surveys_excluded": len(excluded_lines),
+            "surveys_refused": refused,
+            "strata": {name: len(groups[name]) for name in _STRATA},
+            "would_take": {name: int(take[name]) for name in _STRATA},
+            "budget": budget,
+            "took_all": took_all,
+            "excluded_land": sum(len(survey.excluded) for survey in prepared),
+            "animals": sum(len(survey.animals) for survey in prepared),
+            "frames_without_pose": sum(survey.frames_without_pose for survey in prepared),
+            "frames_unreadable": sum(survey.frames_unreadable for survey in prepared),
+            "reviewers": len(reviewers),
+            "slices_per_reviewer_approx": round(min(budget, n_eligible) * (1 + double) / max(1, len(reviewers))),
+        }
     u_all = np.asarray(uniform(n_eligible), dtype=np.float64)
     if u_all.shape != (n_eligible,):
         raise ValueError("uniform draw has the wrong length")
