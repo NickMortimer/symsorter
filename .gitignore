@@ -31,6 +31,11 @@ MANIFEST
 #  before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
+# The review-app spec is source. build/ and dist/ above are the build outputs.
+!packaging/symsorter_review.spec
+
+# Written by packaging/write_build_info.py at package time.
+symsorter/_build_info.py
 
 # Unit test / coverage reports
 htmlcov/

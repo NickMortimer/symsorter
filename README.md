@@ -576,6 +576,36 @@ sand
 - Prepared dataset map: `symsorter_prepare_map.json` in prepared output folder
 - YOLO export (GUI): `labels/*.txt` and `classes.txt`
 
+## SymSorter Review app
+
+Light installable app for reviewers. It covers dot review, adjudication, and review thumbs only. Outline slice projects stay in the full SymSorter.
+
+Each build script makes a clean virtualenv in `build/venv`, installs PySide6, numpy, Pillow, scipy, PyYAML, and PyInstaller, installs this package with `--no-deps`, writes `symsorter/_build_info.py`, then runs `packaging/symsorter_review.spec`.
+
+Mac (the architecture of the machine you run it on):
+
+```bash
+bash scripts/build_mac.sh
+```
+
+That produces `dist/SymSorter Review.app` and `dist/SymSorter-Review-<version>-<arch>.dmg`.
+
+Windows (PowerShell):
+
+```powershell
+.\scripts\build_windows.ps1
+```
+
+That produces `dist\SymSorter-Review-<version>-win64.zip`. If Inno Setup's `iscc` is on PATH, the script also builds the installer from `packaging/symsorter_review.iss`.
+
+Linux, as a smoke test of the same spec:
+
+```bash
+bash scripts/build_linux_smoke.sh
+```
+
+The builds are unsigned. On a Mac, first launch is right-click the app, then Open. On Windows, More info, then Run anyway.
+
 ## Development
 
 ```bash

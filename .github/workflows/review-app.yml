@@ -1,0 +1,59 @@
+name: SymSorter Review
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "review-v*"
+
+jobs:
+  macos-14:
+    name: macOS Apple silicon
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        run: bash scripts/build_mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SymSorter-Review-macos-14
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  macos-13:
+    name: macOS Intel
+    runs-on: macos-13
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        run: bash scripts/build_mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SymSorter-Review-macos-13
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        shell: pwsh
+        run: .\scripts\build_windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SymSorter-Review-win64
+          path: |
+            dist/*.zip
+            dist/*.exe
+          if-no-files-found: error

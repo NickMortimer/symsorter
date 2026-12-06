@@ -409,11 +409,22 @@ class StartWindow(QMainWindow):
 
 
 def main(argv=None) -> None:
-    """Open a folder argument via :func:`route`, or show the start window."""
+    """Open a folder argument via :func:`route`, or show the start window.
+
+    ``--selftest`` creates the start window, prints ``ok``, and exits 0.
+    The Linux packaging smoke test uses that with an offscreen Qt platform.
+    """
     args = [str(item) for item in (sys.argv[1:] if argv is None else argv)]
     program = sys.argv[0] if argv is None else "symsorter-review"
-    app = QApplication.instance() or QApplication([program, *args])
-    positional = [item for item in args if not item.startswith("-")]
+    selftest = "--selftest" in args
+    qt_args = [item for item in args if item != "--selftest"]
+    app = QApplication.instance() or QApplication([program, *qt_args])
+    if selftest:
+        window = StartWindow()
+        window.show()
+        print("ok", flush=True)
+        sys.exit(0)
+    positional = [item for item in qt_args if not item.startswith("-")]
     if positional:
         try:
             opened = open_folder(None, Path(positional[0]).expanduser())
