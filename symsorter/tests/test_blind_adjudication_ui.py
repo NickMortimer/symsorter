@@ -42,13 +42,13 @@ def _project(tmp_path, n=3, answered=0, xs=None, ys=None, color=(12, 40, 70),
         points.append(AdjPoint(f"pt-{i}", rel, float(x), float(y)))
     if legend is None:
         legend = {name: None for name in ANSWERS.values()}
-    project = AdjProject("set-1", "adj-1", "nick", tuple(points), legend)
+    project = AdjProject("set-1", "adj-1", "R-7Q4K", tuple(points), legend)
     save_adj_project(tmp_path, project)
     for i in range(answered):
         append_adj_row(
             tmp_path / "adjudication.jsonl",
             AdjRow(
-                points[i].point, "set-1", "adj-1", "nick", "ray",
+                points[i].point, "set-1", "adj-1", "R-7Q4K", "ray",
                 "2026-12-06T00:00:00+08:00", 1.0,
             ),
         )
@@ -122,7 +122,7 @@ def test_answer_saves_and_advances(qapp, tmp_path):
     assert row.answer == "dugong"
     assert row.set_uuid == "set-1"
     assert row.adjudication_uuid == "adj-1"
-    assert row.judge == "nick"
+    assert row.judge == "R-7Q4K"
     assert row.time
     assert 0 <= row.seconds < 30
     assert dlg.status_label.text() == _status(2, 3)

@@ -719,7 +719,7 @@ class DotReviewDialog(QDialog):
         row = state.row(
             self.project.set_uuid,
             self.project.review_uuid,
-            self.project.reviewer,
+            self.project.reviewer_id,
             seconds,
         )
         append_row(self._rows_path, row)

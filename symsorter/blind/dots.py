@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-PROJECT_SCHEMA = "symsorter.dot_project/1"
-REVIEW_SCHEMA = "symsorter.dot_review/1"
+PROJECT_SCHEMA = "symsorter.dot_project/2"
+REVIEW_SCHEMA = "symsorter.dot_review/2"
 DOT_CLASSES = (
     "turtle_surface",
     "turtle_deep",
@@ -45,7 +45,7 @@ class Dot:
 class DotProject:
     set_uuid: str
     review_uuid: str
-    reviewer: str
+    reviewer_id: str
     slices: tuple[str, ...]
     slice_px: int = 624
     margin_px: int = 64
@@ -66,7 +66,7 @@ class DotRow:
     slice: str
     set_uuid: str
     review_uuid: str
-    reviewer: str
+    reviewer_id: str
     time: str
     dots: tuple[Dot, ...]
     seconds: float
@@ -77,7 +77,7 @@ def save_project(directory: Path, project: DotProject) -> None:
         "schema": PROJECT_SCHEMA,
         "set_uuid": project.set_uuid,
         "review_uuid": project.review_uuid,
-        "reviewer": project.reviewer,
+        "reviewer_id": project.reviewer_id,
         "slices": [
             {"slice": sid, "image": f"images/{sid}.jpg"} for sid in project.slices
         ],
@@ -114,7 +114,7 @@ def load_project(directory: Path) -> DotProject:
         project = DotProject(
             set_uuid=data["set_uuid"],
             review_uuid=data["review_uuid"],
-            reviewer=data["reviewer"],
+            reviewer_id=data["reviewer_id"],
             slices=tuple(slices),
             slice_px=int(data["slice_px"]),
             margin_px=int(data["margin_px"]),
@@ -158,7 +158,7 @@ def _row_dict(row: DotRow) -> dict:
         "slice": row.slice,
         "set_uuid": row.set_uuid,
         "review_uuid": row.review_uuid,
-        "reviewer": row.reviewer,
+        "reviewer_id": row.reviewer_id,
         "time": row.time,
         "dots": [
             {"x": float(dot.x), "y": float(dot.y), "class": dot.cls} for dot in row.dots
@@ -193,7 +193,7 @@ def _row_from(data: object, where: str) -> DotRow:
             slice=data["slice"],
             set_uuid=data["set_uuid"],
             review_uuid=data["review_uuid"],
-            reviewer=data["reviewer"],
+            reviewer_id=data["reviewer_id"],
             time=data["time"],
             dots=dots,
             seconds=float(data["seconds"]),
@@ -267,12 +267,12 @@ class DotState:
         if self._undo:
             self._dots = self._undo.pop()
 
-    def row(self, set_uuid: str, review_uuid: str, reviewer: str, seconds: float) -> DotRow:
+    def row(self, set_uuid: str, review_uuid: str, reviewer_id: str, seconds: float) -> DotRow:
         return DotRow(
             slice=self.slice,
             set_uuid=set_uuid,
             review_uuid=review_uuid,
-            reviewer=reviewer,
+            reviewer_id=reviewer_id,
             time=datetime.now().astimezone().isoformat(timespec="seconds"),
             dots=self.dots,
             seconds=float(seconds),

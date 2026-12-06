@@ -154,7 +154,7 @@ def test_done_appends_row_and_advances(qapp, tmp_path):
     assert list(rows) == [slices[0]]
     row = rows[slices[0]]
     assert row.set_uuid == "set-1"
-    assert row.review_uuid == "rev-1" and row.reviewer == "ada"
+    assert row.review_uuid == "rev-1" and row.reviewer_id == "ada"
     assert 0 <= row.seconds < 30
     assert len(row.dots) == 1 and row.dots[0].cls == "dugong"
     assert (row.dots[0].x, row.dots[0].y) == pytest.approx(

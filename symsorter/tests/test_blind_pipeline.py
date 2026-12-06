@@ -33,7 +33,7 @@ BEACH = np.array([1, 0, 0, 0], np.float32)
 OCEAN = np.array([0, 1, 0, 0], np.float32)
 ANIMAL = np.array([0, 0, 1, 0], np.float32)
 PROJECT_KEYS = {
-    "schema", "set_uuid", "review_uuid", "reviewer", "slices",
+    "schema", "set_uuid", "review_uuid", "reviewer_id", "slices",
     "slice_px", "margin_px", "classes", "legend",
 }
 

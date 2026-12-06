@@ -99,14 +99,14 @@ def test_adj_project_roundtrip_exact_keys(tmp_path):
     project = AdjProject(
         set_uuid="set-1",
         adjudication_uuid="adj-1",
-        judge="nick",
+        judge="R-7Q4K",
         points=(AdjPoint("p1", "images/abc.jpg", 10.5, 20.25),),
         legend=legend,
     )
     save_adj_project(tmp_path, project)
     raw = json.loads((tmp_path / "project.json").read_text(encoding="utf-8"))
     assert set(raw) == PROJECT_KEYS
-    assert raw["schema"] == "symsorter.adjudication_project/1"
+    assert raw["schema"] == "symsorter.adjudication_project/2"
     assert set(raw["points"][0]) == POINT_KEYS
     loaded = load_adj_project(tmp_path)
     assert loaded == project
@@ -115,9 +115,9 @@ def test_adj_project_roundtrip_exact_keys(tmp_path):
 
 def test_adj_rows_last_wins(tmp_path):
     path = tmp_path / "adjudication.jsonl"
-    first = AdjRow("p1", "set-1", "adj-1", "nick", "turtle_surface", "t1", 1.5)
-    other = AdjRow("p2", "set-1", "adj-1", "nick", "not_animal", "t2", 0.4)
-    replacement = AdjRow("p1", "set-1", "adj-1", "nick", "turtle_deep", "t3", 3.0)
+    first = AdjRow("p1", "set-1", "adj-1", "R-7Q4K", "turtle_surface", "t1", 1.5)
+    other = AdjRow("p2", "set-1", "adj-1", "R-7Q4K", "not_animal", "t2", 0.4)
+    replacement = AdjRow("p1", "set-1", "adj-1", "R-7Q4K", "turtle_deep", "t3", 3.0)
     append_adj_row(path, first)
     append_adj_row(path, other)
     append_adj_row(path, replacement)
@@ -131,11 +131,11 @@ def test_unknown_answer_raises(tmp_path):
     path = tmp_path / "adjudication.jsonl"
     path.write_text(
         json.dumps({
-            "schema": "symsorter.adjudication/1",
+            "schema": "symsorter.adjudication/2",
             "point": "p1",
             "set_uuid": "set-1",
             "adjudication_uuid": "adj-1",
-            "judge": "nick",
+            "judge": "R-7Q4K",
             "answer": "bird",
             "time": "t1",
             "seconds": 1.0,
@@ -152,12 +152,12 @@ def test_first_unanswered():
         AdjPoint("p2", "images/b.jpg", 3.0, 4.0),
         AdjPoint("p3", "images/c.jpg", 5.0, 6.0),
     )
-    project = AdjProject("set-1", "adj-1", "nick", points, {})
+    project = AdjProject("set-1", "adj-1", "R-7Q4K", points, {})
     assert first_unanswered(project, {}) == 0
     rows = {
-        "p1": AdjRow("p1", "set-1", "adj-1", "nick", "ray", "t", 1.0),
+        "p1": AdjRow("p1", "set-1", "adj-1", "R-7Q4K", "ray", "t", 1.0),
     }
     assert first_unanswered(project, rows) == 1
-    rows["p2"] = AdjRow("p2", "set-1", "adj-1", "nick", "shark", "t", 1.0)
-    rows["p3"] = AdjRow("p3", "set-1", "adj-1", "nick", "cant_tell", "t", 1.0)
+    rows["p2"] = AdjRow("p2", "set-1", "adj-1", "R-7Q4K", "shark", "t", 1.0)
+    rows["p3"] = AdjRow("p3", "set-1", "adj-1", "R-7Q4K", "cant_tell", "t", 1.0)
     assert first_unanswered(project, rows) is None

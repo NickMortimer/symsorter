@@ -23,6 +23,21 @@ from symsorter.blind.output import KeyWriter
 from symsorter.cli import app
 
 RECIPIENT = "blind-test@example.invalid"
+JUDGE_ID = "R-7Q4K"
+
+
+def _registry(directory: Path, *ids: str) -> Path:
+    path = Path(directory) / "reviewers.jsonl"
+    lines = [
+        json.dumps({
+            "id": rid,
+            "name": "HiddenRegistryName",
+            "added": "2026-12-06T00:00:00+00:00",
+        })
+        for rid in ids
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
 SURVEY = "XX/YY/FLIGHT"
 FRAME = "frame01.jpg"
 
@@ -36,7 +51,7 @@ def _row(slice_id, review_uuid, dots, set_uuid="set-1"):
         slice=slice_id,
         set_uuid=set_uuid,
         review_uuid=review_uuid,
-        reviewer="ada",
+        reviewer_id="ada",
         time="t",
         dots=tuple(dots),
         seconds=1.0,
@@ -251,7 +266,8 @@ def test_unreviewed_slice_no_points(gpg_env, tmp_path):
         "--reviews", str(review_a),
         "--reviews", str(review_b),
         "--dets-dir", str(dets_dir),
-        "--judge", "nick",
+        "--judge", JUDGE_ID,
+        "--registry", str(_registry(tmp_path, JUDGE_ID)),
         "--out", str(out),
         "--gpg-recipient", RECIPIENT,
     ])
@@ -403,7 +419,8 @@ def test_review_from_other_set_refused(gpg_env, tmp_path):
         "--set", str(set_dir),
         "--reviews", str(review),
         "--dets-dir", str(tmp_path / "dets"),
-        "--judge", "nick",
+        "--judge", JUDGE_ID,
+        "--registry", str(_registry(tmp_path, JUDGE_ID)),
         "--out", str(out),
         "--gpg-recipient", RECIPIENT,
     ])
@@ -437,7 +454,8 @@ def test_judge_folder_has_no_source_hints(gpg_env, tmp_path):
         "--reviews", str(review),
         "--dets-dir", str(dets),
         "--thr-floor", "0.3",
-        "--judge", "nick",
+        "--judge", JUDGE_ID,
+        "--registry", str(_registry(tmp_path, JUDGE_ID)),
         "--out", str(out),
         "--gpg-recipient", RECIPIENT,
     ])
@@ -521,7 +539,7 @@ def test_points_key_maps_back(gpg_env, tmp_path):
         return [0.2, 0.8][:n]
 
     build_adjudication(
-        set_dir, [review], dets, 0.3, "nick", out, RECIPIENT, uniform=uniform,
+        set_dir, [review], dets, 0.3, JUDGE_ID, out, RECIPIENT, uniform=uniform,
     )
     rows = read_gpg_jsonl(out / "points_key.jsonl.gpg")
     assert len(rows) == 2

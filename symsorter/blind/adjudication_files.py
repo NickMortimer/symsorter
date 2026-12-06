@@ -12,8 +12,10 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-PROJECT_SCHEMA = "symsorter.adjudication_project/1"
-ROW_SCHEMA = "symsorter.adjudication/1"
+from symsorter.blind.reviewers import ID_RE
+
+PROJECT_SCHEMA = "symsorter.adjudication_project/2"
+ROW_SCHEMA = "symsorter.adjudication/2"
 ANSWERS = {
     "1": "turtle_surface",
     "2": "turtle_deep",
@@ -151,10 +153,16 @@ def load_adj_project(directory: Path) -> AdjProject:
     return AdjProject(
         set_uuid=str(data["set_uuid"]),
         adjudication_uuid=str(data["adjudication_uuid"]),
-        judge=str(data["judge"]),
+        judge=_require_judge(data["judge"], str(path)),
         points=tuple(points),
         legend=dict(legend),
     )
+
+
+def _require_judge(value: object, where: str) -> str:
+    if not isinstance(value, str) or ID_RE.fullmatch(value) is None:
+        raise ValueError(f"{where}: judge {value!r} is not a reviewer id")
+    return value
 
 
 def _check_answer(answer: object) -> str:
@@ -217,7 +225,7 @@ def _row_from(data: object, where: str) -> AdjRow:
             point=str(data["point"]),
             set_uuid=str(data["set_uuid"]),
             adjudication_uuid=str(data["adjudication_uuid"]),
-            judge=str(data["judge"]),
+            judge=_require_judge(data["judge"], where),
             answer=_check_answer(data["answer"]),
             time=str(data["time"]),
             seconds=float(data["seconds"]),

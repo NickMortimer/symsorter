@@ -30,6 +30,7 @@ from symsorter.blind.cells import (
     strata,
 )
 from symsorter.blind.dots import DotProject, save_project
+from symsorter.blind.reviewers import check_ids
 from symsorter.blind.exclude import embed_looks, land_like, load_bank
 from symsorter.blind.legend import build_legend, legend_record
 from symsorter.blind.exifpose import (
@@ -93,6 +94,7 @@ class BlindOptions:
     exclude: tuple[str, ...] = ("*/GRAV/*",)
     height_offsets: Path | None = None
     device: str | None = None
+    registry: Path | None = None
 
 
 @dataclass
@@ -150,6 +152,8 @@ def run(
     """Draw the set and return the counts report. Writes `<out>/FAILED` if work has started and then raises."""
     shares = _parse_shares(opts.shares)
     reviewers = _parse_reviewers(opts.reviewers)
+    if opts.registry is not None:
+        check_ids(opts.registry, reviewers)
     budget = int(opts.budget)
     double = float(opts.double)
     if budget < 0:
@@ -237,7 +241,7 @@ def _build(opts, out, card, shares, reviewers, budget, double, exif_reader, enco
     for index, (cell, who, sid) in enumerate(zip(ordered, assignments, slice_ids)):
         x0, y0 = cell.look.window()
         for name in who:
-            dest = out / f"reviewer-{review_of[name]}" / "images" / f"{sid}.jpg"
+            dest = _reviewer_dir(out, name, review_of[name]) / "images" / f"{sid}.jpg"
             write_slice(cell.image, x0, y0, dest)
             per_reviewer[name].append(sid)
         csv_rows.append({
@@ -256,7 +260,7 @@ def _build(opts, out, card, shares, reviewers, budget, double, exif_reader, enco
     legend_rel: dict[str, str | None] | None = None
     legend_src: Path | None = None
     for name in reviewers:
-        directory = out / f"reviewer-{review_of[name]}"
+        directory = _reviewer_dir(out, name, review_of[name])
         directory.mkdir(parents=True, exist_ok=True)
         legend_dir = directory / "legend"
         if legend_rel is None or legend_src is None:
@@ -624,7 +628,7 @@ def _effort(reviewers, per_reviewer, assignments) -> dict:
     for name in reviewers:
         count = len(per_reviewer[name])
         per.append({
-            "reviewer": name,
+            "reviewer_id": name,
             "slices": count,
             "hours_20s": count * 20 / 3600.0,
             "hours_30s": count * 30 / 3600.0,
@@ -846,6 +850,10 @@ def _parse_shares(text: str) -> dict[str, float]:
     if any(value < 0 for value in values) or sum(values) <= 0:
         raise ValueError("shares must be non-negative and not all zero")
     return {"M": values[0], "N": values[1], "R": values[2]}
+
+
+def _reviewer_dir(out: Path, reviewer_id: str, review_uuid: str) -> Path:
+    return Path(out) / f"reviewer-{reviewer_id}-{review_uuid[:8]}"
 
 
 def _parse_reviewers(text: str) -> list[str]:

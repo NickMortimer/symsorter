@@ -561,6 +561,50 @@ def review_build(
     typer.echo(f"{out / 'candidates.json'}\n{out / 'embeddings.npz'}")
 
 
+reviewer_app = typer.Typer(help="Permanent reviewer ids. Names stay in the registry.")
+app.add_typer(reviewer_app, name="reviewer")
+
+
+def _registry_path(path: Optional[Path]):
+    from .blind.reviewers import DEFAULT_REGISTRY
+    return DEFAULT_REGISTRY if path is None else path
+
+
+@reviewer_app.command("add")
+def reviewer_add(
+    name: str = typer.Argument(..., help="Name kept in the registry"),
+    registry: Optional[Path] = typer.Option(None, "--registry", help="Registry jsonl"),
+):
+    """Issue a permanent reviewer id and print it."""
+    from .blind.reviewers import add_reviewer
+    typer.echo(add_reviewer(_registry_path(registry), name))
+
+
+@reviewer_app.command("list")
+def reviewer_list(
+    registry: Optional[Path] = typer.Option(None, "--registry", help="Registry jsonl"),
+):
+    """Print id and name, one reviewer per line."""
+    from .blind.reviewers import load_registry
+    for rid, person in load_registry(_registry_path(registry)).items():
+        typer.echo(f"{rid}\t{person}")
+
+
+@reviewer_app.command("rename")
+def reviewer_rename(
+    rid: str = typer.Argument(..., help="Reviewer id"),
+    name: str = typer.Argument(..., help="New name"),
+    registry: Optional[Path] = typer.Option(None, "--registry", help="Registry jsonl"),
+):
+    """Append a new name for an existing id. The last line wins."""
+    from .blind.reviewers import rename_reviewer
+    try:
+        rename_reviewer(_registry_path(registry), rid, name)
+    except KeyError:
+        typer.echo(f"unknown reviewer id: {rid}", err=True)
+        raise typer.Exit(1)
+
+
 def _echo_blind(report: dict) -> None:
     """Counts and the effort table. No survey names, paths or frame names."""
     typer.echo(f"surveys_used {report['surveys_used']}")
@@ -584,7 +628,7 @@ def _echo_blind(report: dict) -> None:
     typer.echo(f"doubles {effort['doubles']}")
     for row in effort["per_reviewer"]:
         typer.echo(
-            f"reviewer {row['reviewer']}: {row['slices']} slices, "
+            f"reviewer {row['reviewer_id']}: {row['slices']} slices, "
             f"{row['hours_20s']:.2f} h at 20 s, {row['hours_30s']:.2f} h at 30 s"
         )
 
@@ -600,7 +644,8 @@ def blind_slices(
     shares: str = typer.Option("0.25,0.25,0.50", "--shares", help="M,N,R stratum shares"),
     lam: float = typer.Option(0.3, "--lam", help="Defensive uniform share in the weights"),
     eps: float = typer.Option(0.01, "--eps", help="Score floor so every inclusion probability is positive"),
-    reviewers: str = typer.Option("a,b,c,d", "--reviewers", help="Comma-separated reviewer names"),
+    reviewers: str = typer.Option("a,b,c,d", "--reviewers", help="Comma-separated reviewer ids"),
+    registry: Optional[Path] = typer.Option(None, "--registry", help="Reviewer registry jsonl"),
     double: float = typer.Option(0.25, "--double", help="Fraction of slices given to two reviewers"),
     exclude: List[str] = typer.Option(["*/GRAV/*"], "--exclude", help="Glob matched against the survey line (repeatable)"),
     height_offsets: Optional[Path] = typer.Option(None, "--height-offsets", help="CSV survey,offset; overrides the fitted height"),
@@ -635,6 +680,7 @@ def blind_slices(
         exclude=tuple(exclude),
         height_offsets=height_offsets,
         device=device,
+        registry=_registry_path(registry),
     )
     try:
         report = run(opts)
@@ -654,13 +700,16 @@ def adjudication_build(
     reviews: List[Path] = typer.Option(..., "--reviews", help="Reviewer folder (repeatable)"),
     dets_dir: Path = typer.Option(..., "--dets-dir", help="Directory of <flight>.jsonl detections"),
     thr_floor: float = typer.Option(0.3, "--thr-floor", help="Detection score floor"),
-    judge: str = typer.Option(..., "--judge", help="Name recorded on the adjudication"),
+    judge: str = typer.Option(..., "--judge", help="Registry id recorded on the adjudication"),
     out: Path = typer.Option(..., "--out", help="New adjudication directory; must not already exist"),
     gpg_recipient: str = typer.Option(..., "--gpg-recipient", help="gpg key id for the points key"),
+    registry: Optional[Path] = typer.Option(None, "--registry", help="Reviewer registry jsonl"),
 ):
     """Build a source-blind adjudication folder. Prints counts only."""
     from .blind.adjudicate import build_adjudication
+    from .blind.reviewers import check_ids
     try:
+        check_ids(_registry_path(registry), [judge])
         report = build_adjudication(
             set_dir, list(reviews), dets_dir, thr_floor, judge, out, gpg_recipient,
         )
@@ -693,13 +742,16 @@ def adjudication_subset(
     set_dir: Path = typer.Option(..., "--set", help="Blind set directory (slice images)"),
     reviewer_dir: Path = typer.Option(..., "--reviewer-dir", help="Reviewer folder to draw a subset for"),
     n: int = typer.Option(25, "--n", help="How many disputed points to draw"),
-    judge: str = typer.Option(..., "--judge", help="Name recorded on the subset"),
+    judge: str = typer.Option(..., "--judge", help="Registry id recorded on the subset"),
     out: Path = typer.Option(..., "--out", help="New adjudication directory; must not already exist"),
     gpg_recipient: str = typer.Option(..., "--gpg-recipient", help="gpg key id for the points key"),
+    registry: Optional[Path] = typer.Option(None, "--registry", help="Reviewer registry jsonl"),
 ):
     """Draw a source-blind subset for one reviewer. Prints the point count only."""
     from .blind.adjudicate import build_subset
+    from .blind.reviewers import check_ids
     try:
+        check_ids(_registry_path(registry), [judge])
         project = build_subset(
             adjudication, set_dir, reviewer_dir, n, judge, out, gpg_recipient,
         )

@@ -25,6 +25,22 @@ from symsorter.blind.dots import DotProject, DotRow, append_row, save_project
 from symsorter.cli import app
 
 RECIPIENT = "blind-test@example.invalid"
+JUDGE_ID = "R-7Q4K"
+SUBSET_ID = "R-2M9D"
+
+
+def _registry(directory: Path, *ids: str) -> Path:
+    path = Path(directory) / "reviewers.jsonl"
+    lines = [
+        json.dumps({
+            "id": rid,
+            "name": "HiddenRegistryName",
+            "added": "2026-12-06T00:00:00+00:00",
+        })
+        for rid in ids
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
 _CLASS_NAMES = list(dict.fromkeys(ANSWERS.values()))
 
 
@@ -33,7 +49,7 @@ def _row(slice_id, review_uuid, set_uuid="set-1"):
         slice=slice_id,
         set_uuid=set_uuid,
         review_uuid=review_uuid,
-        reviewer="ada",
+        reviewer_id=SUBSET_ID,
         time="t",
         dots=(),
         seconds=1.0,
@@ -111,7 +127,7 @@ def _reviewer(root, slice_ids, reviewed):
     save_project(directory, DotProject(
         "set-1",
         "rev-1",
-        "ada",
+        SUBSET_ID,
         tuple(slice_ids),
         legend={},
     ))
@@ -125,7 +141,7 @@ def _adjudication(tmp_path, points, name="adj"):
     for point in points:
         _jpeg(set_dir / "images" / f"{point['slice']}.jpg", (9, 9, 9))
     out = tmp_path / name
-    write_judge_folder(out, set_dir, points, "set-1", "nick", RECIPIENT)
+    write_judge_folder(out, set_dir, points, "set-1", JUDGE_ID, RECIPIENT)
     return set_dir, out
 
 
@@ -154,7 +170,8 @@ def test_subset_refuses_incomplete_reviewer(gpg_env, tmp_path):
         "--set", str(set_dir),
         "--reviewer-dir", str(reviewer),
         "--n", "1",
-        "--judge", "ada",
+        "--judge", SUBSET_ID,
+        "--registry", str(_registry(tmp_path, SUBSET_ID)),
         "--out", str(out),
         "--gpg-recipient", RECIPIENT,
     ])
@@ -178,7 +195,7 @@ def test_subset_excludes_own_slices(gpg_env, tmp_path):
     out = tmp_path / "subset"
 
     build_subset(
-        adj, set_dir, reviewer, 2, "ada", out, RECIPIENT, uniform=_prefer_early,
+        adj, set_dir, reviewer, 2, SUBSET_ID, out, RECIPIENT, uniform=_prefer_early,
     )
 
     rows = read_gpg_jsonl(out / "points_key.jsonl.gpg")
@@ -200,7 +217,7 @@ def test_subset_excludes_controls(gpg_env, tmp_path):
     out = tmp_path / "subset"
 
     build_subset(
-        adj, set_dir, reviewer, 2, "ada", out, RECIPIENT, uniform=_prefer_early,
+        adj, set_dir, reviewer, 2, SUBSET_ID, out, RECIPIENT, uniform=_prefer_early,
     )
 
     rows = read_gpg_jsonl(out / "points_key.jsonl.gpg")
@@ -220,7 +237,7 @@ def test_subset_points_map_to_parent(gpg_env, tmp_path):
     out = tmp_path / "subset"
 
     build_subset(
-        adj, set_dir, reviewer, 1, "ada", out, RECIPIENT, uniform=_prefer_early,
+        adj, set_dir, reviewer, 1, SUBSET_ID, out, RECIPIENT, uniform=_prefer_early,
     )
 
     parent_key = {row["point"]: row for row in read_gpg_jsonl(adj / "points_key.jsonl.gpg")}
@@ -253,19 +270,19 @@ def test_agreement_pooled_turtle(gpg_env, tmp_path):
     reviewer = _reviewer(tmp_path / "rev", ["slice-own"], ["slice-own"])
     subset = tmp_path / "subset"
     build_subset(
-        adj, set_dir, reviewer, 1, "ada", subset, RECIPIENT, uniform=_prefer_early,
+        adj, set_dir, reviewer, 1, SUBSET_ID, subset, RECIPIENT, uniform=_prefer_early,
     )
     parent = load_adj_project(adj)
     sub = load_adj_project(subset)
     # Nick says deep, the reviewer says surface: same turtle, different split.
-    _answer(adj, parent, "p-nick", "turtle_deep", "nick")
-    _answer(subset, sub, sub.points[0].point, "turtle_surface", "ada")
+    _answer(adj, parent, "p-nick", "turtle_deep", JUDGE_ID)
+    _answer(subset, sub, sub.points[0].point, "turtle_surface", SUBSET_ID)
 
     report = agreement_report(adj, [subset])
 
     assert len(report["subsets"]) == 1
     block = report["subsets"][0]
-    assert block["judge"] == "ada"
+    assert block["judge"] == SUBSET_ID
     assert block["n"] == 1
     assert block["agreement"] == 0.0
     assert block["turtle_pooled"] == 1.0
@@ -289,10 +306,10 @@ def test_control_consistency(gpg_env, tmp_path):
     ]
     _set_dir, adj = _adjudication(tmp_path, points)
     parent = load_adj_project(adj)
-    _answer(adj, parent, "c1", "turtle_surface", "nick")
-    _answer(adj, parent, "c2", "not_animal", "nick")
+    _answer(adj, parent, "c1", "turtle_surface", JUDGE_ID)
+    _answer(adj, parent, "c2", "not_animal", JUDGE_ID)
     # A disputed animal answer must not move the control ratio.
-    _answer(adj, parent, "d1", "dugong", "nick")
+    _answer(adj, parent, "d1", "dugong", JUDGE_ID)
 
     report = agreement_report(adj, [])
 

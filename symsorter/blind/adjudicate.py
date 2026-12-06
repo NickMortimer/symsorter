@@ -413,6 +413,9 @@ def write_judge_folder(
     reviews: dict | None = None,
 ) -> AdjProject:
     """Copy used slices under fresh image uuids and encrypt the points key."""
+    from symsorter.blind.reviewers import ID_RE
+    if ID_RE.fullmatch(str(judge)) is None:
+        raise ValueError(f"judge {judge!r} is not a reviewer id")
     out = Path(out)
     set_dir = Path(set_dir)
     if out.exists():
