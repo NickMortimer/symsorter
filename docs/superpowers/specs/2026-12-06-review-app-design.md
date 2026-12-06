@@ -39,6 +39,28 @@ two backends behind the same three calls: `list_remote()`, `pull(name, local_dir
 - Tests: both backends against a temp dir (SSH backend tested with an injected command runner, no real ssh);
   prefix rule; never-overwrite-local rule; audit name format.
 
+## Permanent reviewer IDs (made in the backend)
+
+Nick: each reviewer gets an ID from the central system, with a name attached, and keeps it. Made on deepthinker,
+not in the app.
+
+- **Registry:** `~/proj/slices/reviewers.jsonl` (path overridable with `--registry`), one line per person:
+  `{"id": "R-7Q4K", "name": "...", "added": "<ISO time>"}`. IDs are `R-` + 4 characters from
+  `23456789ABCDEFGHJKMNPQRSTUVWXYZ` (no 0/O/1/I/L), drawn with `secrets`, unique in the file, never reused or
+  changed. A name change appends a line with the same id and the new name; the last line wins.
+- **CLI:** `symsorter reviewer add "Name"` (prints the new id), `symsorter reviewer list`,
+  `symsorter reviewer rename R-7Q4K "New Name"`.
+- **Sets:** `symsorter blind-slices --reviewers R-7Q4K,R-2M9D` refuses ids not in the registry. Reviewer folders
+  are named `reviewer-<id>-<review_uuid8>`; `project.json` and every answer row carry `reviewer_id` (the permanent
+  id) alongside the existing `review_uuid` (this assignment) — `reviewer` stays as the id string for
+  compatibility. Adjudication: `--judge` takes a registry id too; rows carry it as `judge`.
+- **Names stay in the backend:** folders sent to reviewers carry only ids; the app shows "You are R-7Q4K" (no
+  name lookup needed). The name is used only in Nick's reports on deepthinker.
+- **App:** the reviewer types their id once in Settings. Pull lists only folders `reviewer-<their id>-*` (and
+  adjudication folders whose `judge` is their id). Push names the audit copy with the id.
+- **Analysis:** groups by `reviewer_id`, so a person can be followed across sets.
+- Old LAKE folders (`reviewer: "r2"`, no `reviewer_id`) still load; they're treated as id-less.
+
 ## Goals / non-goals
 
 - Goals: one install per platform, ~200–250 MB, starts without importing torch, transformers, open_clip,
