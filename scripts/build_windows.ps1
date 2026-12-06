@@ -12,11 +12,17 @@ $venv = Join-Path $root "build\venv"
 if (Test-Path $venv) {
     Remove-Item -Recurse -Force $venv
 }
+python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"
+if ($LASTEXITCODE -ne 0) { throw "needs Python 3.11 or newer on PATH (python.org installer, tick 'Add to PATH')" }
 python -m venv $venv
+if ($LASTEXITCODE -ne 0) { throw "python -m venv failed" }
 $py = Join-Path $venv "Scripts\python.exe"
 & $py -m pip install PySide6 numpy Pillow scipy PyYAML pyinstaller
+if ($LASTEXITCODE -ne 0) { throw "step failed: & $py -m pip install PySide6 numpy Pillow scipy PyYAML pyinstaller" }
 & $py -m pip install --no-deps .
+if ($LASTEXITCODE -ne 0) { throw "step failed: & $py -m pip install --no-deps ." }
 & $py (Join-Path $root "packaging\write_build_info.py")
+if ($LASTEXITCODE -ne 0) { throw "step failed: & $py (Join-Path $root 'packaging\write_build_info.py')" }
 & (Join-Path $venv "Scripts\pyinstaller.exe") --noconfirm $spec
 
 $version = & $py -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"

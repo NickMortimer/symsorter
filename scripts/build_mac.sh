@@ -23,6 +23,11 @@ else
   base_py=python
 fi
 
+if ! "$base_py" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
+  echo "error: needs Python 3.11 or newer (found $("$base_py" --version 2>&1)). Install one from python.org or 'brew install python@3.12'." >&2
+  exit 1
+fi
+
 rm -rf build/venv
 "$base_py" -m venv build/venv
 # shellcheck disable=SC1091
