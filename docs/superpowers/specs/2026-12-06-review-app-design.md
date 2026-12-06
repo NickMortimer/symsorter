@@ -13,11 +13,37 @@ One app, **SymSorter Review**, with a small start window:
   project) → message: "Outline slice projects need the full SymSorter."
 - Also opens a folder given on the command line (`SymSorter Review <folder>`), routed the same way.
 
+## Pull and Push buttons (Nick: "a way to pull and push data needs to be a button")
+
+Two buttons on the start window, **Pull** and **Push**, with two ways of reaching the data. Nick works over SSH
+today; a shared folder is preferred for the future. One small sync module (`symsorter/review_sync.py`, no Qt) with
+two backends behind the same three calls: `list_remote()`, `pull(name, local_dir)`, `push(local_dir)`.
+
+- **Shared folder** (preferred): a folder path (a synced OneDrive/SharePoint folder or a network drive). Plain file
+  copies.
+- **SSH** (current): `host:path`, e.g. `deepthinker:proj/slices/lake_dot_v2`. Uses the system `scp`/`ssh`
+  (built into macOS and Windows 10/11), so the reviewer's own keys and `~/.ssh/config` aliases work and the app
+  stores no passwords or keys. A clear message if `ssh` is missing or the login fails.
+- **Settings** (once, in a small dialog): mode and location, plus the local folder where projects live (default
+  `~/SymSorter Review/`). Stored in the app's QSettings.
+- **Pull:** lists the project folders at the location; pick one; copies it into the local folder. Never
+  overwrites a local answers file (`review.jsonl`, `adjudication.jsonl`); other files are refreshed only if the
+  size or time differs. Writes `.sync.json` in the local folder recording where it came from, so Push needs no
+  questions. Then offers to open it.
+- **Push:** for an opened or chosen local project, uploads the answers file to two places: an audit copy
+  `returns/<judge-or-reviewer>_<YYYYmmddTHHMMSS>_<file>` (never overwritten) and the project's own answers file,
+  replaced **only if** the remote copy is a line-for-line prefix of the local one (the files are append-only).
+  Otherwise refuse with "the copy at the source has answers this machine doesn't; tell Nick", leaving the audit
+  copy in place.
+- Push and Pull show progress and a plain result line ("pushed 63 answers").
+- Tests: both backends against a temp dir (SSH backend tested with an injected command runner, no real ssh);
+  prefix rule; never-overwrite-local rule; audit name format.
+
 ## Goals / non-goals
 
 - Goals: one install per platform, ~200–250 MB, starts without importing torch, transformers, open_clip,
   sklearn, ultralytics or the main `ImageBrowser`.
-- Non-goals: slice review / polygon editing, SAM, encoding, any CLI command, auto-update.
+- Non-goals: slice review / polygon editing, SAM, encoding, any CLI command, auto-update, an upload server.
 - Anti-goal: the light app silently writing a different file format from the full app. It uses the same modules,
   so it can't.
 
