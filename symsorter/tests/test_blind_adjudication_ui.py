@@ -1,8 +1,8 @@
 """Adjudication window: one ring on a slice, answers advance, Z steps back."""
 import pytest
 from PIL import Image
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QWheelEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QColor, QFocusEvent, QImage, QPainter, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel
 
@@ -114,6 +114,7 @@ def test_answer_saves_and_advances(qapp, tmp_path):
     dlg = _open(qapp, tmp_path)
     assert dlg.status_label.text() == _status(1, 3)
     QTest.keyClick(dlg, Qt.Key_3)
+    dlg.view.clicked.emit(300, 300)
     rows = load_adj_rows(tmp_path / "adjudication.jsonl")
     point = project.points[0]
     assert list(rows) == [point.point]
@@ -134,20 +135,24 @@ def test_z_back_and_reanswer_last_wins(qapp, tmp_path):
     project = _project(tmp_path, n=2)
     dlg = _open(qapp, tmp_path)
     QTest.keyClick(dlg, Qt.Key_1)
+    dlg.view.clicked.emit(300, 300)
     assert dlg.status_label.text() == _status(2, 2)
     dlg.back()
     assert dlg.status_label.text() == _status(1, 2, "turtle_surface")
-    dlg.answer("2")
+    QTest.keyClick(dlg, Qt.Key_2)
+    dlg.view.clicked.emit(300, 300)
     rows = load_adj_rows(tmp_path / "adjudication.jsonl")
     assert rows[project.points[0].point].answer == "turtle_deep"
     text = (tmp_path / "adjudication.jsonl").read_text(encoding="utf-8")
     assert text.count("turtle_surface") == 1
     assert text.count("turtle_deep") == 1
     QTest.keyClick(dlg, Qt.Key_4)
+    dlg.view.clicked.emit(300, 300)
     assert dlg.status_label.text() == "All points done"
     QTest.keyClick(dlg, Qt.Key_Z)
     assert dlg.status_label.text() == _status(2, 2, "ray")
     QTest.keyClick(dlg, Qt.Key_5)
+    dlg.view.clicked.emit(300, 300)
     rows = load_adj_rows(tmp_path / "adjudication.jsonl")
     assert rows[project.points[0].point].answer == "turtle_deep"
     assert rows[project.points[1].point].answer == "shark"
@@ -158,10 +163,12 @@ def test_n_and_u_answers(qapp, tmp_path):
     project = _project(tmp_path, n=2)
     dlg = _open(qapp, tmp_path)
     QTest.keyClick(dlg, Qt.Key_N)
+    dlg.view.clicked.emit(300, 300)
     rows = load_adj_rows(tmp_path / "adjudication.jsonl")
     assert rows[project.points[0].point].answer == "not_animal"
     assert dlg.status_label.text() == _status(2, 2)
     QTest.keyClick(dlg, Qt.Key_U)
+    dlg.view.clicked.emit(300, 300)
     rows = load_adj_rows(tmp_path / "adjudication.jsonl")
     assert rows[project.points[1].point].answer == "cant_tell"
     assert dlg.status_label.text() == "All points done"
@@ -242,7 +249,7 @@ def test_popup_eight_tiles_plain_for_n_and_u(qapp, tmp_path):
     legend = {name: None for name in ANSWERS.values()}
     legend["dugong"] = "legend/dugong.png"
     legend["not_animal"] = "legend/not_animal.png"
-    project = _project(tmp_path, n=1, legend=legend)
+    _project(tmp_path, n=1, legend=legend)
     dlg = _open(qapp, tmp_path)
     QTest.mouseClick(dlg.ref_cell, Qt.LeftButton)
     qapp.processEvents()
@@ -259,7 +266,134 @@ def test_popup_eight_tiles_plain_for_n_and_u(qapp, tmp_path):
     assert red.red() > 180 and red.green() < 80
     QTest.mouseClick(by_name["ray"], Qt.LeftButton)
     qapp.processEvents()
-    rows = load_adj_rows(tmp_path / "adjudication.jsonl")
-    assert rows[project.points[0].point].answer == "ray"
-    assert dlg.status_label.text() == "All points done"
+    assert load_adj_rows(tmp_path / "adjudication.jsonl") == {}
+    assert dlg.ref_cell.lines[0] == "ray"
+    assert dlg.status_label.text() == _status(1, 1)
     assert dlg._popup is None
+
+
+def test_adj_opens_zoomed_on_point(qapp, tmp_path):
+    project = _project(tmp_path, n=1, xs=[120.5], ys=[340.25])
+    dlg = AdjudicationDialog(tmp_path)
+    dlg.show()
+    dlg.resize(900, 900)
+    qapp.processEvents()
+    view = dlg.view
+    point = project.points[0]
+    centre = view._widget_point(point.x, point.y)
+    assert (centre.x(), centre.y()) == pytest.approx(
+        (view.width() / 2, view.height() / 2), abs=1
+    )
+    assert view._zoom == pytest.approx(min(view.width(), view.height()) / 190)
+
+
+def test_adj_default_cell_surface_with_deep(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    assert dlg.ref_cell.lines[0] == "turtle_surface"
+    assert dlg.ref_cell.previous == "turtle_deep"
+
+
+def test_adj_key_selects_without_saving(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyClick(dlg, Qt.Key_3)
+    assert load_adj_rows(tmp_path / "adjudication.jsonl") == {}
+    assert dlg.ref_cell.lines[0] == "dugong"
+
+
+def test_adj_click_saves_and_advances(qapp, tmp_path):
+    project = _project(tmp_path, n=2)
+    dlg = _open(qapp, tmp_path)
+    dlg.view.clicked.emit(300, 300)
+    rows = load_adj_rows(tmp_path / "adjudication.jsonl")
+    assert list(rows) == [project.points[0].point]
+    assert rows[project.points[0].point].answer == "turtle_surface"
+    assert dlg.status_label.text() == _status(2, 2)
+
+
+def test_adj_n_then_click_saves_not_animal(qapp, tmp_path):
+    project = _project(tmp_path, n=2)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyClick(dlg, Qt.Key_N)
+    assert load_adj_rows(tmp_path / "adjudication.jsonl") == {}
+    dlg.view.clicked.emit(300, 300)
+    rows = load_adj_rows(tmp_path / "adjudication.jsonl")
+    assert rows[project.points[0].point].answer == "not_animal"
+    QTest.keyClick(dlg, Qt.Key_U)
+    dlg.view.clicked.emit(300, 300)
+    rows = load_adj_rows(tmp_path / "adjudication.jsonl")
+    assert rows[project.points[1].point].answer == "cant_tell"
+
+
+def test_adj_class_carries_over(qapp, tmp_path):
+    _project(tmp_path, n=2)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyClick(dlg, Qt.Key_4)
+    dlg.view.clicked.emit(300, 300)
+    assert dlg.status_label.text() == _status(2, 2)
+    assert dlg.ref_cell.lines[0] == "ray"
+
+
+def test_adj_click_while_x_held_saves_swapped(qapp, tmp_path):
+    project = _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyPress(dlg, Qt.Key_X)
+    dlg.view.clicked.emit(300, 300)
+    rows = load_adj_rows(tmp_path / "adjudication.jsonl")
+    assert rows[project.points[0].point].answer == "turtle_deep"
+
+
+def test_adj_advance_while_x_held_restores(qapp, tmp_path):
+    _project(tmp_path, n=2)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyPress(dlg, Qt.Key_X)
+    dlg.view.clicked.emit(300, 300)
+    assert dlg.ref_cell.lines[0] == "turtle_surface"
+    QTest.keyRelease(dlg, Qt.Key_X)
+    assert dlg.ref_cell.lines[0] == "turtle_surface"
+
+
+def test_adj_pick_while_x_held_is_permanent(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyPress(dlg, Qt.Key_X)
+    QTest.keyClick(dlg, Qt.Key_3)
+    QTest.keyRelease(dlg, Qt.Key_X)
+    assert dlg.ref_cell.lines[0] == "dugong"
+    assert dlg.ref_cell.previous == "turtle_deep"
+
+
+def test_adj_x_focus_out_reverts(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyPress(dlg, Qt.Key_X)
+    assert dlg.ref_cell.lines[0] == "turtle_deep"
+    dlg.focusOutEvent(QFocusEvent(QEvent.FocusOut))
+    assert dlg.ref_cell.lines[0] == "turtle_surface"
+    QTest.keyRelease(dlg, Qt.Key_X)
+    assert dlg.ref_cell.lines[0] == "turtle_surface"
+
+
+def test_adj_ctrl_click_saves_nothing(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    view = dlg.view
+    p = QPoint(100, 80)
+    QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, p)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, p)
+    assert load_adj_rows(tmp_path / "adjudication.jsonl") == {}
+
+
+def test_adj_popup_selects_without_saving(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.mouseClick(dlg.ref_cell, Qt.LeftButton)
+    qapp.processEvents()
+    pop = dlg._popup
+    assert pop is not None
+    by_name = {tile.class_name: tile for tile in pop.tiles}
+    QTest.mouseClick(by_name["ray"], Qt.LeftButton)
+    qapp.processEvents()
+    assert load_adj_rows(tmp_path / "adjudication.jsonl") == {}
+    assert dlg.ref_cell.lines[0] == "ray"

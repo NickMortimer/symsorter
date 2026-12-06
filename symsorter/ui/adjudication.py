@@ -1,8 +1,8 @@
 """Adjudication window: one point at a time on the whole slice.
 
-Zoom and pan are the dot viewer's. One hollow ring marks the point. Nothing
-else is drawn on the slice. Answers append to ``adjudication.jsonl``; the last
-row for a point wins.
+Opens centred on the point. One hollow ring marks it; nothing else is drawn.
+Pick a class, hold X for the previous class, then click to save. Answers append
+to ``adjudication.jsonl``; the last row for a point wins.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QVBoxLayout
 
 from symsorter.blind.adjudication_files import (
@@ -28,6 +28,7 @@ from symsorter.ui.dot_review import (
     _RefPopup,
     _SliceView,
     _draw_band,
+    _draw_swatch,
     _load_rgb,
     _square_pixmap,
     _thumb_pixmap,
@@ -62,20 +63,61 @@ def _answer_key(event) -> str | None:
 
 
 class _AdjView(_SliceView):
-    """The dot viewer's zoom and pan, with a hollow ring and no cell or dots."""
+    """The dot viewer's zoom and pan, with a hollow ring and no cell or dots.
+
+    ``zoom_on`` is reapplied when the widget is resized, until the judge pans,
+    wheel-zooms, or fits the slice. The view's size before the dialog is shown
+    is not the size it has on screen.
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._show_cell = False
         self._ring_xy: tuple[float, float] | None = None
+        self._open_span: float | None = None
+        self._applying_open_zoom = False
 
     def show_point(self, image, x: float, y: float) -> None:
         self._ring_xy = (float(x), float(y))
         self.set_slice(image, 0, 0, ())
 
     def set_done(self, text: str) -> None:
+        self._open_span = None
         self._ring_xy = None
         super().set_done(text)
+
+    def zoom_on(self, x: float, y: float, span_px: float) -> None:
+        self._open_span = float(span_px)
+        super().zoom_on(x, y, span_px)
+
+    def refit(self) -> None:
+        self._open_span = None
+        super().refit()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._applying_open_zoom or self._open_span is None or self._ring_xy is None:
+            return
+        if self.width() < 2 or self.height() < 2:
+            return
+        self._applying_open_zoom = True
+        try:
+            _SliceView.zoom_on(self, self._ring_xy[0], self._ring_xy[1], self._open_span)
+        finally:
+            self._applying_open_zoom = False
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        self._open_span = None
+        super().wheelEvent(event)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        alt = bool(event.modifiers() & Qt.AltModifier)
+        ctrl = bool(event.modifiers() & Qt.ControlModifier)
+        if event.button() in (Qt.MiddleButton, Qt.RightButton) or (
+            event.button() == Qt.LeftButton and (alt or ctrl)
+        ):
+            self._open_span = None
+        super().mousePressEvent(event)
 
     def _draw_extra(self, painter: QPainter) -> None:
         if self._ring_xy is None or self._image.isNull():
@@ -105,6 +147,9 @@ class AdjudicationDialog(QDialog):
         self._rows = load_adj_rows(self._rows_path)
         self._index: int | None = None
         self._t0 = 0.0
+        self._cls = "turtle_surface"
+        self._previous = "turtle_deep"
+        self._x_held = False
         self._popup: _RefPopup | None = None
         legend = self.project.legend or {}
         self._thumbs = {
@@ -115,6 +160,7 @@ class AdjudicationDialog(QDialog):
         self.setWindowTitle("Adjudication")
         self.resize(980, 980)
         self.view = _AdjView()
+        self.view.clicked.connect(self._on_click)
         self.status_label = QLabel("")
         self.status_label.setFocusPolicy(Qt.NoFocus)
         self.ref_cell = _RefCell(self)
@@ -151,13 +197,32 @@ class AdjudicationDialog(QDialog):
             return None
         self._close_popup()
         pop = _RefPopup(
-            self, entries=list(ANSWERS.items()), on_pick=self.answer,
+            self, entries=list(ANSWERS.items()), on_pick=self.select,
         )
         self._popup = pop
         at = self.ref_cell.mapToGlobal(QPoint(0, 0))
         pop.move(at.x(), at.y())
         pop.show()
         return pop
+
+    def select(self, key: str) -> None:
+        """Choose a class for the next click. Does not save."""
+        if self._index is None:
+            return
+        name = ANSWERS.get(key)
+        if name is None:
+            return
+        self._close_popup()
+        self._x_held = False
+        if name != self._cls:
+            self._previous = self._cls
+            self._cls = name
+        self._render_cell()
+
+    def _on_click(self, _x: float, _y: float) -> None:
+        if self._index is None:
+            return
+        self.answer(_KEY_OF[self._cls])
 
     def answer(self, key: str) -> None:
         """Save ``ANSWERS[key]`` for the current point and advance."""
@@ -206,12 +271,32 @@ class AdjudicationDialog(QDialog):
             if not event.isAutoRepeat():
                 self.back()
             return
+        if event.key() == Qt.Key_X:
+            if event.isAutoRepeat() or (mods & Qt.ShiftModifier):
+                return
+            if not self._x_held:
+                self._swap_class()
+                self._x_held = True
+            return
         key = _answer_key(event)
         if key is not None:
             if not event.isAutoRepeat():
-                self.answer(key)
+                self.select(key)
             return
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_X and not event.isAutoRepeat() and self._x_held:
+            self._x_held = False
+            self._swap_class()
+            return
+        super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        if self._x_held:
+            self._x_held = False
+            self._swap_class()
+        super().focusOutEvent(event)
 
     def _close_popup(self) -> None:
         if self._popup is not None:
@@ -223,6 +308,13 @@ class AdjudicationDialog(QDialog):
         name = self._current_answer or _UNANSWERED
         return f"point {self._index + 1} / {len(self.project.points)} · answer: {name}"
 
+    def _swap_class(self) -> None:
+        """X: the current and previous class trade places."""
+        if self._index is None:
+            return
+        self._cls, self._previous = self._previous, self._cls
+        self._render_cell()
+
     def _render_cell(self) -> None:
         # setFixedSize runs from _RefCell.__init__, before this attribute exists.
         cell = getattr(self, "ref_cell", None)
@@ -230,19 +322,7 @@ class AdjudicationDialog(QDialog):
             return
         size = cell.size() - QSize(6, 6)
         side = max(1, min(size.width(), size.height())) if size.width() > 1 else 160
-        name = self._current_answer if self._index is not None else None
-        if not name:
-            pm = QPixmap(side, side)
-            pm.fill(QColor(32, 32, 32))
-            if self._index is not None:
-                painter = QPainter(pm)
-                _draw_band(painter, QRect(0, 0, side, max(16, side // 8)), "answer", True)
-                painter.end()
-            cell.setPixmap(pm)
-            cell.lines = ("", "")
-            cell.previous = None
-            cell.setToolTip("click: pick an answer" if self._index is not None else "")
-            return
+        name = self._cls
         key = _KEY_OF[name]
         color = _CLASS_COLOR.get(name, QColor("white"))
         pm = _square_pixmap(color, self._thumbs.get(name), side)
@@ -252,14 +332,28 @@ class AdjudicationDialog(QDialog):
         _draw_band(
             painter, QRect(0, side - band, side, band), name.replace("_", " "), True, color,
         )
+        previous = self._previous
+        if previous:
+            sw = max(24, side // 3)
+            _draw_swatch(
+                painter,
+                QRect(side - sw - 3, side - band - sw // 2 - 3, sw, sw // 2),
+                previous,
+                _CLASS_COLOR.get(previous, QColor("white")),
+            )
         painter.end()
         cell.setPixmap(pm)
         cell.lines = (name, key)
-        cell.previous = None
-        cell.setToolTip(f"{name} · {key} · click: pick an answer")
+        cell.previous = previous
+        extra = f" (X: {previous})" if previous else ""
+        cell.setToolTip(f"{name} · {key}{extra} · click: pick a class")
 
     def _open_at(self, index: int | None) -> None:
         self._close_popup()
+        # A click while X is held opens the next point on the class from before the hold.
+        if self._x_held:
+            self._swap_class()
+            self._x_held = False
         self._t0 = time.monotonic()
         if index is None:
             self._index = None
@@ -271,5 +365,6 @@ class AdjudicationDialog(QDialog):
         point = self.project.points[index]
         image = _load_rgb(self.project_dir / point.image)
         self.view.show_point(image, point.x, point.y)
+        self.view.zoom_on(point.x, point.y, 190)
         self.status_label.setText(self._status_text())
         self._render_cell()
