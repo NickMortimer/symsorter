@@ -1,4 +1,4 @@
-name: SymSorter Review
+name: SymSorter apps
 
 on:
   workflow_dispatch:
@@ -8,40 +8,49 @@ on:
 
 jobs:
   macos-14:
-    name: macOS Apple silicon
+    name: macOS Apple silicon (${{ matrix.variant }})
     runs-on: macos-14
+    strategy:
+      matrix:
+        variant: [min, full]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Build
-        run: bash scripts/build_mac.sh
+        run: bash scripts/build_mac.sh ${{ matrix.variant }}
       - uses: actions/upload-artifact@v4
         with:
-          name: SymSorter-Review-macos-14
+          name: SymSorter-${{ matrix.variant }}-macos-14
           path: dist/*.dmg
           if-no-files-found: error
 
   macos-13:
-    name: macOS Intel
+    name: macOS Intel (${{ matrix.variant }})
     runs-on: macos-13
+    strategy:
+      matrix:
+        variant: [min, full]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Build
-        run: bash scripts/build_mac.sh
+        run: bash scripts/build_mac.sh ${{ matrix.variant }}
       - uses: actions/upload-artifact@v4
         with:
-          name: SymSorter-Review-macos-13
+          name: SymSorter-${{ matrix.variant }}-macos-13
           path: dist/*.dmg
           if-no-files-found: error
 
   windows:
-    name: Windows
+    name: Windows (${{ matrix.variant }})
     runs-on: windows-latest
+    strategy:
+      matrix:
+        variant: [min, full]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -49,10 +58,10 @@ jobs:
           python-version: "3.12"
       - name: Build
         shell: pwsh
-        run: .\scripts\build_windows.ps1
+        run: .\scripts\build_windows.ps1 -Variant ${{ matrix.variant }}
       - uses: actions/upload-artifact@v4
         with:
-          name: SymSorter-Review-win64
+          name: SymSorter-${{ matrix.variant }}-win64
           path: |
             dist/*.zip
             dist/*.exe

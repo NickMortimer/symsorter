@@ -576,32 +576,37 @@ sand
 - Prepared dataset map: `symsorter_prepare_map.json` in prepared output folder
 - YOLO export (GUI): `labels/*.txt` and `classes.txt`
 
-## SymSorter Review app
+## SymSorter apps: full and min
 
-Light installable app for reviewers. It covers dot review, adjudication, and review thumbs only. Outline slice projects stay in the full SymSorter.
+Two installable apps. **min** (the default) is SymSorter Review: dot review, adjudication, and review thumbs. **full** is SymSorter: the image browser, CLIP/DINO encode and sorting, outline slice review with SAM, review thumbs, and the blind tools.
 
-Each build script makes a clean virtualenv in `build/venv`, installs PySide6, numpy, Pillow, scipy, PyYAML, and PyInstaller, installs this package with `--no-deps`, writes `symsorter/_build_info.py`, then runs `packaging/symsorter_review.spec`.
+Model weights are not bundled. CLIP and DINO download into the user cache on first use. SAM weights are unchanged: the app looks for `sam_b.pt` the same way it does in a checkout.
+
+With no variant, `bash scripts/build_mac.sh` and `.\scripts\build_windows.ps1` build min. Pass `full` for SymSorter. `--print-plan` prints the variant, spec, and venv path, then exits. Each script makes a clean virtualenv (`build/venv` for min, `build/venv-full` for full), installs that variant's dependencies, installs this package with `--no-deps`, writes `symsorter/_build_info.py`, then runs PyInstaller. Linux and Windows full builds install torch and torchvision from the CPU wheel index (`https://download.pytorch.org/whl/cpu`) so the bundle has no CUDA libraries. The Mac full build uses the default wheels (MPS).
 
 Mac (the architecture of the machine you run it on):
 
 ```bash
 bash scripts/build_mac.sh
+bash scripts/build_mac.sh full
 ```
 
-That produces `dist/SymSorter Review.app` and `dist/SymSorter-Review-<version>-<arch>.dmg`.
+Min produces `dist/SymSorter Review.app` and `dist/SymSorter-Review-<version>-<arch>.dmg`. Full produces `dist/SymSorter.app` and `dist/SymSorter-<version>-<arch>.dmg`.
 
 Windows (PowerShell):
 
 ```powershell
 .\scripts\build_windows.ps1
+.\scripts\build_windows.ps1 -Variant full
 ```
 
-That produces `dist\SymSorter-Review-<version>-win64.zip`. If Inno Setup's `iscc` is on PATH, the script also builds the installer from `packaging/symsorter_review.iss`.
+Min produces `dist\SymSorter-Review-<version>-win64.zip`. If Inno Setup's `iscc` is on PATH, the min script also builds the installer from `packaging/symsorter_review.iss`. Full produces `dist\SymSorter-<version>-win64.zip`.
 
-Linux, as a smoke test of the same spec:
+Linux, as a smoke test of the same specs:
 
 ```bash
 bash scripts/build_linux_smoke.sh
+bash scripts/build_linux_smoke.sh full
 ```
 
 The builds are unsigned. On a Mac, first launch is right-click the app, then Open. On Windows, More info, then Run anyway.
