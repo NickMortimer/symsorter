@@ -438,3 +438,41 @@ def test_adj_c_wins_over_x(qapp, tmp_path):
     QTest.keyRelease(dlg, Qt.Key_X)
     rows = load_adj_rows(tmp_path / "adjudication.jsonl")
     assert rows[project.points[0].point].answer == "not_animal"
+
+
+def test_adj_left_right_move_points(qapp, tmp_path):
+    """Left is back, right is the next point. Neither writes a row."""
+    project = _project(tmp_path, n=3)
+    dlg = _open(qapp, tmp_path)
+    path = tmp_path / "adjudication.jsonl"
+
+    def ring(i):
+        point = project.points[i]
+        assert (dlg.ring_pos().x(), dlg.ring_pos().y()) == pytest.approx((point.x, point.y))
+
+    assert dlg.status_label.text() == _status(1, 3)
+    ring(0)
+    QTest.keyClick(dlg, Qt.Key_Right)
+    assert dlg.status_label.text() == _status(2, 3)
+    ring(1)
+    assert load_adj_rows(path) == {}
+    QTest.keyClick(dlg, Qt.Key_Right)
+    assert dlg.status_label.text() == _status(3, 3)
+    ring(2)
+    QTest.keyClick(dlg, Qt.Key_Right)
+    assert dlg.status_label.text() == "All points done"
+    assert load_adj_rows(path) == {}
+    QTest.keyClick(dlg, Qt.Key_Left)
+    assert dlg.status_label.text() == _status(3, 3)
+    ring(2)
+    QTest.keyClick(dlg, Qt.Key_Left)
+    QTest.keyClick(dlg, Qt.Key_Left)
+    assert dlg.status_label.text() == _status(1, 3)
+    ring(0)
+    QTest.keyClick(dlg, Qt.Key_Left)
+    assert dlg.status_label.text() == _status(1, 3)
+    ring(0)
+    QTest.keyClick(dlg, Qt.Key_4)
+    QTest.keyClick(dlg, Qt.Key_Right)
+    assert dlg.status_label.text() == _status(2, 3)
+    assert load_adj_rows(path) == {}

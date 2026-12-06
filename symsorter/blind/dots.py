@@ -70,6 +70,7 @@ class DotRow:
     time: str
     dots: tuple[Dot, ...]
     seconds: float
+    tiles_seen: int | None = None
 
 
 def save_project(directory: Path, project: DotProject) -> None:
@@ -153,7 +154,7 @@ def _read_legend(data: dict, classes: tuple[str, ...], path: Path, directory: Pa
 
 
 def _row_dict(row: DotRow) -> dict:
-    return {
+    payload = {
         "schema": REVIEW_SCHEMA,
         "slice": row.slice,
         "set_uuid": row.set_uuid,
@@ -165,6 +166,9 @@ def _row_dict(row: DotRow) -> dict:
         ],
         "seconds": float(row.seconds),
     }
+    if row.tiles_seen is not None:
+        payload["tiles_seen"] = int(row.tiles_seen)
+    return payload
 
 
 def _dot_from(entry: object, where: str) -> Dot:
@@ -189,6 +193,7 @@ def _row_from(data: object, where: str) -> DotRow:
         )
     try:
         dots = tuple(_dot_from(dot, where) for dot in data["dots"])
+        seen = data.get("tiles_seen")
         return DotRow(
             slice=data["slice"],
             set_uuid=data["set_uuid"],
@@ -197,6 +202,7 @@ def _row_from(data: object, where: str) -> DotRow:
             time=data["time"],
             dots=dots,
             seconds=float(data["seconds"]),
+            tiles_seen=None if seen is None else int(seen),
         )
     except ValueError:
         raise
@@ -247,6 +253,12 @@ class DotState:
         self._dots: list[Dot] = []
         self._undo: list[list[Dot]] = []
 
+    @classmethod
+    def from_row(cls, row: DotRow) -> DotState:
+        state = cls(row.slice)
+        state._dots = list(row.dots)
+        return state
+
     @property
     def dots(self) -> tuple[Dot, ...]:
         return tuple(self._dots)
@@ -267,7 +279,8 @@ class DotState:
         if self._undo:
             self._dots = self._undo.pop()
 
-    def row(self, set_uuid: str, review_uuid: str, reviewer_id: str, seconds: float) -> DotRow:
+    def row(self, set_uuid: str, review_uuid: str, reviewer_id: str, seconds: float,
+            tiles_seen: int | None = None) -> DotRow:
         return DotRow(
             slice=self.slice,
             set_uuid=set_uuid,
@@ -276,6 +289,7 @@ class DotState:
             time=datetime.now().astimezone().isoformat(timespec="seconds"),
             dots=self.dots,
             seconds=float(seconds),
+            tiles_seen=None if tiles_seen is None else int(tiles_seen),
         )
 
 

@@ -293,3 +293,26 @@ def test_unknown_key_ignored():
     st.set_class("nope")
     st.set_class("7")
     assert st.cls == "dugong"
+
+
+def test_row_without_tiles_seen_loads(tmp_path):
+    path = tmp_path / "review.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": REVIEW_SCHEMA,
+                "slice": "s1",
+                "set_uuid": "set-1",
+                "review_uuid": "rev",
+                "reviewer_id": "ada",
+                "time": "2026-12-05T18:00:00+08:00",
+                "dots": [{"x": 1.0, "y": 2.0, "class": "ray"}],
+                "seconds": 1.0,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    row = load_rows(path)["s1"]
+    assert row.tiles_seen is None
+    assert row.dots == (Dot(1.0, 2.0, "ray"),)
