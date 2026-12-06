@@ -54,8 +54,8 @@ def neighbours_in_crop(c, items) -> list:
             and o.box[2] > x1 and o.box[0] < x2 and o.box[3] > y1 and o.box[1] < y2]
 
 
-HELP = ("click stamp with the brush (again: clear) · Shift-click range · X toggle the last two "
-        "animals (and their references) · hold C: clicks mark reject (sort stays) · drag: paint "
+HELP = ("click stamp with the brush (again: clear) · Shift-click range · X (hold): other animal · "
+        "hold C: clicks mark reject (sort stays) · drag: paint "
         "unmarked tiles (C+drag: reject) · A fill unmarked tiles (C+A: reject) · right-click group (click a sighting: ✕ reject it only) · U unsure · Delete clear · every tile must be marked: the "
         "screen then commits by itself, or Enter / double-click · Z undo · Space boxes · "
         "hover/wheel zoom · +/- centre zoom · click the top-left reference cell to pick the "
@@ -560,6 +560,7 @@ class ReviewWindow(QDialog):
         self._marks_gen = 0  # bumped on every change of stamps / unsure / ✕
         self._brush: Optional[Brush] = None  # made from the active reference when first needed
         self._reject_held = False  # C is down: clicks mark reject
+        self._x_held = False  # X is down: clicks stamp the other animal
         self._how: Dict[str, str] = {}  # tile id -> how its mark was made (logged as "how")
         self._dragging = False  # the left button is down after a press on a tile
         self._drag: Optional[str] = None  # what the drag paints (None: the press cleared)
@@ -988,8 +989,9 @@ class ReviewWindow(QDialog):
         return self._brush
 
     def _brush_to_ref(self, ref_id: str) -> None:
-        """An animal reference becomes the brush (X comes back to it); a reject reference
-        leaves the animal pair alone (clicks mark reject while it is active)."""
+        """An animal reference becomes the current brush (held X stamps the previous one;
+        release returns here). A reject reference leaves the animal pair alone (clicks mark
+        reject while it is active)."""
         if not is_reject(self._refs_by_id[ref_id]):
             self._brushes().pick(self._refs_by_id[ref_id].label, ref_id)
 
@@ -997,16 +999,29 @@ class ReviewWindow(QDialog):
         return is_reject(self.session.active_ref())
 
     def _effective(self) -> str:
-        """What a click stamps now: REJECT while C is held or a reject reference is active,
-        otherwise the animal brush."""
-        return REJECT if self._reject_held or self._hunting() else self._brushes().current
+        """What a click stamps now. Held C wins over held X. Held X stamps the alternate
+        animal, including while hunting rejects. Otherwise REJECT while hunting, else the
+        current animal brush."""
+        if self._reject_held:
+            return REJECT
+        b = self._brushes()
+        if self._x_held and b.previous is not None:
+            return b.previous
+        if self._hunting():
+            return REJECT
+        return b.current
 
     def brush(self) -> Tuple[str, Optional[str]]:
-        """(what a click stamps, the other swatch): with reject in force the other is the
-        animal it goes back to, otherwise the previous animal X swaps in."""
+        """(what a click stamps, the other swatch). With reject in force the other is the
+        animal it goes back to. While X is held the other is the animal release returns to.
+        Otherwise the other is the alternate animal a held X stamps."""
         b = self._brushes()
         now = self._effective()
-        return now, (b.current if now == REJECT else b.previous)
+        if now == REJECT or (self._x_held and b.previous is not None):
+            other = b.current
+        else:
+            other = b.previous
+        return now, other
 
     def _brush_changed(self) -> None:
         self._render_cell()
@@ -1018,20 +1033,13 @@ class ReviewWindow(QDialog):
             self._reject_held = on
             self._brush_changed()
 
-    def swap_brush(self) -> None:
-        """X: toggle the two animal brushes and their references (the new one's reference
-        becomes active, re-ranking as a popup pick would: an unmarked screen at once,
-        otherwise the next screen after Enter). While hunting rejects, X goes back to the
-        animal brush without swapping."""
+    def hold_swap(self, on: bool) -> None:
+        """X down / up: clicks stamp the other animal while it is held. The brush object,
+        the active reference and the tile order stay put."""
         if self._blocked or self._finished:
             return
-        b = self._brushes()
-        if not self._hunting():
-            b.swap()
-        if b.current_ref != self.session.active_ref().id:
-            self._strip().select(b.current_ref)
-            self._activate(b.current_ref)
-        else:
+        if on != self._x_held:
+            self._x_held = on
             self._brush_changed()
 
     # ---- references -----------------------------------------------------------------
@@ -1396,6 +1404,11 @@ class ReviewWindow(QDialog):
             if not event.isAutoRepeat():
                 self.hold_reject(True)
             return
+        if k == Qt.Key_X and not mods & (
+                Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier):
+            if not event.isAutoRepeat():
+                self.hold_swap(True)
+            return
         plain = not mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
         if k in (Qt.Key_Plus, Qt.Key_Equal) and (plain or mods & Qt.ControlModifier):
             self._step_zoom(+1)
@@ -1418,9 +1431,6 @@ class ReviewWindow(QDialog):
             if k in (Qt.Key_Delete, Qt.Key_Backspace):  # Backspace is the Mac "delete" key
                 self.clear_screen()
                 return
-            if k == Qt.Key_X:
-                self.swap_brush()
-                return
             if k == Qt.Key_A:
                 self.fill_uncovered()
                 return
@@ -1433,11 +1443,15 @@ class ReviewWindow(QDialog):
         if event.key() == Qt.Key_C and not event.isAutoRepeat():
             self.hold_reject(False)
             return
+        if event.key() == Qt.Key_X and not event.isAutoRepeat():
+            self.hold_swap(False)
+            return
         super().keyReleaseEvent(event)
 
     def focusOutEvent(self, event) -> None:  # noqa: N802
-        """A C or a button released in another window never arrives: let them go here."""
+        """A C, an X or a button released in another window never arrives: let them go here."""
         self.hold_reject(False)
+        self.hold_swap(False)
         self.end_drag()
         super().focusOutEvent(event)
 
