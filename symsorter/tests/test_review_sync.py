@@ -1,7 +1,10 @@
+import json
 import os
+import shlex
 import shutil
 import sys
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -244,3 +247,326 @@ def test_folder_argument_keeps_remote_given_in_env_not_in_config(tmp_path):
     assert a[-1] == "deepthinker:proj/review_hybrid/"
     a, _ = _dry(tmp_path, "push", str(hyb), REVIEW_REMOTE="proj/elsewhere")
     assert a[-1] == "deepthinker:proj/elsewhere/"
+
+
+# symsorter.review_sync — review-app pull/push (shared folder or ssh).
+# The tests above cover scripts/review-sync and stay as they are.
+
+RID = "R-7Q4K"
+OTHER = "R-2M9D"
+_REFUSE = (
+    "the copy at the source has answers this machine doesn't; "
+    "the audit copy was saved — tell the coordinator"
+)
+_BACKENDS = ["folder", "ssh"]
+
+
+def _mod():
+    import symsorter.review_sync as review_sync
+
+    return review_sync
+
+
+def _is_remote(spec):
+    if ":" not in spec:
+        return False
+    host, _rest = spec.split(":", 1)
+    return bool(host) and "/" not in host
+
+
+def _remote_path(spec):
+    _host, raw = spec.split(":", 1)
+    if raw[:1] in {"'", '"'}:
+        return shlex.split(raw)[0]
+    return raw
+
+
+def _fake_run(args):
+    """Map ssh/scp argv onto the real filesystem (the test's temp source)."""
+    if not isinstance(args, list):
+        raise AssertionError(f"args must be a list, got {type(args).__name__}")
+    if not args or args[0] not in {"ssh", "scp"}:
+        raise AssertionError(f"unexpected command: {args}")
+    if args[1:3] != ["-o", "BatchMode=yes"]:
+        raise AssertionError(f"expected -o BatchMode=yes, got {args}")
+    if args[0] == "ssh":
+        return _fake_ssh(args)
+    return _fake_scp(args)
+
+
+def _fake_ssh(args):
+    if len(args) != 5:
+        raise AssertionError(f"unexpected ssh argv: {args}")
+    parts = shlex.split(args[4])
+    op = parts[0]
+    if op == "ls":
+        if parts[1:2] != ["-1"] or len(parts) != 3:
+            raise AssertionError(f"unexpected ls: {args[4]}")
+        path = Path(parts[2])
+        if not path.is_dir():
+            err = f"ls: cannot access '{path}': No such file or directory\n"
+            return subprocess.CompletedProcess(args, 2, "", err)
+        names = sorted(child.name for child in path.iterdir())
+        stdout = ("\n".join(names) + "\n") if names else ""
+        return subprocess.CompletedProcess(args, 0, stdout, "")
+    if op == "cat":
+        if len(parts) != 2:
+            raise AssertionError(f"unexpected cat: {args[4]}")
+        path = Path(parts[1])
+        if not path.is_file():
+            err = f"cat: {path}: No such file or directory\n"
+            return subprocess.CompletedProcess(args, 1, "", err)
+        text = path.read_text(encoding="utf-8")
+        return subprocess.CompletedProcess(args, 0, text, "")
+    if op == "mkdir":
+        if parts[1:2] != ["-p"] or len(parts) != 3:
+            raise AssertionError(f"unexpected mkdir: {args[4]}")
+        Path(parts[2]).mkdir(parents=True, exist_ok=True)
+        return subprocess.CompletedProcess(args, 0, "", "")
+    raise AssertionError(f"unexpected remote command: {args[4]}")
+
+
+def _fake_scp(args):
+    rest = args[3:]
+    recursive = False
+    if rest[:1] == ["-r"]:
+        recursive = True
+        rest = rest[1:]
+    if len(rest) != 2:
+        raise AssertionError(f"unexpected scp argv: {args}")
+    src, dest = rest
+    if _is_remote(src) and not _is_remote(dest):
+        src_path = Path(_remote_path(src))
+        dest_path = Path(dest)
+        if not recursive:
+            raise AssertionError(f"download should be recursive: {args}")
+        if not dest_path.is_dir():
+            err = f"scp: {dest_path}: No such file or directory\n"
+            return subprocess.CompletedProcess(args, 1, "", err)
+        shutil.copytree(src_path, dest_path / src_path.name)
+        return subprocess.CompletedProcess(args, 0, "", "")
+    if not _is_remote(src) and _is_remote(dest):
+        dest_path = Path(_remote_path(dest))
+        if not dest_path.parent.is_dir():
+            err = f"scp: {dest_path.parent}: No such file or directory\n"
+            return subprocess.CompletedProcess(args, 1, "", err)
+        if recursive:
+            shutil.copytree(src, dest_path)
+        else:
+            shutil.copy2(src, dest_path)
+        return subprocess.CompletedProcess(args, 0, "", "")
+    raise AssertionError(f"unexpected scp direction: {args}")
+
+
+def _use(monkeypatch, backend, remote):
+    review_sync = _mod()
+    if backend == "folder":
+        return review_sync, review_sync.Source("folder", str(remote))
+    if backend == "ssh":
+        monkeypatch.setattr(review_sync, "_run", _fake_run)
+        return review_sync, review_sync.Source("ssh", f"testhost:{remote}")
+    raise AssertionError(backend)
+
+
+def _adj(folder, judge, schema="symsorter.adjudication_project/2"):
+    folder.mkdir(parents=True)
+    (folder / "project.json").write_text(
+        json.dumps({"schema": schema, "judge": judge}) + "\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_list_projects_filters_by_id(tmp_path, monkeypatch, backend):
+    remote = tmp_path / "remote"
+    mine = remote / f"reviewer-{RID}-abcd1234"
+    mine.mkdir(parents=True)
+    (mine / "marker.txt").write_text("mine\n", encoding="utf-8")
+    other = remote / f"reviewer-{OTHER}-abcd1234"
+    other.mkdir(parents=True)
+    (other / "marker.txt").write_text("other\n", encoding="utf-8")
+    _adj(remote / "set-alpha", RID)
+    _adj(remote / "set-beta", OTHER)
+    _adj(remote / "set-old", RID, schema="symsorter.adjudication_project/1")
+    (remote / "loose.txt").write_text("nope\n", encoding="utf-8")
+    plain = remote / "plain-dir"
+    plain.mkdir()
+    (plain / "notes.txt").write_text("hi\n", encoding="utf-8")
+
+    review_sync, source = _use(monkeypatch, backend, remote)
+    assert review_sync.list_projects(source, RID) == [
+        f"reviewer-{RID}-abcd1234",
+        "set-alpha",
+    ]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_pull_copies_and_writes_sync_json(tmp_path, monkeypatch, backend):
+    remote = tmp_path / "remote"
+    name = f"reviewer-{RID}-abcd1234"
+    proj = remote / name
+    proj.mkdir(parents=True)
+    (proj / "project.json").write_text(
+        '{"schema": "symsorter.dot_project/2"}\n', encoding="utf-8"
+    )
+    (proj / "review.jsonl").write_text('{"a": 1}\n', encoding="utf-8")
+    (proj / "frames").mkdir()
+    (proj / "frames" / "note.txt").write_text("pixel\n", encoding="utf-8")
+    review_sync, source = _use(monkeypatch, backend, remote)
+
+    result = review_sync.pull(source, name, tmp_path / "local")
+
+    assert result == tmp_path / "local" / name
+    assert (result / "project.json").read_text(encoding="utf-8") == (
+        '{"schema": "symsorter.dot_project/2"}\n'
+    )
+    assert (result / "review.jsonl").read_text(encoding="utf-8") == '{"a": 1}\n'
+    assert (result / "frames" / "note.txt").read_text(encoding="utf-8") == "pixel\n"
+    meta = json.loads((result / ".sync.json").read_text(encoding="utf-8"))
+    assert meta == {"mode": source.mode, "location": source.location, "name": name}
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_pull_never_overwrites_answers(tmp_path, monkeypatch, backend):
+    remote = tmp_path / "remote"
+    name = f"reviewer-{RID}-abcd1234"
+    proj = remote / name
+    proj.mkdir(parents=True)
+    (proj / "project.json").write_text("remote-project\n", encoding="utf-8")
+    (proj / "other.txt").write_text("remote-other\n", encoding="utf-8")
+    (proj / "review.jsonl").write_bytes(b'{"from": "remote"}\n')
+    (proj / "adjudication.jsonl").write_bytes(b'{"adj": "remote"}\n')
+
+    local = tmp_path / "local" / name
+    local.mkdir(parents=True)
+    (local / "project.json").write_text("local-project\n", encoding="utf-8")
+    (local / "other.txt").write_text("local-other\n", encoding="utf-8")
+    review = local / "review.jsonl"
+    adj = local / "adjudication.jsonl"
+    review.write_bytes(b'{"from": "local"}\n')
+    adj.write_bytes(b'{"adj": "local"}\n')
+    review_bytes, adj_bytes = review.read_bytes(), adj.read_bytes()
+    review_mtime, adj_mtime = review.stat().st_mtime_ns, adj.stat().st_mtime_ns
+
+    review_sync, source = _use(monkeypatch, backend, remote)
+    review_sync.pull(source, name, tmp_path / "local")
+
+    assert review.read_bytes() == review_bytes
+    assert adj.read_bytes() == adj_bytes
+    assert review.stat().st_mtime_ns == review_mtime
+    assert adj.stat().st_mtime_ns == adj_mtime
+    assert (local / "project.json").read_text(encoding="utf-8") == "remote-project\n"
+    assert (local / "other.txt").read_text(encoding="utf-8") == "remote-other\n"
+
+
+def _synced_pair(tmp_path, monkeypatch, backend, name=None):
+    name = name or f"reviewer-{RID}-abcd1234"
+    remote = tmp_path / "remote"
+    (remote / name).mkdir(parents=True)
+    (remote / name / "project.json").write_text("{}\n", encoding="utf-8")
+    local = tmp_path / "local" / name
+    local.mkdir(parents=True)
+    review_sync, source = _use(monkeypatch, backend, remote)
+    (local / ".sync.json").write_text(
+        json.dumps(
+            {"mode": source.mode, "location": source.location, "name": name}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return review_sync, remote, local, name
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_push_audit_name_format(tmp_path, monkeypatch, backend):
+    review_sync, remote, local, name = _synced_pair(tmp_path, monkeypatch, backend)
+    (local / "review.jsonl").write_text('{"a": 1}\n', encoding="utf-8")
+    now = datetime(2026, 12, 6, 10, 15, 0)
+
+    result = review_sync.push(local, RID, now=now)
+
+    audit = remote / "returns" / f"{RID}_20261206T101500_review.jsonl"
+    assert audit.is_file()
+    assert audit.read_text(encoding="utf-8") == '{"a": 1}\n'
+    assert (remote / name / "review.jsonl").read_text(encoding="utf-8") == '{"a": 1}\n'
+    assert result == "pushed 1 answers"
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_push_replaces_when_prefix(tmp_path, monkeypatch, backend):
+    review_sync, remote, local, name = _synced_pair(tmp_path, monkeypatch, backend)
+    (remote / name / "review.jsonl").write_text('{"a": 1}\n', encoding="utf-8")
+    (local / "review.jsonl").write_text('{"a": 1}\n{"a": 2}\n', encoding="utf-8")
+
+    result = review_sync.push(local, RID, now=datetime(2026, 12, 6, 10, 15, 0))
+
+    assert (remote / name / "review.jsonl").read_text(encoding="utf-8") == (
+        '{"a": 1}\n{"a": 2}\n'
+    )
+    assert result == "pushed 2 answers"
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_push_refuses_non_prefix_keeps_audit(tmp_path, monkeypatch, backend):
+    review_sync, remote, local, name = _synced_pair(tmp_path, monkeypatch, backend)
+    remote_answers = remote / name / "review.jsonl"
+    remote_answers.write_text('{"a": 1}\n{"a": 9}\n', encoding="utf-8")
+    (local / "review.jsonl").write_text('{"a": 1}\n{"a": 2}\n', encoding="utf-8")
+    before = remote_answers.read_bytes()
+
+    with pytest.raises(review_sync.SyncError) as caught:
+        review_sync.push(local, RID, now=datetime(2026, 12, 6, 10, 15, 0))
+
+    assert str(caught.value) == _REFUSE
+    assert remote_answers.read_bytes() == before
+    audit = remote / "returns" / f"{RID}_20261206T101500_review.jsonl"
+    assert audit.read_text(encoding="utf-8") == '{"a": 1}\n{"a": 2}\n'
+
+
+def test_ssh_commands_use_batchmode_and_lists(monkeypatch):
+    review_sync = _mod()
+    calls = []
+
+    def fake(args):
+        calls.append(args)
+        assert isinstance(args, list)
+        assert "-o" in args
+        assert "BatchMode=yes" in args
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(review_sync, "_run", fake)
+    found = review_sync.list_projects(
+        review_sync.Source("ssh", "host:/remote"), RID
+    )
+    assert found == []
+    assert calls
+    assert calls[0][0] == "ssh"
+    assert "ls" in calls[0][-1] and "-1" in calls[0][-1]
+
+
+def test_ssh_failure_message(monkeypatch):
+    review_sync = _mod()
+
+    def fake(args):
+        assert isinstance(args, list)
+        return subprocess.CompletedProcess(args, 255, "", "Permission denied")
+
+    monkeypatch.setattr(review_sync, "_run", fake)
+    with pytest.raises(review_sync.SyncError) as caught:
+        review_sync.list_projects(review_sync.Source("ssh", "host:/remote"), RID)
+    message = str(caught.value)
+    assert "Permission denied" in message
+    assert "255" in message
+
+
+def test_ssh_missing_binary(monkeypatch):
+    review_sync = _mod()
+
+    def missing(args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", args[0])
+
+    monkeypatch.setattr(review_sync.subprocess, "run", missing)
+    with pytest.raises(
+        review_sync.SyncError, match="ssh is not installed on this computer"
+    ):
+        review_sync.list_projects(review_sync.Source("ssh", "host:/remote"), RID)
