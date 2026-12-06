@@ -1035,8 +1035,9 @@ class ReviewWindow(QDialog):
 
     def hold_swap(self, on: bool) -> None:
         """X down / up: clicks stamp the other animal while it is held. The brush object,
-        the active reference and the tile order stay put."""
-        if self._blocked or self._finished:
+        the active reference and the tile order stay put. A release always lets go, so a
+        hold that spans a block or the finish never sticks."""
+        if on and (self._blocked or self._finished):
             return
         if on != self._x_held:
             self._x_held = on
