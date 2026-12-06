@@ -150,6 +150,7 @@ class AdjudicationDialog(QDialog):
         self._cls = "turtle_surface"
         self._previous = "turtle_deep"
         self._x_held = False
+        self._c_held = False  # C is down: clicks save not_animal
         self._popup: _RefPopup | None = None
         legend = self.project.legend or {}
         self._thumbs = {
@@ -222,7 +223,7 @@ class AdjudicationDialog(QDialog):
     def _on_click(self, _x: float, _y: float) -> None:
         if self._index is None:
             return
-        self.answer(_KEY_OF[self._cls])
+        self.answer(_KEY_OF[self.effective_class()])
 
     def answer(self, key: str) -> None:
         """Save ``ANSWERS[key]`` for the current point and advance."""
@@ -271,6 +272,10 @@ class AdjudicationDialog(QDialog):
             if not event.isAutoRepeat():
                 self.back()
             return
+        if event.key() == Qt.Key_C:
+            if not event.isAutoRepeat():
+                self.hold_not_animal(True)
+            return
         if event.key() == Qt.Key_X:
             if event.isAutoRepeat() or (mods & Qt.ShiftModifier):
                 return
@@ -286,6 +291,9 @@ class AdjudicationDialog(QDialog):
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_C and not event.isAutoRepeat():
+            self.hold_not_animal(False)
+            return
         if event.key() == Qt.Key_X and not event.isAutoRepeat() and self._x_held:
             self._x_held = False
             self._swap_class()
@@ -293,6 +301,7 @@ class AdjudicationDialog(QDialog):
         super().keyReleaseEvent(event)
 
     def focusOutEvent(self, event) -> None:  # noqa: N802
+        self.hold_not_animal(False)
         if self._x_held:
             self._x_held = False
             self._swap_class()
@@ -308,6 +317,16 @@ class AdjudicationDialog(QDialog):
         name = self._current_answer or _UNANSWERED
         return f"point {self._index + 1} / {len(self.project.points)} · answer: {name}"
 
+    def effective_class(self) -> str:
+        """What a click saves now: not_animal while C is held, else the current class."""
+        return "not_animal" if self._c_held else self._cls
+
+    def hold_not_animal(self, on: bool) -> None:
+        """C down / up: clicks save not_animal while it is held. The picked class is kept."""
+        if on != self._c_held:
+            self._c_held = on
+            self._render_cell()
+
     def _swap_class(self) -> None:
         """X: the current and previous class trade places."""
         if self._index is None:
@@ -322,7 +341,7 @@ class AdjudicationDialog(QDialog):
             return
         size = cell.size() - QSize(6, 6)
         side = max(1, min(size.width(), size.height())) if size.width() > 1 else 160
-        name = self._cls
+        name = self.effective_class()
         key = _KEY_OF[name]
         color = _CLASS_COLOR.get(name, QColor("white"))
         pm = _square_pixmap(color, self._thumbs.get(name), side)
@@ -332,7 +351,7 @@ class AdjudicationDialog(QDialog):
         _draw_band(
             painter, QRect(0, side - band, side, band), name.replace("_", " "), True, color,
         )
-        previous = self._previous
+        previous = self._cls if self._c_held else self._previous  # held C: the class release returns to
         if previous:
             sw = max(24, side // 3)
             _draw_swatch(

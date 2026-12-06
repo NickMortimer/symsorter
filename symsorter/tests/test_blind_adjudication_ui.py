@@ -397,3 +397,44 @@ def test_adj_popup_selects_without_saving(qapp, tmp_path):
     qapp.processEvents()
     assert load_adj_rows(tmp_path / "adjudication.jsonl") == {}
     assert dlg.ref_cell.lines[0] == "ray"
+
+
+def test_adj_hold_c_saves_not_animal_then_reverts(qapp, tmp_path):
+    project = _project(tmp_path, n=3)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyPress(dlg, Qt.Key_C)
+    assert dlg.ref_cell.lines[0] == "not_animal"
+    assert dlg.ref_cell.previous == "turtle_surface"  # the class release returns to
+    dlg.view.clicked.emit(300, 300)
+    dlg.view.clicked.emit(300, 300)  # still held on the next point
+    QTest.keyRelease(dlg, Qt.Key_C)
+    dlg.view.clicked.emit(300, 300)
+    rows = load_adj_rows(tmp_path / "adjudication.jsonl")
+    answers = [rows[p.point].answer for p in project.points]
+    assert answers == ["not_animal", "not_animal", "turtle_surface"]
+
+
+def test_adj_c_tap_and_focus_out_leave_class(qapp, tmp_path):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QFocusEvent
+    _project(tmp_path, n=2)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyClick(dlg, Qt.Key_4)
+    QTest.keyClick(dlg, Qt.Key_C)
+    assert dlg.ref_cell.lines[0] == "ray"
+    QTest.keyPress(dlg, Qt.Key_C)
+    dlg.focusOutEvent(QFocusEvent(QEvent.FocusOut))
+    assert dlg.ref_cell.lines[0] == "ray"
+    assert load_adj_rows(tmp_path / "adjudication.jsonl") == {}
+
+
+def test_adj_c_wins_over_x(qapp, tmp_path):
+    project = _project(tmp_path, n=2)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyPress(dlg, Qt.Key_X)
+    QTest.keyPress(dlg, Qt.Key_C)
+    dlg.view.clicked.emit(300, 300)
+    QTest.keyRelease(dlg, Qt.Key_C)
+    QTest.keyRelease(dlg, Qt.Key_X)
+    rows = load_adj_rows(tmp_path / "adjudication.jsonl")
+    assert rows[project.points[0].point].answer == "not_animal"
