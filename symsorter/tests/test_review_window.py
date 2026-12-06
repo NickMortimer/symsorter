@@ -1011,25 +1011,26 @@ def test_auto_commit_delay_is_one_second():
     assert rw.AUTO_COMMIT_MS == 1000
 
 
-def test_brush_follows_picks_and_x_swaps_brush_and_reference(qapp, tmp_path):
+def test_brush_follows_picks(qapp, tmp_path):
+    """A reference pick sets the brush. A later pick does not relabel tiles already stamped."""
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
     deep, surface = ref_id(s, "turtle_deep"), ref_id(s, "turtle_surface")
     assert w.brush() == ("turtle_deep", None)
-    QTest.keyClick(w, Qt.Key_X)  # no previous yet: nothing
+    QTest.keyClick(w, Qt.Key_X)  # no previous yet: a tap changes nothing
     assert w.brush() == ("turtle_deep", None) and s.active_ref().id == deep
-    w.select_ref(surface)  # no marks: re-ranked at once, as before
+    w.select_ref(surface)  # no marks: re-ranked at once
     first = shown_ids(w)
     assert w.brush() == ("turtle_surface", "turtle_deep")
     assert w.ref_cell.brush == ("turtle_surface", "turtle_deep")
-    QTest.mouseClick(w._tiles[0], Qt.LeftButton)  # a mark: X's re-rank waits for Enter
-    QTest.keyClick(w, Qt.Key_X)  # the reference follows the brush
+    QTest.mouseClick(w._tiles[0], Qt.LeftButton)
+    w.select_ref(deep)  # a mark: the screen stays; the reference follows the pick
     assert w.brush() == ("turtle_deep", "turtle_surface")
     assert s.active_ref().id == deep and w._strip().active == deep
     assert shown_ids(w) == first
     assert cell(w) == ("turtle", "high", "turtle_deep") and "stamping turtle_deep" in w.header.text()
     QTest.mouseClick(w._tiles[1], Qt.LeftButton)
-    QTest.keyClick(w, Qt.Key_X)  # a brush change never relabels stamped tiles
+    w.select_ref(surface)  # a brush change never relabels stamped tiles
     assert s.active_ref().id == surface
     assert w.stamps() == {first[0]: "turtle_surface", first[1]: "turtle_deep"}
     QTest.mouseClick(w._tiles[1], Qt.LeftButton)  # another label: restamped with the brush
@@ -1039,18 +1040,101 @@ def test_brush_follows_picks_and_x_swaps_brush_and_reference(qapp, tmp_path):
     assert shown_ids(w) == first and rows(fd) == []
 
 
-def test_x_on_an_unmarked_screen_reranks_at_once_like_a_pick(qapp, tmp_path):
+def test_hold_x_swaps_brush_only(qapp, tmp_path):
     fd, gd, s, w = build(tmp_path)
     w.show_screen()
+    surface = ref_id(s, "turtle_surface")
     by_deep = shown_ids(w)
-    w.select_ref(ref_id(s, "turtle_surface"))
+    w.select_ref(surface)  # two animal brushes: current surface, previous deep
     by_surface = shown_ids(w)
     assert by_surface != by_deep
+    assert w.brush()[0] == "turtle_surface" and w._brushes().current == "turtle_surface"
+    assert w._brushes().previous == "turtle_deep"
+    QTest.keyPress(w, Qt.Key_X)
+    assert w.brush()[0] == "turtle_deep"
+    assert cell(w)[2] == "turtle_deep" and "stamping turtle_deep" in w.header.text()
+    assert w._brushes().current == "turtle_surface" and w._brushes().previous == "turtle_deep"
+    assert s.active_ref().id == surface and w._strip().active == surface
+    assert shown_ids(w) == by_surface
+    QTest.keyRelease(w, Qt.Key_X)
+    assert w.brush()[0] == "turtle_surface"
+    assert cell(w) == ("turtle", "high", "turtle_surface")
+    assert s.active_ref().id == surface and shown_ids(w) == by_surface
+
+
+def test_hold_x_tap_no_change(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    surface = ref_id(s, "turtle_surface")
+    w.select_ref(surface)
+    order = shown_ids(w)
     QTest.keyClick(w, Qt.Key_X)
-    assert s.active_ref().id == ref_id(s, "turtle_deep") and shown_ids(w) == by_deep
-    QTest.keyClick(w, Qt.Key_X)
-    assert s.active_ref().id == ref_id(s, "turtle_surface") and shown_ids(w) == by_surface
-    assert rows(fd) == []
+    assert w.brush() == ("turtle_surface", "turtle_deep")
+    assert s.active_ref().id == surface and shown_ids(w) == order
+
+
+def test_hold_x_click_stamps_swapped(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    surface = ref_id(s, "turtle_surface")
+    w.select_ref(surface)
+    ids = shown_ids(w)
+    QTest.keyPress(w, Qt.Key_X)
+    QTest.mouseClick(w._tiles[0], Qt.LeftButton)
+    QTest.keyRelease(w, Qt.Key_X)
+    assert w.stamps() == {ids[0]: "turtle_deep"}
+    assert w.brush()[0] == "turtle_surface" and s.active_ref().id == surface
+
+
+def test_hold_x_focus_out_reverts(qapp, tmp_path):
+    from PySide6.QtGui import QFocusEvent
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    surface = ref_id(s, "turtle_surface")
+    w.select_ref(surface)
+    QTest.keyPress(w, Qt.Key_X)
+    assert w.brush()[0] == "turtle_deep"
+    w.focusOutEvent(QFocusEvent(QEvent.FocusOut))
+    assert w.brush()[0] == "turtle_surface"
+    QTest.keyRelease(w, Qt.Key_X)  # released elsewhere: nothing further
+    assert w.brush()[0] == "turtle_surface" and s.active_ref().id == surface
+    QTest.keyPress(w, Qt.Key_X)  # the next press works
+    assert w.brush()[0] == "turtle_deep"
+    QTest.keyRelease(w, Qt.Key_X)
+    assert w.brush()[0] == "turtle_surface"
+
+
+def test_hold_x_autorepeat_ignored(qapp, tmp_path):
+    from PySide6.QtGui import QKeyEvent
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    w.select_ref(ref_id(s, "turtle_surface"))
+    QTest.keyPress(w, Qt.Key_X)
+    assert w.brush()[0] == "turtle_deep"
+    w.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_X, Qt.NoModifier, "x", True, 1))
+    w.keyReleaseEvent(QKeyEvent(QEvent.KeyRelease, Qt.Key_X, Qt.NoModifier, "x", True, 1))
+    assert w.brush()[0] == "turtle_deep"  # auto-repeat does not swap back or let go
+    QTest.keyRelease(w, Qt.Key_X)
+    assert w.brush()[0] == "turtle_surface"
+
+
+def test_hold_x_and_c_reject_wins(qapp, tmp_path):
+    fd, gd, s, w = build(tmp_path)
+    w.show_screen()
+    surface = ref_id(s, "turtle_surface")
+    w.select_ref(surface)
+    ids = shown_ids(w)
+    order = list(ids)
+    QTest.keyPress(w, Qt.Key_C)
+    QTest.keyPress(w, Qt.Key_X)
+    assert w.brush()[0] == rw.REJECT
+    assert s.active_ref().id == surface and shown_ids(w) == order
+    QTest.mouseClick(w._tiles[0], Qt.LeftButton)
+    assert w.rejects() == {ids[0]} and w.stamps() == {}
+    QTest.keyRelease(w, Qt.Key_C)  # X still down: the other animal
+    assert w.brush()[0] == "turtle_deep" and s.active_ref().id == surface
+    QTest.keyRelease(w, Qt.Key_X)
+    assert w.brush()[0] == "turtle_surface" and shown_ids(w) == order
 
 
 def test_hold_c_marks_reject_and_never_moves_the_sort(qapp, tmp_path):
@@ -1124,7 +1208,7 @@ def test_mixed_labels_on_one_screen_commit_with_seeds_and_carried(qapp, tmp_path
     w.stamp(0)  # turtle_deep
     w.select_ref(ref_id(s, "turtle_surface"))  # a mark: the screen stays
     w.stamp(1)
-    QTest.keyClick(w, Qt.Key_X)  # back to turtle_deep
+    w.select_ref(ref_id(s, "turtle_deep"))  # back to turtle_deep
     w.stamp(2)
     QTest.keyPress(w, Qt.Key_C)
     QTest.keyClick(w, Qt.Key_A)  # the rest reject: covered, auto-commit armed
@@ -1337,21 +1421,24 @@ def test_c_a_keeps_sort_and_next_screen_stays_on_turtle(qapp, tmp_path, monkeypa
     assert "reject" in rows(fd)[0].seeds_added and "reject" not in rows(fd)[0].labels.values()
 
 
-def test_x_leaves_a_reject_hunt_for_the_animal_and_never_returns_to_it(qapp, tmp_path):
+def test_hold_x_while_hunting(qapp, tmp_path):
     fd, gd, s, w = build_rej(tmp_path)
     w.show_screen()
-    turtle = s.active_ref().id
     w.select_ref(ref_id(s, "turtle_surface"))
     w.select_ref(rej_ref(s))  # hunting rejects: the animal pair is kept
     assert w.brush() == (rw.REJECT, "turtle_surface")
+    assert w._brushes().previous == "turtle_deep"
     hunt = shown_ids(w)
-    QTest.mouseClick(w._tiles[0], Qt.LeftButton)  # a mark: X's re-rank waits for Enter
-    assert w.rejects() == {hunt[0]}
-    QTest.keyClick(w, Qt.Key_X)  # back to the animal the hunt started from
-    assert s.active_ref().id == ref_id(s, "turtle_surface")
-    assert w.brush() == ("turtle_surface", "turtle_deep") and shown_ids(w) == hunt
-    QTest.keyClick(w, Qt.Key_X)  # then the two animals, never the hunt
-    assert s.active_ref().id == turtle and w.brush() == ("turtle_deep", "turtle_surface")
+    active = s.active_ref().id
+    QTest.keyPress(w, Qt.Key_X)
+    QTest.mouseClick(w._tiles[0], Qt.LeftButton)
+    assert w.stamps() == {hunt[0]: w._brushes().previous}
+    assert w.rejects() == set()
+    assert s.active_ref().id == active and shown_ids(w) == hunt
+    QTest.keyRelease(w, Qt.Key_X)
+    assert w.brush()[0] == rw.REJECT and s.active_ref().id == active
+    QTest.mouseClick(w._tiles[1], Qt.LeftButton)
+    assert w.rejects() == {hunt[1]} and w.stamps() == {hunt[0]: "turtle_deep"}
 
 
 def test_resume_with_reject_reference_active_opens_reject_brush(qapp, tmp_path):
