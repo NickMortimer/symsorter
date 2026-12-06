@@ -41,6 +41,16 @@ _DOT = "symsorter.dot_project/2"
 _ADJ = "symsorter.adjudication_project/2"
 _OLD = "made by an older version; ask for a new folder — expected {schema}"
 _OUTLINE = "Outline slice projects need the full SymSorter"
+_NOT_A_PROJECT = (
+    "This folder isn't a dot, adjudication or review-thumbs folder. Blind folders hold "
+    "project.json; review-thumbs flight folders hold candidates.json (pick the flight folder "
+    "itself, not its parent)."
+)
+_NO_CANDIDATES = (
+    "This flight folder has no candidates.json yet: fetch it from deepthinker first "
+    "(scripts/review-sync pull), then open the flight folder."
+)
+_NO_GOLDEN = "Review thumbs needs the golden library next to the flight: {parent}/golden is missing."
 # Longer names first so adjudication_project is not read as adjudication.
 _V1_NAMES = (
     "symsorter.adjudication_project",
@@ -169,9 +179,13 @@ def route(folder: Path) -> str:
         if expected is not None:
             raise ValueError(_OLD.format(schema=expected))
         raise ValueError(_OUTLINE)
-    if (folder.parent / "golden").is_dir():
+    if (folder / "candidates.json").is_file():
+        if not (folder.parent / "golden").is_dir():
+            raise ValueError(_NO_GOLDEN.format(parent=folder.parent))
         return "review"
-    raise ValueError(_OUTLINE)
+    if (folder.parent / "golden").is_dir():
+        raise ValueError(_NO_CANDIDATES)
+    raise ValueError(_NOT_A_PROJECT)
 
 
 def open_folder(parent, folder: Path):
@@ -315,8 +329,12 @@ class StartWindow(QMainWindow):
 
     def _review_thumbs(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "Open review flight folder")
-        if chosen:
-            open_review_session_dialog(self, Path(chosen))
+        if not chosen:
+            return
+        try:  # routed like any folder: a blind folder picked here still opens the right window
+            open_folder(self, Path(chosen))
+        except ValueError as exc:
+            QMessageBox.warning(self, "SymSorter Review", str(exc))
 
     def _dots(self) -> None:
         chosen = QFileDialog.getExistingDirectory(

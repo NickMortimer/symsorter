@@ -35,6 +35,7 @@ def test_route_dots_adjudication_review(tmp_path):
     flight = tmp_path / "set" / "flight"
     (flight.parent / "golden").mkdir(parents=True)
     flight.mkdir()
+    (flight / "candidates.json").write_text("{}", encoding="utf-8")
     assert route(dots) == "dots"
     assert route(adjudication) == "adjudication"
     assert route(flight) == "review"
@@ -164,3 +165,20 @@ def test_module_run_selftest():
     out = subprocess.run([sys.executable, "-m", "symsorter.review_app", "--selftest"],
                          capture_output=True, text=True, timeout=120, env=env)
     assert out.returncode == 0 and "ok" in out.stdout
+
+
+def test_route_review_messages(tmp_path):
+    flight = tmp_path / "set" / "flight"
+    (flight.parent / "golden").mkdir(parents=True)
+    flight.mkdir()
+    with pytest.raises(ValueError, match="no candidates.json"):
+        route(flight)
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    (lone / "candidates.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="golden"):
+        route(lone)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(ValueError, match="isn't a dot, adjudication or review-thumbs folder"):
+        route(empty)
