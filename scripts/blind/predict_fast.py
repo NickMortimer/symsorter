@@ -6,6 +6,12 @@ but: JPEG decoded on the GPU (nvjpeg), tiles cut on the GPU, each model run as a
         [--no-compile] [--fp32] [--batch 26] [--frames a.JPG,b.JPG]
 
 Resumable per output file (torn last line dropped).
+
+A frame that cannot be scored does not stop the run. A frame nvjpeg will not decode is decoded on the CPU (same
+pixels). A frame that still fails gets one line {"frame", "wh": null, "dets": [], "error": "<type>: <message>"}
+so it counts as done, and the run goes on. CUDA errors (a GPU that dropped out) are not skipped: they stop the
+run as before, so a rerun can resume. More than MAX_FAILS_IN_A_ROW failures in a row also stop it. Messages
+never carry the frame name.
 """
 import argparse
 import json
@@ -15,12 +21,40 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import torch
-from torchvision.io import decode_jpeg, read_file
+from torchvision.io import ImageReadMode, decode_image, decode_jpeg, read_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from predict_frames import TILE, starts, nms  # noqa: E402
 from predict_multi import read_done  # noqa: E402
 
+
+MAX_FAILS_IN_A_ROW = 5
+
+
+def is_cuda_failure(exc: BaseException) -> bool:
+    """A GPU-level failure: never skipped, the run must stop (and a rerun resumes)."""
+    if isinstance(exc, torch.cuda.OutOfMemoryError):
+        return False  # one oversized frame: skip it
+    text = str(exc)
+    return isinstance(exc, RuntimeError) and (
+        "CUDA error" in text or "cudaError" in text or "device-side assert" in text
+        or "CUBLAS_STATUS" in text or "CUDNN_STATUS" in text
+    )
+
+
+def decode(data, dev):
+    """uint8 CHW RGB on the GPU: nvjpeg first, the CPU decoder if nvjpeg refuses the file."""
+    try:
+        return decode_jpeg(data, device=dev)
+    except RuntimeError as exc:
+        if is_cuda_failure(exc):
+            raise
+    return decode_image(data, mode=ImageReadMode.RGB).to(dev)
+
+
+def error_line(frame: str, exc: BaseException) -> str:
+    message = str(exc).replace(frame, "<frame>").splitlines()[0][:200] if str(exc) else ""
+    return json.dumps({"frame": frame, "wh": None, "dets": [], "error": f"{type(exc).__name__}: {message}"})
 
 
 def main():
@@ -52,35 +86,54 @@ def main():
     t0 = time.time()
     with ThreadPoolExecutor(4) as pool, torch.inference_mode():
         futs = [pool.submit(read_file, str(p)) for p in frames[:8]]
+        failed = in_a_row = 0
         for n, path in enumerate(frames, 1):
-            data = futs[n - 1].result()
             if n + 7 < len(frames):
                 futs.append(pool.submit(read_file, str(frames[n + 7])))
-            img = decode_jpeg(data, device=dev)  # uint8 CHW on GPU
-            _, h, w = img.shape
-            origins = [(x, y) for y in starts(h) for x in starts(w)]
-            tiles = torch.stack([img[:, y:y + TILE, x:x + TILE] for x, y in origins]).to(dtype).div_(255)
-            pad = (-len(origins)) % BATCH
-            if pad:
-                tiles = torch.cat([tiles, tiles.new_zeros((pad, *tiles.shape[1:]))])
-            for j in jobs:
-                if path.name in j["done"]:
-                    continue
-                dets = []
-                for b in range(0, len(origins), BATCH):
-                    res = j["pred"].predict(tiles[b:b + BATCH], threshold=a.thr, include_source_image=False)
-                    res = res if isinstance(res, list) else [res]
-                    for (x, y), r in zip(origins[b:b + BATCH], res):  # zip drops the padded tiles
-                        for (x1, y1, x2, y2), s in zip(r.xyxy, r.confidence):
-                            dets.append([float(x1 + x), float(y1 + y), float(x2 + x), float(y2 + y), float(s)])
-                j["fh"].write(json.dumps({"frame": path.name, "wh": [w, h], "dets": nms(dets)}) + "\n")
+            try:
+                data = futs[n - 1].result()
+                img = decode(data, dev)  # uint8 CHW on GPU
+                _, h, w = img.shape
+                origins = [(x, y) for y in starts(h) for x in starts(w)]
+                tiles = torch.stack([img[:, y:y + TILE, x:x + TILE] for x, y in origins]).to(dtype).div_(255)
+                pad = (-len(origins)) % BATCH
+                if pad:
+                    tiles = torch.cat([tiles, tiles.new_zeros((pad, *tiles.shape[1:]))])
+                lines = []
+                for j in jobs:
+                    if path.name in j["done"]:
+                        continue
+                    dets = []
+                    for b in range(0, len(origins), BATCH):
+                        res = j["pred"].predict(tiles[b:b + BATCH], threshold=a.thr, include_source_image=False)
+                        res = res if isinstance(res, list) else [res]
+                        for (x, y), r in zip(origins[b:b + BATCH], res):  # zip drops the padded tiles
+                            for (x1, y1, x2, y2), s in zip(r.xyxy, r.confidence):
+                                dets.append([float(x1 + x), float(y1 + y), float(x2 + x), float(y2 + y), float(s)])
+                    lines.append((j, json.dumps({"frame": path.name, "wh": [w, h], "dets": nms(dets)})))
+            except Exception as exc:  # noqa: BLE001 - one bad frame must not stop the flight
+                if is_cuda_failure(exc):
+                    raise
+                failed += 1
+                in_a_row += 1
+                print(f"frame {n}/{len(frames)} skipped: {type(exc).__name__}", flush=True)
+                if in_a_row > MAX_FAILS_IN_A_ROW:
+                    print(f"{in_a_row} frames failed in a row: stopping", flush=True)
+                    return 1
+                lines = [(j, error_line(path.name, exc)) for j in jobs if path.name not in j["done"]]
+                torch.cuda.empty_cache()
+            else:
+                in_a_row = 0
+            for j, line in lines:
+                j["fh"].write(line + "\n")
                 j["fh"].flush()
             if n % 25 == 0 or n == len(frames):
                 rate = n / (time.time() - t0)
                 print(f"{n}/{len(frames)} frames, {rate:.2f}/s, eta {(len(frames) - n) / rate / 60:.0f} min", flush=True)
     for j in jobs:
         j["fh"].close()
-    print(f"done {len(frames)} frames in {(time.time() - t0) / 60:.1f} min", flush=True)
+    print(f"done {len(frames)} frames in {(time.time() - t0) / 60:.1f} min, {failed} skipped", flush=True)
+    return 0
 
 
 if __name__ == "__main__":
