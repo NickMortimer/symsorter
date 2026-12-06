@@ -31,6 +31,7 @@ from symsorter.blind.dots import (
     load_rows,
 )
 from symsorter.outline.edit_geom import fit_view, zoom_at_pointer
+from symsorter.slices.grid import GridSearch
 
 _CLASS_COLOR = {
     "turtle_surface": QColor("#2ca02c"),
@@ -47,6 +48,7 @@ _DOT_RADIUS = 7.0
 _RING_WIDTH = 2
 _ZOOM_STEP = 1.15  # same step as OutlineCanvas.wheelEvent
 _DONE = "All slices done"
+_TILE_CONTEXT = 16  # slice px of context around a grid tile
 POPUP_THUMB = 96  # reference thumbs in the reference popup
 ACTIVE_OUTLINE = "#ffb000"
 _KEY_OF = {name: key for key, name in KEYS.items()}
@@ -274,6 +276,10 @@ class _SliceView(QWidget):
         self._panning = False
         self._pan_last: QPoint | None = None
         self._show_cell = True
+        self._rect: tuple[float, float, float, float] | None = None
+        self._grid_tiles: list[tuple] = []
+        self._grid_current: int | None = None
+        self._grid_seen: set[int] = set()
 
     def set_slice(
         self, image: QImage, margin: int, cell: int, dots: tuple[Dot, ...]
@@ -285,6 +291,10 @@ class _SliceView(QWidget):
         self._done = ""
         self._custom = False
         self._zoom_request = None
+        self._rect = None
+        self._grid_tiles = []
+        self._grid_current = None
+        self._grid_seen = set()
         self._panning = False
         self._pan_last = None
         self.setCursor(Qt.ArrowCursor)
@@ -301,6 +311,10 @@ class _SliceView(QWidget):
         self._done = text
         self._custom = False
         self._zoom_request = None
+        self._rect = None
+        self._grid_tiles = []
+        self._grid_current = None
+        self._grid_seen = set()
         self._panning = False
         self._pan_last = None
         self.update()
@@ -308,8 +322,37 @@ class _SliceView(QWidget):
     def refit(self) -> None:
         self._custom = False
         self._zoom_request = None
+        self._rect = None
         self._ensure_fit()
         self.update()
+
+    def show_rect(self, x0: float, y0: float, x1: float, y1: float) -> None:
+        """Fit the image rectangle to the widget and centre it. Zoom is clamped to 0.2–40."""
+        self._custom = True
+        self._zoom_request = None
+        self._rect = (float(x0), float(y0), float(x1), float(y1))
+        self._apply_rect()
+        self.update()
+
+    def set_grid(self, tiles_px: list[tuple], current: int | None, seen: set[int]) -> None:
+        """Tile rectangles in image pixels. Outline ``current``; shade ``seen`` in the whole view."""
+        self._grid_tiles = list(tiles_px)
+        self._grid_current = current
+        self._grid_seen = set(seen)
+        self.update()
+
+    def _apply_rect(self) -> None:
+        if self._rect is None or self.width() < 2 or self.height() < 2:
+            return
+        x0, y0, x1, y1 = self._rect
+        span_x = max(float(x1 - x0), 1e-9)
+        span_y = max(float(y1 - y0), 1e-9)
+        zoom = min(float(self.width()) / span_x, float(self.height()) / span_y)
+        self._zoom = min(40.0, max(0.2, zoom))
+        cx = (x0 + x1) / 2.0
+        cy = (y0 + y1) / 2.0
+        self._ox = self.width() / 2.0 - cx * self._zoom
+        self._oy = self.height() / 2.0 - cy * self._zoom
 
     def zoom_on(self, x: float, y: float, span_px: float) -> None:
         """Centre image point ``(x, y)``; ``span_px`` fills the shorter side.
@@ -317,6 +360,7 @@ class _SliceView(QWidget):
         Zoom is ``min(width, height) / span_px``, clamped to 0.2–40. A widget
         smaller than 2 px keeps the request until the next resize or fit.
         """
+        self._rect = None
         self._custom = True
         self._zoom_request = (float(x), float(y), float(span_px))
         if self.width() < 2 or self.height() < 2:
@@ -337,6 +381,9 @@ class _SliceView(QWidget):
         self._oy = self.height() / 2.0 - y * self._zoom
 
     def _ensure_fit(self) -> None:
+        if self._rect is not None:
+            self._apply_rect()
+            return
         if self._zoom_request is not None and self.width() >= 2 and self.height() >= 2:
             self._apply_zoom_on()
             return
@@ -364,6 +411,10 @@ class _SliceView(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        if self._rect is not None and self.width() >= 2 and self.height() >= 2:
+            self._apply_rect()
+            self.update()
+            return
         if self._zoom_request is not None and self.width() >= 2 and self.height() >= 2:
             self._apply_zoom_on()
             self.update()
@@ -375,6 +426,7 @@ class _SliceView(QWidget):
         delta = event.angleDelta().y()
         if delta == 0 or self._image.isNull():
             return
+        self._rect = None
         self._ensure_fit()
         factor = _ZOOM_STEP if delta > 0 else 1.0 / _ZOOM_STEP
         pos = event.position()
@@ -400,6 +452,7 @@ class _SliceView(QWidget):
             self._panning = True
             self._pan_last = pos
             self._custom = True
+            self._rect = None
             self.setCursor(Qt.ClosedHandCursor)
             return
         if event.button() == Qt.LeftButton and not self._image.isNull():
@@ -459,8 +512,36 @@ class _SliceView(QWidget):
         self._draw_extra(painter)
 
     def _draw_extra(self, painter: QPainter) -> None:
-        """Overlay for a subclass. The dot viewer draws nothing else."""
-        return
+        """Tile outline, or a faint shade on seen tiles in the whole-slice view."""
+        self._draw_grid(painter)
+
+    def _draw_grid(self, painter: QPainter) -> None:
+        if not self._grid_tiles:
+            return
+        if self._grid_current is None:
+            shade = QColor(80, 200, 120, 40)
+            for index in self._grid_seen:
+                if not 0 <= index < len(self._grid_tiles):
+                    continue
+                left, top, right, bottom = self._grid_tiles[index]
+                rect = QRectF(
+                    self._widget_point(left, top), self._widget_point(right, bottom)
+                ).normalized()
+                painter.fillRect(rect, shade)
+            return
+        index = self._grid_current
+        if not 0 <= index < len(self._grid_tiles):
+            return
+        left, top, right, bottom = self._grid_tiles[index]
+        rect = QRectF(
+            self._widget_point(left, top), self._widget_point(right, bottom)
+        ).normalized()
+        pen = QPen(QColor(255, 215, 0, 230))
+        pen.setWidth(2)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(rect)
 
     def _draw_cell(self, painter: QPainter) -> None:
         origin = self._widget_point(self._margin, self._margin)
@@ -520,6 +601,9 @@ class DotReviewDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(row, stretch=1)
         layout.addWidget(self.status_label)
+        self.grid = GridSearch(self.project.slice_px)
+        self._baseline: tuple = ()
+        self._leave_armed = False
         self._open_at(first_not_done(self.project, self._rows))
 
     @property
@@ -631,31 +715,130 @@ class DotReviewDialog(QDialog):
             self._x_held = False
         # The class and the previous class carry over between slices, like the review brush.
         carried = self._state.cls if self._state is not None else None
+        self._leave_armed = False
         if index is None:
             self._state = None
             self._index = None
+            self._baseline = ()
             self.view.set_done(_DONE)
             self.status_label.setText(_DONE)
             self._render_cell()
             return
         sid = self.project.slices[index]
         self._index = index
-        self._state = DotState(sid)
+        saved = self._rows.get(sid)
+        self._state = DotState.from_row(saved) if saved is not None else DotState(sid)
         if carried is not None:
             self._state.cls = carried
+        self._baseline = self._state.dots
         self._t0 = time.monotonic()
         image = _load_rgb(self.project_dir / "images" / f"{sid}.jpg")
-        self.view.set_slice(image, self.project.margin_px, self.project.slice_px, ())
+        self.view.set_slice(
+            image, self.project.margin_px, self.project.slice_px, self._state.dots
+        )
+        self.grid = GridSearch(self.project.slice_px)
+        self.grid.current = 0
+        if saved is not None:
+            self.grid.seen = set(range(len(self.grid.tiles)))
+        self._show_tile()
         self.status_label.setText(
             _status_text(index + 1, len(self.project.slices), self._state.cls)
         )
         self._render_cell()
 
+    def _tiles_px(self) -> list[tuple[float, float, float, float]]:
+        margin = float(self.project.margin_px)
+        return [
+            (margin + left, margin + top, margin + right, margin + bottom)
+            for left, top, right, bottom in self.grid.tiles
+        ]
+
+    def _show_tile(self) -> None:
+        if self._state is None:
+            return
+        grid = self.grid
+        grid.mark_seen()
+        tiles = self._tiles_px()
+        self.view.set_grid(tiles, grid.current, grid.seen)
+        if grid.current is None:
+            image = self.view._image
+            if image.isNull():
+                self.view.refit()
+            else:
+                self.view.show_rect(0, 0, float(image.width()), float(image.height()))
+            return
+        left, top, right, bottom = tiles[grid.current]
+        pad = float(_TILE_CONTEXT)
+        self.view.show_rect(left - pad, top - pad, right + pad, bottom + pad)
+
+    def _next_tile(self) -> None:
+        if self._state is None:
+            return
+        self.grid.step(1)
+        self._show_tile()
+
+    def _prev_tile(self) -> None:
+        if self._state is None:
+            return
+        self.grid.step(-1)
+        self._show_tile()
+
+    def _toggle_whole(self) -> None:
+        if self._state is None:
+            return
+        self.grid.toggle_overview()
+        self._show_tile()
+
+    def _refit_view(self) -> None:
+        if self._state is None:
+            self.view.refit()
+            return
+        self._show_tile()
+
+    def _dirty(self) -> bool:
+        return self._state is not None and self._state.dots != self._baseline
+
+    def _previous_index(self) -> int | None:
+        count = len(self.project.slices)
+        if count == 0 or self._index == 0:
+            return self._index
+        if self._index is None:
+            return count - 1
+        return self._index - 1
+
+    def _next_undone_index(self) -> int | None:
+        if self._index is None:
+            return None
+        for index in range(self._index + 1, len(self.project.slices)):
+            if self.project.slices[index] not in self._rows:
+                return index
+        return None
+
+    def _go(self, index: int | None) -> None:
+        if index == self._index:
+            return
+        if self._dirty() and not self._leave_armed:
+            self._leave_armed = True
+            self.status_label.setText(
+                "unsaved dots \u2014 D to save, \u2190/\u2192 again to leave"
+            )
+            return
+        self._open_at(index)
+
     def _on_click(self, x: float, y: float) -> None:
         if self._state is None:
             return
+        self._leave_armed = False
         self._state.click(x, y)
         self.view.set_dots(self._state.dots)
+
+    def focusNextPrevChild(self, next: bool) -> bool:  # noqa: N802
+        """Tab / Shift+Tab step through grid tiles instead of moving keyboard focus."""
+        if next:
+            self._next_tile()
+        else:
+            self._prev_tile()
+        return True
 
     def _class_key(self, event) -> str | None:
         key = event.key()
@@ -671,7 +854,19 @@ class DotReviewDialog(QDialog):
             super().keyPressEvent(event)
             return
         if event.key() == Qt.Key_F:
-            self.view.refit()
+            self._refit_view()
+            return
+        if event.key() == Qt.Key_G:
+            if not event.isAutoRepeat():
+                self._toggle_whole()
+            return
+        if event.key() == Qt.Key_Left:
+            if not event.isAutoRepeat():
+                self._go(self._previous_index())
+            return
+        if event.key() == Qt.Key_Right:
+            if not event.isAutoRepeat():
+                self._go(self._next_undone_index())
             return
         if self._state is None or self._index is None:
             super().keyPressEvent(event)
@@ -688,6 +883,7 @@ class DotReviewDialog(QDialog):
             self._select_class(cls)
             return
         if event.key() == Qt.Key_Z:
+            self._leave_armed = False
             self._state.undo()
             self.view.set_dots(self._state.dots)
             return
@@ -715,12 +911,19 @@ class DotReviewDialog(QDialog):
         state, index = self._state, self._index
         if state is None or index is None:
             return
+        if self.grid.count_seen != len(self.grid.tiles):
+            self.status_label.setText(
+                f"tiles seen {self.grid.count_seen}/{len(self.grid.tiles)} "
+                "\u2014 Tab to the next"
+            )
+            return
         seconds = time.monotonic() - self._t0
         row = state.row(
             self.project.set_uuid,
             self.project.review_uuid,
             self.project.reviewer_id,
             seconds,
+            tiles_seen=self.grid.count_seen,
         )
         append_row(self._rows_path, row)
         self._rows[row.slice] = row

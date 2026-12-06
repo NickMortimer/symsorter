@@ -260,6 +260,13 @@ class AdjudicationDialog(QDialog):
             return
         self._open_at(self._index - 1)
 
+    def _next_point(self) -> None:
+        """Next point index. From the last point, the done screen. No row is written."""
+        if self._index is None:
+            return
+        nxt = self._index + 1
+        self._open_at(nxt if nxt < len(self.project.points) else None)
+
     def keyPressEvent(self, event) -> None:  # noqa: N802
         mods = event.modifiers()
         if mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
@@ -268,9 +275,13 @@ class AdjudicationDialog(QDialog):
         if event.key() == Qt.Key_F:
             self.view.refit()
             return
-        if event.key() == Qt.Key_Z:
+        if event.key() == Qt.Key_Z or event.key() == Qt.Key_Left:
             if not event.isAutoRepeat():
                 self.back()
+            return
+        if event.key() == Qt.Key_Right:
+            if not event.isAutoRepeat():
+                self._next_point()
             return
         if event.key() == Qt.Key_C:
             if not event.isAutoRepeat():
