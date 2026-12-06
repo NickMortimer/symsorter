@@ -367,6 +367,8 @@ It refuses to start when `weights.pt` beside the card does not match the card's 
 
 `symsorter blind-slices` draws a probability sample of ground cells from drone surveys and writes a blind slice set for reviewers. Each reviewer folder contains only `project.json` and 752×752 JPEG slices (quality 92, no EXIF). The map from a slice back to its frame is a gpg-encrypted key. Never train on a blind set; score a final model against it once and append that use to `benchmark_uses.jsonl`.
 
+`--dry-run` stops after the strata are built and prints counts only (eligible cells per stratum, what `--budget` would take, frames left out); it writes nothing, not even `--out`. Frames the predictor marked unreadable (an `"error"` dets line) are left out and counted as `frames_unreadable`.
+
 Do not point the command at a sealed survey. Sealed surveys are listed in `~/proj/slices/sealed_surveys.txt` (`manual=yes`). The default `--exclude '*/GRAV/*'` drops those survey lines without opening them. Development runs use a synthetic survey or the unsealed LAKE survey. `--out` must not already exist, and a dets manifest whose weights hash does not match `--predictor-card` is refused before anything is written.
 
 ```bash
