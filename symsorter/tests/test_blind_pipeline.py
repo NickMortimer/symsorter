@@ -706,3 +706,14 @@ def test_failed_run_marks_failed_not_finished(world, gpg_env, tmp_path):
     assert "/" not in text
     assert not (out / "report.json").exists()
     assert not (out / "set.json").exists()
+
+
+def test_set_card_has_dets_manifest_sha(built, gpg_env):
+    out = built["out"]
+    manifest = built["world"]["dets_dir"] / "manifest.json"
+    digest = sha256_file(manifest)
+    card = json.loads((out / "set.json").read_text(encoding="utf-8"))
+    assert card["dets_manifest_sha256"] == digest
+    records = _decrypt(out / "key.jsonl.gpg")
+    run_rec = next(rec for rec in records if rec["kind"] == "run")
+    assert run_rec["dets_manifest_sha256"] == digest

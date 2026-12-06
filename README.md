@@ -349,6 +349,20 @@ The merge re-reads each thumb's JSON and only writes where the thumb still has n
 - Prefer clear surface (then clear deep) for the first cleaned batch; wave/double-flipper / heavy blur cases → leave unlocked or skip.
 - Lock (`K`) only when the outline is good enough that you do not want to redo it.
 
+## Scoring sealed surveys (stage 5)
+
+`scripts/blind/score_sealed.py` scores every frame of each survey in a surveys file with the frozen detector. It writes `<dets-dir>/<flight>.jsonl` and `manifest.json` (`symsorter.dets_manifest/1`: card and weights sha256, threshold, `scripts/blind/predict_fast.py` and its git commit, date, and per-flight frame and line counts). A non-zero predictor exit stops the run after that flight's current line count is recorded; the next run resumes it. The predictor's own output goes to `<dets-dir>/logs/<k>.log`. The wrapper prints counts only (`survey k/K: frames N, lines M, complete|incomplete`).
+
+It refuses to start when `weights.pt` beside the card does not match the card's `weights_sha256`, or when `scripts/blind/` or `symsorter/blind/scoring.py` has uncommitted changes. `--thr` defaults to 0.2 and `--exclude` to `*/GRAV/*`. `--limit N` scores at most N frames per flight and leaves that flight incomplete (smoke tests). A survey line that matches no root is counted as missing, the others still run, and the process exits non-zero. The predictor itself runs under `/home/mor582/proj/train/venv-rfdetr/bin/python`.
+
+```bash
+/home/mor582/code/symsorter/.venv/bin/python scripts/blind/score_sealed.py \
+  --surveys surveys.txt \
+  --survey-root ROOT \
+  --card ~/proj/models/frozen/r03c-266be6b17ab8/model.json \
+  --dets-dir DETS
+```
+
 ## Blind skill slices
 
 `symsorter blind-slices` draws a probability sample of ground cells from drone surveys and writes a blind slice set for reviewers. Each reviewer folder contains only `project.json` and 752×752 JPEG slices (quality 92, no EXIF). The map from a slice back to its frame is a gpg-encrypted key. Never train on a blind set; score a final model against it once and append that use to `benchmark_uses.jsonl`.

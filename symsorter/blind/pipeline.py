@@ -270,10 +270,11 @@ def _build(opts, out, card, shares, reviewers, budget, double, exif_reader, enco
         ))
 
     write_slices_csv(out / "slices.csv", csv_rows)
+    manifest_sha = sha256_file(Path(opts.dets_dir) / "manifest.json")
     records = _key_records(
         opts, prepared, excluded_lines, groups, ordered, assignments,
         set_uuid, review_of, slice_ids, reviewers, shares, budget, double,
-        draw, took_all, card,
+        draw, took_all, card, manifest_sha,
     )
     with KeyWriter(out / "key.jsonl.gpg", opts.gpg_recipient) as writer:
         for record in records:
@@ -310,7 +311,7 @@ def _build(opts, out, card, shares, reviewers, budget, double, exif_reader, enco
     write_report(out / "report.json", report)
     write_set_card(out, _set_card(
         out, set_uuid, card, opts, reviewers, review_of, shares, budget, double,
-        len(prepared), encoder, pose_source,
+        len(prepared), encoder, pose_source, manifest_sha,
     ))
     return report
 
@@ -467,12 +468,13 @@ def _select(groups, take, u_all, lam, eps):
 def _key_records(
     opts, surveys, excluded_lines, groups, ordered, assignments,
     set_uuid, review_of, slice_ids, reviewers, shares, budget, double,
-    draw, took_all, card,
+    draw, took_all, card, dets_manifest_sha256: str | None = None,
 ) -> list[dict]:
     records: list[dict] = [{
         "kind": "run",
         "set_uuid": set_uuid,
         "git_commit": _git_commit(),
+        "dets_manifest_sha256": dets_manifest_sha256,
         "cli_version": _cli_version(),
         "budget": budget,
         "shares": shares,
@@ -591,7 +593,7 @@ def _key_records(
 
 
 def _set_card(out, set_uuid, card, opts, reviewers, review_of, shares, budget, double,
-              n_flights, encoder, _pose_source) -> dict:
+              n_flights, encoder, _pose_source, dets_manifest_sha256: str) -> dict:
     return {
         "set_uuid": set_uuid,
         "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -612,6 +614,7 @@ def _set_card(out, set_uuid, card, opts, reviewers, review_of, shares, budget, d
         "review_uuids": [review_of[name] for name in reviewers],
         "slices_csv_sha256": sha256_file(out / "slices.csv"),
         "key_sha256": sha256_file(out / "key.jsonl.gpg"),
+        "dets_manifest_sha256": dets_manifest_sha256,
         "n_flights": n_flights,
     }
 
