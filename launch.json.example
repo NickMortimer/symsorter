@@ -15,6 +15,35 @@
             }
         },
         {
+            "name": "Launch SymSorter Review",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "symsorter.review_app",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "justMyCode": false,
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}"
+            }
+        },
+        {
+            "name": "Launch SymSorter Review: open a folder",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "symsorter.review_app",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "justMyCode": false,
+            "args": [
+                "${input:reviewFolder}"
+            ],
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}"
+            }
+        },
+        {
             "name": "CLIP Encode Images",
             "type": "debugpy",
             "request": "launch",
@@ -26,13 +55,24 @@
             "args": [
                 "encode",
                 "/path/to/your/input/directory",
-                "--doit-db", ".clip_encode.db",
-                "--model-type", "dinov3",
-                "--crop-size", "224"
+                "--doit-db",
+                ".clip_encode.db",
+                "--model-type",
+                "dinov3",
+                "--crop-size",
+                "224"
             ],
             "env": {
                 "PYTHONPATH": "${workspaceFolder}"
             }
+        }
+    ],
+    "inputs": [
+        {
+            "id": "reviewFolder",
+            "type": "promptString",
+            "description": "Dot, adjudication or review flight folder",
+            "default": "${userHome}/SymSorter Review/"
         }
     ]
 }

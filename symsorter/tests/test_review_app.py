@@ -154,3 +154,13 @@ def test_start_window_shows_id(qapp, tmp_path, monkeypatch):
     stored.sync()
     again = StartWindow()
     assert again.id_label.text() == "You are R-7Q4K"
+
+
+def test_module_run_selftest():
+    import os
+    import subprocess
+    import sys
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    out = subprocess.run([sys.executable, "-m", "symsorter.review_app", "--selftest"],
+                         capture_output=True, text=True, timeout=120, env=env)
+    assert out.returncode == 0 and "ok" in out.stdout
