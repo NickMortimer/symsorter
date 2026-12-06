@@ -126,6 +126,7 @@ class _Survey:
     fit_info: dict
     frames_without_labelme: int = 0
     frames_without_pose: int = 0
+    frames_unreadable: int = 0  # the detector wrote an "error" line: no picture to cut slices from
     poses: dict = field(default_factory=dict)
     sources: dict = field(default_factory=dict)
     wh: dict = field(default_factory=dict)
@@ -303,6 +304,7 @@ def _build(opts, out, card, shares, reviewers, budget, double, exif_reader, enco
         "animals_split": sum(animal.split for survey in prepared for animal in survey.animals),
         "frames_without_labelme": sum(survey.frames_without_labelme for survey in prepared),
         "frames_without_pose": sum(survey.frames_without_pose for survey in prepared),
+        "frames_unreadable": sum(survey.frames_unreadable for survey in prepared),
         "pose_source": pose_source,
         "took_all": took_all,
         "budget": budget,
@@ -321,7 +323,8 @@ def _build(opts, out, card, shares, reviewers, budget, double, exif_reader, enco
 
 
 def _prepare(line, index, folder, dets_path, overrides, exif_reader) -> _Survey:
-    frames = _frame_paths(folder)
+    dets, unreadable = _load_dets_and_unreadable(dets_path)
+    frames = [path for path in _frame_paths(folder) if path.stem not in unreadable]
     image_of = {path.stem: path for path in frames}
     rows = list(exif_reader(frames))
     marks = []
@@ -351,7 +354,8 @@ def _prepare(line, index, folder, dets_path, overrides, exif_reader) -> _Survey:
         frames_without_labelme=without_labelme,
         frames_without_pose=0,
         image_of=image_of,
-        dets=_load_dets(dets_path),
+        dets=dets,
+        frames_unreadable=len(unreadable),
     )
     return survey
 
@@ -736,15 +740,27 @@ def _frame_paths(folder: Path) -> list[Path]:
 
 
 def _load_dets(path: Path) -> dict[str, list]:
+    return _load_dets_and_unreadable(path)[0]
+
+
+def _load_dets_and_unreadable(path: Path) -> tuple[dict[str, list], set[str]]:
+    """Dets by frame stem, and the stems the predictor could not read (lines with "error")."""
     out: dict[str, list] = {}
+    unreadable: set[str] = set()
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         record = json.loads(line)
         stem = Path(str(record.get("frame") or "")).stem
-        if stem:
-            out[stem] = list(record.get("dets") or [])
-    return out
+        if not stem:
+            continue
+        if record.get("error"):
+            unreadable.add(stem)
+            out.pop(stem, None)
+            continue
+        unreadable.discard(stem)
+        out[stem] = list(record.get("dets") or [])
+    return out, unreadable
 
 
 def _load_offsets(path: Path | None) -> dict[str, float]:

@@ -717,3 +717,19 @@ def test_set_card_has_dets_manifest_sha(built, gpg_env):
     records = _decrypt(out / "key.jsonl.gpg")
     run_rec = next(rec for rec in records if rec["kind"] == "run")
     assert run_rec["dets_manifest_sha256"] == digest
+
+
+def test_unreadable_frame_skipped_and_counted(world, gpg_env, tmp_path):
+    import shutil
+    dets = tmp_path / "dets_err"
+    shutil.copytree(world["dets_dir"], dets)
+    path = dets / "FLIGHTONE.jsonl"
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    bad = lines[0]["frame"]
+    lines[0] = {"frame": bad, "wh": None, "dets": [], "error": "RuntimeError: Image is incomplete or truncated"}
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    out = tmp_path / "err_set"
+    report = _run(world, out, dets_dir=dets)
+    assert report["frames_unreadable"] == 1
+    frames = {str(record.get("frame")) for record in _decrypt(out / "key.jsonl.gpg") if record.get("frame")}
+    assert Path(bad).stem not in {Path(f).stem for f in frames}
