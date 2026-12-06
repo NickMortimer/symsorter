@@ -38,7 +38,9 @@ from symsorter.blind.exifpose import (
     fit_height_offset,
     flights,
     poses_from_exif,
+    ROW_SOURCE,
     read_exif,
+    read_poses_csv_first,
 )
 from symsorter.blind.marks import read_labelme
 from symsorter.blind.output import (
@@ -96,6 +98,7 @@ class BlindOptions:
     device: str | None = None
     registry: Path | None = None
     dry_run: bool = False  # count cells per stratum and what the budget would take; write nothing
+    poses: str = "csv"  # "csv": survey CSV first, exiftool for the rest; "exif": exiftool for every frame
 
 
 @dataclass
@@ -128,6 +131,7 @@ class _Survey:
     frames_without_labelme: int = 0
     frames_without_pose: int = 0
     frames_unreadable: int = 0  # the detector wrote an "error" line: no picture to cut slices from
+    pose_rows: dict = field(default_factory=dict)  # {"csv": n, "exif": n}: where the pose rows came from
     poses: dict = field(default_factory=dict)
     sources: dict = field(default_factory=dict)
     wh: dict = field(default_factory=dict)
@@ -147,11 +151,15 @@ class _Survey:
 def run(
     opts: BlindOptions,
     *,
-    exif_reader=read_exif,
+    exif_reader=None,
     encoder=None,
     uniform=urandom_uniform,
 ) -> dict:
     """Draw the set and return the counts report. Writes `<out>/FAILED` if work has started and then raises."""
+    if exif_reader is None:
+        if opts.poses not in ("csv", "exif"):
+            raise ValueError("poses must be csv or exif")
+        exif_reader = read_poses_csv_first if opts.poses == "csv" else read_exif
     shares = _parse_shares(opts.shares)
     reviewers = _parse_reviewers(opts.reviewers)
     if opts.registry is not None:
@@ -242,6 +250,7 @@ def _build(opts, out, card, shares, reviewers, budget, double, exif_reader, enco
             "animals": sum(len(survey.animals) for survey in prepared),
             "frames_without_pose": sum(survey.frames_without_pose for survey in prepared),
             "frames_unreadable": sum(survey.frames_unreadable for survey in prepared),
+            "pose_rows": _sum_pose_rows(prepared),
             "reviewers": len(reviewers),
             "slices_per_reviewer_approx": round(min(budget, n_eligible) * (1 + double) / max(1, len(reviewers))),
         }
@@ -326,6 +335,7 @@ def _build(opts, out, card, shares, reviewers, budget, double, exif_reader, enco
         "frames_without_pose": sum(survey.frames_without_pose for survey in prepared),
         "frames_unreadable": sum(survey.frames_unreadable for survey in prepared),
         "pose_source": pose_source,
+        "pose_rows": _sum_pose_rows(prepared),
         "took_all": took_all,
         "budget": budget,
         "n_slices": len(ordered),
@@ -340,6 +350,19 @@ def _build(opts, out, card, shares, reviewers, budget, double, exif_reader, enco
         len(prepared), encoder, pose_source, manifest_sha,
     ))
     return report
+
+
+def _pose_rows(rows) -> dict:
+    """Count rows by origin. Rows from a reader that doesn't tag them count as exif."""
+    counts = Counter(row.get(ROW_SOURCE, "exif") for row in rows)
+    return {"csv": counts.get("csv", 0), "exif": counts.get("exif", 0)}
+
+
+def _sum_pose_rows(surveys) -> dict:
+    return {
+        "csv": sum(survey.pose_rows.get("csv", 0) for survey in surveys),
+        "exif": sum(survey.pose_rows.get("exif", 0) for survey in surveys),
+    }
 
 
 def _prepare(line, index, folder, dets_path, overrides, exif_reader) -> _Survey:
@@ -376,6 +399,7 @@ def _prepare(line, index, folder, dets_path, overrides, exif_reader) -> _Survey:
         image_of=image_of,
         dets=dets,
         frames_unreadable=len(unreadable),
+        pose_rows=_pose_rows(rows),
     )
     return survey
 
@@ -537,6 +561,7 @@ def _key_records(
                 "dewarp": source.get("dewarp", 0),
                 "nominal": source.get("nominal", 0),
             },
+            "pose_rows": dict(survey.pose_rows),
             "frames_without_labelme": survey.frames_without_labelme,
             "frames_without_pose": survey.frames_without_pose,
             "animals": len(survey.animals),

@@ -653,6 +653,7 @@ def blind_slices(
     predictor_card: Path = typer.Option(..., "--predictor-card", help="Frozen model.json; dets manifest weights must match"),
     device: Optional[str] = typer.Option(None, "--device", help="Torch device for the exclusion encoder"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Count cells per stratum and what --budget would take; write nothing"),
+    poses: str = typer.Option("csv", "--poses", help="csv: read poses from each survey's *_survey_area_data.csv, exiftool for frames it lacks; exif: exiftool for every frame"),
 ):
     """Draw a blind skill-review slice set.
 
@@ -683,6 +684,7 @@ def blind_slices(
         device=device,
         registry=_registry_path(registry),
         dry_run=dry_run,
+        poses=poses,
     )
     try:
         report = run(opts)

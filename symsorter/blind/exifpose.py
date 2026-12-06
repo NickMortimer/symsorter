@@ -144,6 +144,85 @@ def read_exif(paths: Sequence[Path]) -> List[dict]:
     return rows
 
 
+_CSV_SUFFIX = "_survey_area_data.csv"
+ROW_SOURCE = "_row_source"  # "csv" or "exif": where read_poses_csv_first got the row
+# CSV column -> exiftool -n tag. Position comes from the RTK mark columns:
+# Latitude/Longitude in these CSVs are rebuilt from DMS text rounded to 0.01"
+# (5-10 cm off); the Mrk columns match exiftool to about 1 mm.
+_CSV_COLUMNS = {
+    "GPSLatitude": "LatitudeMrk", "GPSLongitude": "LongitudeMrk",
+    "RelativeAltitude": "RelativeAltitude", "GimbalYawDegree": "GimbalYawDegree",
+    "GimbalPitchDegree": "GimbalPitchDegree", "ImageWidth": "ImageWidth",
+    "ImageHeight": "ImageHeight", "DateTimeOriginal": "DateTimeOriginal",
+    "DewarpData": "DewarpData", "DewarpFlag": "DewarpFlag",
+}
+# Constant per camera, absent from the CSV: read once per folder with exiftool.
+_CAMERA_TAGS = ("Model", "FocalLength")
+
+
+def survey_csv(folder: Path) -> Optional[Path]:
+    """The folder's '*_survey_area_data.csv', or None (none, or more than one)."""
+    found = sorted(Path(folder).glob("*" + _CSV_SUFFIX))
+    return found[0] if len(found) == 1 else None
+
+
+def _csv_rows(csv_path: Path) -> Dict[str, dict]:
+    """Rows keyed by frame stem (from NewName, else FileDest), as exiftool-shaped dicts.
+
+    A row missing any position or camera-pose field is left out, so that frame
+    falls back to exiftool.
+    """
+    import csv
+
+    out: Dict[str, dict] = {}
+    with open(csv_path, newline="") as handle:
+        for raw in csv.DictReader(handle):
+            name = (raw.get("NewName") or raw.get("FileDest") or "").strip()
+            if not name:
+                continue
+            row: dict = {}
+            for tag, column in _CSV_COLUMNS.items():
+                value = (raw.get(column) or "").strip() if tag != "DewarpData" else (raw.get(column) or "")
+                if value.strip():
+                    row[tag] = value
+            if any(tag not in row for tag in _CSV_COLUMNS if tag not in ("DewarpData", "DewarpFlag")):
+                continue
+            out[Path(name).stem] = row
+    return out
+
+
+def read_poses_csv_first(paths: Sequence[Path], exif=None) -> List[dict]:
+    """Pose rows from each folder's survey CSV; exiftool for anything the CSV lacks.
+
+    Model and FocalLength are not in the CSV: they come from one exiftool read
+    of the first CSV-matched frame per folder. Frames with no CSV row (or a row
+    missing a field), and folders without a CSV, are read with exiftool.
+    Row order follows paths. Each row carries ROW_SOURCE ("csv" or "exif").
+    """
+    exif = exif or read_exif
+    files = [Path(p) for p in paths]
+    by_folder: Dict[Path, List[Path]] = {}
+    for path in files:
+        by_folder.setdefault(path.parent, []).append(path)
+    got: Dict[Path, dict] = {}
+    for folder, members in by_folder.items():
+        csv_path = survey_csv(folder)
+        table = _csv_rows(csv_path) if csv_path else {}
+        matched = [p for p in members if p.stem in table]
+        if matched:
+            cam = exif([matched[0]])
+            cam = cam[0] if cam else {}
+            camera = {tag: cam.get(tag) for tag in _CAMERA_TAGS}
+            for path in matched:
+                row = {"SourceFile": str(path), **table[path.stem], **camera}
+                got[path] = {**_coerce(row), ROW_SOURCE: "csv"}
+        rest = [p for p in members if p not in got]
+        if rest:
+            for row in exif(rest):
+                got[Path(str(row.get("SourceFile")))] = {**row, ROW_SOURCE: "exif"}
+    return [got[p] for p in files if p in got]
+
+
 def _dewarp_flag_applied(row: dict) -> bool:
     """True when DewarpFlag is 1: the stored pixels are already dewarped."""
     flag = row.get("DewarpFlag")

@@ -746,3 +746,23 @@ def test_dry_run_counts_and_writes_nothing(world, gpg_env, tmp_path):
     assert report["strata"] == full["strata"]
     text = json.dumps(report)
     assert "FLIGHTONE" not in text
+
+
+def test_report_counts_pose_rows_by_origin(world, gpg_env, tmp_path):
+    from symsorter.blind.exifpose import ROW_SOURCE
+
+    def tagged(paths):
+        rows = list(world["exif_reader"](paths))
+        return [{**row, ROW_SOURCE: "csv" if i % 2 == 0 else "exif"} for i, row in enumerate(rows)]
+
+    report = _run(world, tmp_path / "dry", dry_run=True, exif_reader=tagged)
+    rows = report["pose_rows"]
+    assert rows["csv"] > 0 and rows["exif"] > 0
+    plain = _run(world, tmp_path / "dry2", dry_run=True)
+    assert plain["pose_rows"]["csv"] == 0  # untagged rows count as exif
+    assert plain["pose_rows"]["exif"] == rows["csv"] + rows["exif"]
+
+
+def test_unknown_poses_option_refused(world, gpg_env, tmp_path):
+    with pytest.raises(ValueError, match="poses must be csv or exif"):
+        run(_options(world, tmp_path / "x", poses="gps"), encoder=world["encoder"], uniform=_uniform)

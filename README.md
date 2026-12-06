@@ -369,6 +369,8 @@ It refuses to start when `weights.pt` beside the card does not match the card's 
 
 `--dry-run` stops after the strata are built and prints counts only (eligible cells per stratum, what `--budget` would take, frames left out); it writes nothing, not even `--out`. Frames the predictor marked unreadable (an `"error"` dets line) are left out and counted as `frames_unreadable`.
 
+Camera poses come from each survey's `*_survey_area_data.csv` (position from the `LatitudeMrk`/`LongitudeMrk` columns; `Model` and `FocalLength` from one exiftool read per survey). Frames the CSV lacks, and surveys without one, are read with exiftool. The report's `pose_rows` counts rows from each (`csv`, `exif`). `--poses exif` reads every frame with exiftool instead. On LAKE the two agree to within 4 mm of position (the CSV keeps 8 decimal places); 8 of 18,211 cells change stratum at the edges, and the stratum totals are the same.
+
 Do not point the command at a sealed survey. Sealed surveys are listed in `~/proj/slices/sealed_surveys.txt` (`manual=yes`). The default `--exclude '*/GRAV/*'` drops those survey lines without opening them. Development runs use a synthetic survey or the unsealed LAKE survey. `--out` must not already exist, and a dets manifest whose weights hash does not match `--predictor-card` is refused before anything is written.
 
 ```bash
