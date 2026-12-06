@@ -16,6 +16,10 @@ from symsorter.blind.output import (
 from symsorter.blind.pipeline import _excluded, _locate, _survey_lines
 
 SCRIPT_REL = "scripts/blind/predict_fast.py"
+# How score_sealed runs predict_fast (one weights file, defaults): compiled fp16, batch 26. Recorded in the
+# manifest because a compiled fp16 run differs slightly from an uncompiled one (LAKE: median score diff 0.003,
+# ~1.7% of detections >= 0.3 moved or swapped), so stage 9 must score with the same settings.
+RUN_SETTINGS = {"compile": True, "dtype": "float16", "batch": 26}
 _WATCHED_FILE = "symsorter/blind/scoring.py"
 _WATCHED_DIR = "scripts/blind/"
 
@@ -90,6 +94,7 @@ def write_manifest(dets_dir, card_sha, weights_sha, thr, commit, flights: dict) 
         "thr": thr,
         "script": SCRIPT_REL,
         "script_commit": commit,
+        "settings": dict(RUN_SETTINGS),
         "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         "flights": {
             str(flight): {"frames": int(info["frames"]), "lines": int(info["lines"])}

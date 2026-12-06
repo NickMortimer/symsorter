@@ -26,6 +26,7 @@ MANIFEST_KEYS = {
     "thr",
     "script",
     "script_commit",
+    "settings",
     "date",
     "flights",
 }
@@ -422,3 +423,10 @@ def test_limit_marks_flight_incomplete(tmp_path, capsys):
     assert "survey 1/1: frames 2, lines 2, incomplete" in out
     manifest = json.loads((dets / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["flights"]["FLIGHTA"] == {"frames": 2, "lines": 2}
+
+
+def test_manifest_records_run_settings(tmp_path):
+    from symsorter.blind.scoring import write_manifest
+    path = write_manifest(tmp_path, "c", "w", 0.2, "abc", {})
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["settings"] == {"compile": True, "dtype": "float16", "batch": 26}
