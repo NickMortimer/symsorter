@@ -250,7 +250,8 @@ class _SliceView(QWidget):
 
     Zoom and pan use the same helpers and the same gestures as OutlineCanvas:
     wheel about the pointer (step 1.15, zoom 0.2–40), pan on middle-drag,
-    right-drag and Alt+left-drag.
+    right-drag, Alt+left-drag and Ctrl+left-drag. ``zoom_on`` centres one
+    image point so a span of image pixels fills the shorter side.
     """
 
     clicked = Signal(float, float)
@@ -269,6 +270,7 @@ class _SliceView(QWidget):
         self._ox = 0.0
         self._oy = 0.0
         self._custom = False
+        self._zoom_request: tuple[float, float, float] | None = None
         self._panning = False
         self._pan_last: QPoint | None = None
         self._show_cell = True
@@ -282,6 +284,7 @@ class _SliceView(QWidget):
         self._dots = dots
         self._done = ""
         self._custom = False
+        self._zoom_request = None
         self._panning = False
         self._pan_last = None
         self.setCursor(Qt.ArrowCursor)
@@ -297,16 +300,46 @@ class _SliceView(QWidget):
         self._dots = ()
         self._done = text
         self._custom = False
+        self._zoom_request = None
         self._panning = False
         self._pan_last = None
         self.update()
 
     def refit(self) -> None:
         self._custom = False
+        self._zoom_request = None
         self._ensure_fit()
         self.update()
 
+    def zoom_on(self, x: float, y: float, span_px: float) -> None:
+        """Centre image point ``(x, y)``; ``span_px`` fills the shorter side.
+
+        Zoom is ``min(width, height) / span_px``, clamped to 0.2–40. A widget
+        smaller than 2 px keeps the request until the next resize or fit.
+        """
+        self._custom = True
+        self._zoom_request = (float(x), float(y), float(span_px))
+        if self.width() < 2 or self.height() < 2:
+            return
+        self._apply_zoom_on()
+        self.update()
+
+    def _apply_zoom_on(self) -> None:
+        if self._zoom_request is None or self.width() < 2 or self.height() < 2:
+            return
+        x, y, span_px = self._zoom_request
+        self._zoom_request = None
+        span = span_px if span_px > 1e-9 else 1.0
+        zoom = min(float(self.width()), float(self.height())) / span
+        self._zoom = min(40.0, max(0.2, zoom))
+        self._custom = True
+        self._ox = self.width() / 2.0 - x * self._zoom
+        self._oy = self.height() / 2.0 - y * self._zoom
+
     def _ensure_fit(self) -> None:
+        if self._zoom_request is not None and self.width() >= 2 and self.height() >= 2:
+            self._apply_zoom_on()
+            return
         if self._custom or self._image.isNull():
             return
         if self.width() < 2 or self.height() < 2:
@@ -331,6 +364,10 @@ class _SliceView(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        if self._zoom_request is not None and self.width() >= 2 and self.height() >= 2:
+            self._apply_zoom_on()
+            self.update()
+            return
         if not self._custom:
             self._ensure_fit()
 
@@ -356,8 +393,9 @@ class _SliceView(QWidget):
         self._ensure_fit()
         pos = event.position().toPoint()
         alt = bool(event.modifiers() & Qt.AltModifier)
+        ctrl = bool(event.modifiers() & Qt.ControlModifier)
         if event.button() in (Qt.MiddleButton, Qt.RightButton) or (
-            event.button() == Qt.LeftButton and alt
+            event.button() == Qt.LeftButton and (alt or ctrl)
         ):
             self._panning = True
             self._pan_last = pos
@@ -460,7 +498,8 @@ class DotReviewDialog(QDialog):
         self._state: DotState | None = None
         self._index: int | None = None
         self._t0 = 0.0
-        self._previous: str | None = None
+        self._previous: str | None = "turtle_deep"
+        self._x_held = False
         self._popup: _RefPopup | None = None
         legend = self.project.legend or {}
         self._thumbs = {
@@ -518,6 +557,7 @@ class DotReviewDialog(QDialog):
     def _select_class(self, key: str) -> None:
         if self._state is None or self._index is None:
             return
+        self._x_held = False
         old = self._state.cls
         self._state.set_class(key)
         if self._state.cls != old:
@@ -585,6 +625,10 @@ class DotReviewDialog(QDialog):
 
     def _open_at(self, index: int | None) -> None:
         self._close_popup()
+        # D while X is held opens the next slice on the class from before the hold.
+        if self._x_held:
+            self._swap_class()
+            self._x_held = False
         # The class and the previous class carry over between slices, like the review brush.
         carried = self._state.cls if self._state is not None else None
         if index is None:
@@ -633,8 +677,11 @@ class DotReviewDialog(QDialog):
             super().keyPressEvent(event)
             return
         if event.key() == Qt.Key_X:
-            if not event.isAutoRepeat() and not (mods & Qt.ShiftModifier):
+            if event.isAutoRepeat() or (mods & Qt.ShiftModifier):
+                return
+            if not self._x_held:
                 self._swap_class()
+                self._x_held = True
             return
         cls = self._class_key(event)
         if cls is not None:
@@ -650,6 +697,19 @@ class DotReviewDialog(QDialog):
             self._save_and_advance()
             return
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_X and not event.isAutoRepeat() and self._x_held:
+            self._x_held = False
+            self._swap_class()
+            return
+        super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        if self._x_held:
+            self._x_held = False
+            self._swap_class()
+        super().focusOutEvent(event)
 
     def _save_and_advance(self) -> None:
         state, index = self._state, self._index

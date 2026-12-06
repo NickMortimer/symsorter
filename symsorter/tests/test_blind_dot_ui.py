@@ -4,7 +4,15 @@ import json
 import pytest
 from PIL import Image
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPainter, QWheelEvent
+from PySide6.QtGui import (
+    QColor,
+    QFocusEvent,
+    QImage,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QWheelEvent,
+)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel
 
@@ -403,7 +411,7 @@ def test_cell_shows_current_class_name_and_letter(qapp, tmp_path):
     assert dlg.ref_cell.y() <= dlg.view.y()
     assert "#ffb000" in dlg.ref_cell.styleSheet()
     assert dlg.ref_cell.lines == ("turtle_surface", "1")
-    assert dlg.ref_cell.previous is None
+    assert dlg.ref_cell.previous == "turtle_deep"
     assert not dlg.ref_cell.pixmap().isNull()
     image = dlg.ref_cell.pixmap().toImage()
     side = image.width()
@@ -479,7 +487,7 @@ def test_esc_closes_popup_without_change(qapp, tmp_path):
     assert dlg._popup is None
     assert dlg.status_label.text() == _status(1, 1)
     assert dlg.ref_cell.lines == ("turtle_surface", "1")
-    assert dlg.ref_cell.previous is None
+    assert dlg.ref_cell.previous == "turtle_deep"
 
 
 def test_x_swaps_current_and_previous(qapp, tmp_path):
@@ -487,26 +495,25 @@ def test_x_swaps_current_and_previous(qapp, tmp_path):
     dlg = _open(qapp, tmp_path)
     QTest.keyClick(dlg, Qt.Key_X)
     assert dlg.status_label.text() == _status(1, 1)
-    assert dlg.ref_cell.previous is None
+    assert dlg.ref_cell.previous == "turtle_deep"
     QTest.keyClick(dlg, Qt.Key_5)
     assert dlg.ref_cell.lines == ("shark", "5")
     assert dlg.ref_cell.previous == "turtle_surface"
-    QTest.keyClick(dlg, Qt.Key_X)
+    QTest.keyPress(dlg, Qt.Key_X)
     assert dlg.status_label.text() == _status(1, 1, "turtle_surface")
     assert dlg.ref_cell.lines == ("turtle_surface", "1")
     assert dlg.ref_cell.previous == "shark"
-    QTest.keyClick(dlg, Qt.Key_X)
+    QTest.keyRelease(dlg, Qt.Key_X)
     assert dlg.status_label.text() == _status(1, 1, "shark")
     assert dlg.ref_cell.lines == ("shark", "5")
     assert dlg.ref_cell.previous == "turtle_surface"
 
 
-def test_key_3_then_x_then_x_returns_to_dugong(qapp, tmp_path):
+def test_key_3_then_x_tap_leaves_dugong(qapp, tmp_path):
+    """A tap of X after a class pick leaves that class, and the click stamps it."""
     _project(tmp_path, n=1)
     dlg = _open(qapp, tmp_path)
     QTest.keyClick(dlg, Qt.Key_3)
-    QTest.keyClick(dlg, Qt.Key_X)
-    assert dlg.status_label.text() == _status(1, 1, "turtle_surface")
     QTest.keyClick(dlg, Qt.Key_X)
     assert dlg.status_label.text() == _status(1, 1, "dugong")
     assert dlg.ref_cell.lines == ("dugong", "3")
@@ -535,12 +542,121 @@ def test_swatch_shows_previous_class(qapp, tmp_path):
 
 
 def test_class_and_previous_carry_to_next_slice(qapp, tmp_path):
-    """Like the review brush: the chosen class (and X's previous) survive D."""
+    """Like the review brush: the chosen class and the previous class survive D."""
     _project(tmp_path, n=2)
     dlg = _open(qapp, tmp_path)
     QTest.keyClick(dlg, Qt.Key_2)
     QTest.keyClick(dlg, Qt.Key_D)
     assert dlg.status_label.text() == _status(2, 2, "turtle_deep")
     assert dlg.ref_cell.lines == ("turtle_deep", "2")
-    QTest.keyClick(dlg, Qt.Key_X)
+    assert dlg.ref_cell.previous == "turtle_surface"
+    QTest.keyPress(dlg, Qt.Key_X)
     assert dlg.ref_cell.lines == ("turtle_surface", "1")
+    QTest.keyRelease(dlg, Qt.Key_X)
+    assert dlg.ref_cell.lines == ("turtle_deep", "2")
+
+
+def test_default_previous_is_deep(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    assert dlg._state.cls == "turtle_surface"
+    assert dlg.ref_cell.previous == "turtle_deep"
+
+
+def test_hold_x_swaps_release_reverts(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyPress(dlg, Qt.Key_X)
+    assert dlg._state.cls == "turtle_deep"
+    QTest.keyRelease(dlg, Qt.Key_X)
+    assert dlg._state.cls == "turtle_surface"
+
+
+def test_x_autorepeat_ignored(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyPress(dlg, Qt.Key_X)
+    repeat = QKeyEvent(QEvent.Type.KeyPress, Qt.Key_X, Qt.NoModifier, "x", True, 1)
+    qapp.sendEvent(dlg, repeat)
+    assert dlg._state.cls == "turtle_deep"
+    QTest.keyRelease(dlg, Qt.Key_X)
+    assert dlg._state.cls == "turtle_surface"
+
+
+def test_x_focus_out_reverts(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyPress(dlg, Qt.Key_X)
+    assert dlg._state.cls == "turtle_deep"
+    dlg.focusOutEvent(QFocusEvent(QEvent.FocusOut))
+    assert dlg._state.cls == "turtle_surface"
+    QTest.keyRelease(dlg, Qt.Key_X)
+    assert dlg._state.cls == "turtle_surface"
+
+
+def test_click_while_x_held_uses_swapped(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyPress(dlg, Qt.Key_X)
+    dlg._on_click(400, 400)
+    QTest.keyRelease(dlg, Qt.Key_X)
+    assert dlg.dots[-1].cls == "turtle_deep"
+
+
+def test_pick_while_x_held_is_permanent(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyPress(dlg, Qt.Key_X)
+    assert dlg._state.cls == "turtle_deep"
+    QTest.keyClick(dlg, Qt.Key_3)
+    QTest.keyRelease(dlg, Qt.Key_X)
+    assert dlg._state.cls == "dugong"
+    assert dlg.ref_cell.previous == "turtle_deep"
+
+
+def test_advance_while_x_held_restores(qapp, tmp_path):
+    _project(tmp_path, n=2)
+    dlg = _open(qapp, tmp_path)
+    QTest.keyPress(dlg, Qt.Key_X)
+    assert dlg._state.cls == "turtle_deep"
+    QTest.keyClick(dlg, Qt.Key_D)
+    assert dlg.status_label.text() == _status(2, 2, "turtle_surface")
+    assert dlg._state.cls == "turtle_surface"
+    QTest.keyRelease(dlg, Qt.Key_X)
+    assert dlg._state.cls == "turtle_surface"
+
+
+def test_ctrl_drag_pans_no_dot(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    view = dlg.view
+    p = QPoint(100, 80)
+    before = view._ox
+    QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, p)
+    QTest.mouseMove(view, p + QPoint(40, 0))
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, p + QPoint(40, 0))
+    assert view._ox == pytest.approx(before + 40)
+    assert dlg.dots == ()
+
+
+def test_ctrl_click_places_no_dot(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    view = dlg.view
+    p = QPoint(100, 80)
+    QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, p)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, p)
+    assert dlg.dots == ()
+
+
+def test_zoom_on_centres_point(qapp, tmp_path):
+    _project(tmp_path, n=1)
+    dlg = _open(qapp, tmp_path)
+    view = dlg.view
+    view.setFixedSize(600, 600)
+    qapp.processEvents()
+    assert (view.width(), view.height()) == (600, 600)
+    view.zoom_on(100, 200, 190)
+    got = view._widget_point(100, 200)
+    assert (got.x(), got.y()) == pytest.approx((300, 300), abs=0.5)
+    assert view._zoom == pytest.approx(600 / 190)
