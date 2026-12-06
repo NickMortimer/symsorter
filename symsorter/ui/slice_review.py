@@ -603,6 +603,21 @@ def _ask_settings(parent, roots: list, reviewer: Optional[str] = None) -> Option
 _OPEN: dict = {}  # resolved project dir -> its review dialog (one session per review.jsonl)
 
 
+def _old_blind_schema(project_dir: Path) -> Optional[str]:
+    """The schema string of a dot / adjudication folder from an older version, else None.
+    Without this such a folder falls through to the outline window's survey-root dialog."""
+    path = Path(project_dir) / "project.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    schema = data.get("schema") if isinstance(data, dict) else None
+    if isinstance(schema, str) and schema.startswith(
+            ("symsorter.dot_project/", "symsorter.adjudication_project/")):
+        return schema
+    return None
+
+
 def _is_dot_project(project_dir: Path) -> bool:
     path = Path(project_dir) / "project.json"
     if not path.is_file():
@@ -634,8 +649,8 @@ def _is_adjudication_project(project_dir: Path) -> bool:
 def open_slice_project_dialog(parent, project_dir: Optional[Path] = None,
                               survey_roots: Optional[List[Path]] = None) -> Optional[QDialog]:
     """Open the Slice review window, the dot review window when ``project.json``
-    is ``symsorter.dot_project/1``, or the adjudication window when it is
-    ``symsorter.adjudication_project/1``. ``survey_roots`` (e.g. from the command line)
+    is the current dot project schema, or the adjudication window for the current
+    adjudication schema. An older dot / adjudication schema is refused with a message. ``survey_roots`` (e.g. from the command line)
     replace the project's saved roots and are saved; on a first open they prefill the
     settings dialog."""
     if project_dir is None:
@@ -670,6 +685,14 @@ def open_slice_project_dialog(parent, project_dir: Optional[Path] = None,
         _OPEN[key] = dlg
         dlg.show()
         return dlg
+    old = _old_blind_schema(project_dir)
+    if old is not None:
+        QMessageBox.warning(
+            parent, "Cannot open slice project",
+            f"This folder was made by an older version ({old}). Blind folders are now "
+            "symsorter.dot_project/2 / symsorter.adjudication_project/2: pull a new copy "
+            "(SymSorter Review → Pull…) or ask for one.")
+        return None
     try:
         local = load_local(project_dir)
         fresh = local is None

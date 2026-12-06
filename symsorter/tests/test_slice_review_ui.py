@@ -602,3 +602,17 @@ def test_outline_viewer_canvas_space_hides_too(qapp):
     assert c.overlays_hidden
     QTest.keyRelease(c, Qt.Key_Space)
     assert not c.overlays_hidden
+
+
+def test_old_blind_folder_refused_not_outline(qapp, tmp_path, monkeypatch):
+    import json as _json
+    from PySide6.QtWidgets import QMessageBox
+    from symsorter.ui import slice_review
+    (tmp_path / "project.json").write_text(_json.dumps({"schema": "symsorter.dot_project/1"}))
+    seen = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: seen.append(a[2]))
+    asked = []
+    monkeypatch.setattr(slice_review, "_ask_settings", lambda *a, **k: asked.append(1))
+    assert slice_review.open_slice_project_dialog(None, tmp_path) is None
+    assert not asked
+    assert "older version" in seen[0] and "symsorter.dot_project/1" in seen[0]
