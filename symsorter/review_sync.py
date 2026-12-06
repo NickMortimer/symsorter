@@ -66,7 +66,15 @@ def _run(args: list[str]) -> subprocess.CompletedProcess:
 
 
 def _split_ssh(location: str) -> tuple[str, str]:
+    """``host:path``. A leading ``~/`` is dropped: remote paths are quoted, so ``~`` would not expand,
+    and ssh and scp already start in the remote home."""
+    if ":" not in location:
+        raise SyncError(f"SSH location must be host:path, got {location!r}")
     host, path = location.split(":", 1)
+    if path in ("~", "~/"):
+        path = "."
+    elif path.startswith("~/"):
+        path = path[2:]
     return host, path
 
 

@@ -570,3 +570,12 @@ def test_ssh_missing_binary(monkeypatch):
         review_sync.SyncError, match="ssh is not installed on this computer"
     ):
         review_sync.list_projects(review_sync.Source("ssh", "host:/remote"), RID)
+
+
+def test_split_ssh_drops_tilde_and_requires_colon():
+    import pytest
+    from symsorter import review_sync
+    assert review_sync._split_ssh("deep:~/proj/x") == ("deep", "proj/x")
+    assert review_sync._split_ssh("deep:proj/x") == ("deep", "proj/x")
+    with pytest.raises(review_sync.SyncError):
+        review_sync._split_ssh("no-colon")
