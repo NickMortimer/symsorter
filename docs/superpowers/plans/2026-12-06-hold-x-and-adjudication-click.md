@@ -117,8 +117,8 @@ the review window gets the same pattern as its existing hold-C, swapping brushes
 - Test: `symsorter/tests/test_review_window.py` (rewrite the latched-X tests near lines 1019–1127 and 1350)
 
 **Interfaces:**
-- `ReviewWindow.hold_swap(on: bool) -> None` — on: `b.swap()` of the two animal brushes, `_brush_changed()`;
-  off: swap back. Never calls `_activate` or `_strip().select`; `session.active_ref()` and tile order unchanged.
+- `ReviewWindow.hold_swap(on: bool) -> None` — sets `_x_held` (no change to the `Brush`
+  object) and calls `_brush_changed()`; `brush()` and the header show what `_effective()` gives. Never calls `_activate` or `_strip().select`; `session.active_ref()` and tile order unchanged.
   Rule (Nick): X chooses between the two animals: **held = the alternate animal, released = the default one.** This
   holds while hunting rejects too: held X stamps the alternate animal (`_brushes().previous`); release returns to
   what was in force before (the hunt, or the default animal). So `_effective()` = REJECT if `_reject_held`, else the
