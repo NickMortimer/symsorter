@@ -23,7 +23,7 @@ toggle means remembering to press X again; a momentary one can't be left in the 
 - Down: swap the two animal **brushes only**. The active reference and the sort do not change (no
   `_activate`, no re-rank) — Nick: "all it does is toggle the taxa class so no the sort does not change".
 - Up / focus-out: swap back. Same press/release/focus-out pattern as hold-C.
-- Held C (reject) wins over held X while both are down. While hunting rejects, holding X stamps the other animal
+- Held C (reject) wins over held X while both are down. While hunting rejects, holding X stamps the alternate animal
   brush; release returns to hunting.
 
 ## Not changed

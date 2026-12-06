@@ -119,10 +119,10 @@ the review window gets the same pattern as its existing hold-C, swapping brushes
 **Interfaces:**
 - `ReviewWindow.hold_swap(on: bool) -> None` — on: `b.swap()` of the two animal brushes, `_brush_changed()`;
   off: swap back. Never calls `_activate` or `_strip().select`; `session.active_ref()` and tile order unchanged.
-  While hunting rejects (a reject reference active, `_hunting()`), holding X does **not** swap: clicks stamp the
-  current animal brush (the one the hunt started from, as the old X did); release returns to the hunt. So
-  `_effective()` = REJECT if `_reject_held` or (`_hunting()` and not `_x_held`), else `_brushes().current`. Held C
-  wins over held X.
+  Rule (Nick): X chooses between the two animals: **held = the alternate animal, released = the default one.** This
+  holds while hunting rejects too: held X stamps the alternate animal (`_brushes().previous`); release returns to
+  what was in force before (the hunt, or the default animal). So `_effective()` = REJECT if `_reject_held`, else the
+  alternate animal if `_x_held`, else REJECT if `_hunting()`, else `_brushes().current`. Held C wins over held X.
 
 - [ ] **Step 1: Failing tests:**
   - `test_hold_x_swaps_brush_only`: two animal brushes set; press X → current brush is the other animal, `session.active_ref().id` and the displayed tile order unchanged; release → original brush.
@@ -131,7 +131,7 @@ the review window gets the same pattern as its existing hold-C, swapping brushes
   - `test_hold_x_focus_out_reverts`.
   - `test_hold_x_autorepeat_ignored`.
   - `test_hold_x_and_c_reject_wins`: press C and X, click → reject.
-  - `test_hold_x_while_hunting`: in a reject hunt, press X, click → the current animal brush (no swap); release → clicks mark reject again.
+  - `test_hold_x_while_hunting`: in a reject hunt, press X, click → the alternate animal (`_brushes().previous`); release → clicks mark reject again.
 - [ ] **Step 2:** `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest symsorter/tests/test_review_window.py -q` → new tests FAIL.
 - [ ] **Step 3: Implement** as in Interfaces; delete `swap_brush` and update its callers and docstrings. Update the key help text in the window (if X is listed) to "X (hold): other animal".
 - [ ] **Step 4:** full suite passes.
