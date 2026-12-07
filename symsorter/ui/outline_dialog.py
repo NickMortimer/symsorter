@@ -49,6 +49,7 @@ from symsorter.outline.edit_geom import (
     zoom_at_pointer,
 )
 from symsorter.outline.export_labelme import (
+    OUTLINE_LABELS,
     extract_polygons,
     extract_rectangles,
     is_polygon_locked,
@@ -1312,7 +1313,7 @@ class OutlineViewerDialog(QDialog):
     def refresh(self) -> None:
         thumb_path, display_name = self._current_paths()
         data = load_labelme_json(labelme_path_for_thumb(thumb_path))
-        self._polygons = extract_polygons(data)
+        self._polygons = extract_polygons(data, labels=OUTLINE_LABELS)
         self._loaded_points = [list(p.get("points") or []) for p in self._polygons]
         self._selected = len(self._polygons) - 1 if self._polygons else None
         self._dirty = False
@@ -1646,7 +1647,7 @@ class OutlineViewerDialog(QDialog):
             flags.setdefault("draft", True)
             polys.append(
                 {
-                    "label": "turtle",
+                    "label": poly.get("label") or "turtle",
                     "points": poly["points"],
                     "flags": flags,
                     "shape_type": "polygon",
@@ -1658,11 +1659,12 @@ class OutlineViewerDialog(QDialog):
             image_path=thumb_path.name,
             image_height=self._img_h,
             image_width=self._img_w,
+            labels=OUTLINE_LABELS,
         )
         self._dirty = False
         self._update_title()
         self.status_label.setText(
-            f"Saved {len(polys)} turtle polygon(s) → {thumb_path.with_suffix('.json').name}"
+            f"Saved {len(polys)} outline polygon(s) → {thumb_path.with_suffix('.json').name}"
         )
         parent = self.parent()
         if parent is not None and hasattr(parent, "refresh_outline_icon"):

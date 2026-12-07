@@ -9,6 +9,7 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
 
 from symsorter.outline.export_labelme import (
+    OUTLINE_LABELS,
     extract_polygons,
     labelme_path_for_thumb,
     load_labelme_json,
@@ -19,7 +20,7 @@ def load_polygons_for_thumb(thumb_path: str | Path) -> list[dict[str, Any]]:
     """Load polygon shapes from the sibling LabelMe JSON, if present."""
     path = Path(thumb_path)
     data = load_labelme_json(labelme_path_for_thumb(path))
-    return extract_polygons(data)
+    return extract_polygons(data, labels=OUTLINE_LABELS)
 
 
 def draw_polygons_on_pixmap(

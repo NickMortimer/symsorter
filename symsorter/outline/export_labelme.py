@@ -10,6 +10,21 @@ from pathlib import Path
 from typing import Any
 
 
+# Polygons the outline editor, grid overlay, and Shift+W sort treat as work.
+OUTLINE_LABELS: frozenset[str] = frozenset(
+    {
+        "turtle",
+        "turtle_deep",
+        "turtle_surface",
+        "human",
+        "ray",
+        "dugong",
+        "shark",
+        "fish_school",
+    }
+)
+
+
 def labelme_path_for_thumb(thumb_path: Path) -> Path:
     """Sibling LabelMe JSON path for a thumb (``foo.jpg`` → ``foo.json``)."""
     return Path(thumb_path).with_suffix(".json")
@@ -109,12 +124,17 @@ def upsert_turtle_boxes(
 
 
 def extract_polygons(
-    data: dict[str, Any] | None, *, label: str | None = "turtle"
+    data: dict[str, Any] | None,
+    *,
+    label: str | None = "turtle",
+    labels: frozenset[str] | set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Return polygon shapes from a LabelMe document (points normalized to list).
 
     If ``label`` is set, only polygons with that label are returned. Pass
-    ``label=None`` to keep every polygon shape.
+    ``label=None`` to keep every polygon shape. ``labels``, when given,
+    overrides ``label`` and keeps polygons in that set. The default remains
+    a single ``turtle`` label.
     """
     if not data:
         return []
@@ -129,7 +149,10 @@ def extract_polygons(
         if shape_type is not None and shape_type != "polygon":
             continue
         shape_label = shape.get("label") or "turtle"
-        if label is not None and shape_label != label:
+        if labels is not None:
+            if shape_label not in labels:
+                continue
+        elif label is not None and shape_label != label:
             continue
         points = shape.get("points")
         if not isinstance(points, list) or len(points) < 3:
@@ -195,14 +218,20 @@ def set_polygon_locked(poly: dict[str, Any], locked: bool = True) -> dict[str, A
     return poly
 
 
-def outline_work_status(path: Path, *, label: str = "turtle") -> str:
+def outline_work_status(path: Path, *, label: str | None = None) -> str:
     """``empty`` | ``needs_work`` | ``done`` for a thumb's sibling LabelMe JSON.
 
-    - ``empty``: no turtle polygons (needs work)
-    - ``needs_work``: at least one unlocked turtle polygon
-    - ``done``: ≥1 turtle polygon and all are locked
+    By default every label in ``OUTLINE_LABELS`` counts. Pass ``label`` to
+    restrict the check to one label (the historical turtle-only call).
+
+    - ``empty``: no matching polygons (needs work)
+    - ``needs_work``: at least one unlocked matching polygon
+    - ``done``: ≥1 matching polygon and all are locked
     """
-    polys = extract_polygons(load_labelme_json(path), label=label)
+    if label is None:
+        polys = extract_polygons(load_labelme_json(path), labels=OUTLINE_LABELS)
+    else:
+        polys = extract_polygons(load_labelme_json(path), label=label)
     if not polys:
         return "empty"
     if all(is_polygon_locked(p) for p in polys):
@@ -211,7 +240,7 @@ def outline_work_status(path: Path, *, label: str = "turtle") -> str:
 
 
 def thumb_needs_outline_work(thumb_path: Path) -> bool:
-    """True when the thumb has no outline or any unlocked turtle polygon."""
+    """True when the thumb has no outline polygon or any unlocked one."""
     status = outline_work_status(labelme_path_for_thumb(thumb_path))
     return status != "done"
 
@@ -464,8 +493,14 @@ def set_turtle_polygons(
     image_height: int,
     image_width: int,
     label: str = "turtle",
+    labels: frozenset[str] | set[str] | None = None,
 ) -> dict[str, Any]:
-    """Replace all turtle polygons with ``polygons``; keep other shapes."""
+    """Replace matching polygons with ``polygons``; keep other shapes.
+
+    Default replaces only ``label`` (``turtle``). Pass ``labels`` to replace
+    every polygon whose label is in that set, keeping each written polygon's
+    own label.
+    """
     existing = load_labelme_json(path) or _blank_doc(
         image_path=image_path, image_height=image_height, image_width=image_width
     )
@@ -473,7 +508,10 @@ def set_turtle_polygons(
     for shape in existing.get("shapes") or []:
         if not isinstance(shape, dict):
             continue
-        if shape.get("shape_type") == "polygon" and (shape.get("label") or "") == label:
+        shape_label = shape.get("label") or ""
+        if shape.get("shape_type") == "polygon" and (
+            shape_label in labels if labels is not None else shape_label == label
+        ):
             continue
         kept.append(shape)
     for poly in polygons:
