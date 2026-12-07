@@ -592,7 +592,7 @@ class OutlineCanvas(QWidget):
                     self.update()
                     return
 
-        # Select another polygon
+        # Select another polygon, then drag it on this same press when it is unlocked.
         hit = hit_polygon_index(self._polygons, ix, iy)
         if hit is not None and hit != self._selected:
             self._selected = hit
@@ -600,7 +600,17 @@ class OutlineCanvas(QWidget):
             lock_note = " (locked)" if is_polygon_locked(self._polygons[hit]) else ""
             self.statusMessage.emit(f"Selected polygon #{hit + 1}{lock_note}")
             self.update()
-            return
+            pts = self._selected_points()
+            locked = self._selected_is_locked()
+            if locked or self.mode != "edit":
+                return
+            if pts is not None:
+                vi = nearest_vertex(
+                    pts, ix, iy, max_dist=self._hit_radius_img(VERTEX_HIT_PX)
+                )
+                if vi is not None:
+                    self._drag_vertex = vi
+                    return
 
         if locked and pts is not None:
             self.statusMessage.emit("Polygon is locked — press K to unlock before editing.")

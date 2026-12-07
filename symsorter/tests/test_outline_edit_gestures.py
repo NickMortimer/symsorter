@@ -159,6 +159,33 @@ def test_edit_drag_inside_polygon_translates_every_point(tmp_path: Path) -> None
     assert canvas._polygons[0]["label"] == "human"
 
 
+def test_press_inside_unselected_unlocked_polygon_starts_translate(tmp_path: Path) -> None:
+    selected_pts = [[10.0, 10.0], [40.0, 10.0], [40.0, 40.0], [10.0, 40.0]]
+    other = [[90.0, 90.0], [160.0, 90.0], [160.0, 160.0], [90.0, 160.0]]
+    canvas = _canvas(
+        tmp_path,
+        [_poly("turtle", points=selected_pts), _poly("human", points=other)],
+        selected=0,
+    )
+    before_other = [list(p) for p in canvas._polygons[1]["points"]]
+    before_selected = [list(p) for p in canvas._polygons[0]["points"]]
+    canvas._edit_press(120.0, 120.0)
+    assert canvas._selected == 1
+    assert canvas._drag_vertex is None
+    assert canvas._poly_drag_base is not None
+    canvas.mouseMoveEvent(
+        _mouse(QEvent.MouseMove, _widget(canvas, 130.0, 128.0), Qt.NoButton, Qt.LeftButton)
+    )
+    moved = canvas._polygons[1]["points"]
+    assert _shape_deltas(moved) == _shape_deltas(before_other)
+    assert canvas._polygons[0]["points"] == before_selected
+    dx = moved[0][0] - before_other[0][0]
+    dy = moved[0][1] - before_other[0][1]
+    assert abs(dx - 10.0) < 1.0
+    assert abs(dy - 8.0) < 1.0
+    assert canvas._polygons[1]["label"] == "human"
+
+
 def test_locked_polygon_is_not_translated(tmp_path: Path) -> None:
     canvas = _canvas(
         tmp_path,
