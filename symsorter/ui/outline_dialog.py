@@ -46,6 +46,7 @@ from symsorter.outline.edit_geom import (
     next_index,
     point_in_poly,
     remove_vertex,
+    translate_polygon_points,
     zoom_at_pointer,
 )
 from symsorter.outline.export_labelme import (
@@ -144,8 +145,11 @@ class OutlineCanvas(QWidget):
 
         # Interaction state
         self._drag_vertex: int | None = None
-        self._box_origin: QPoint | None = None
-        self._box_current: QPoint | None = None
+        self._poly_drag_base: list[list[float]] | None = None
+        self._poly_drag_origin: tuple[float, float] | None = None
+        self._mode_before_rect: str = "edit"
+        self._box_origin: QPoint | QPointF | None = None
+        self._box_current: QPoint | QPointF | None = None
         self._lasso: list[tuple[float, float]] = []
         self._drawing_lasso = False  # freehand drag in progress
         self._lasso_press_widget: QPoint | None = None
@@ -167,6 +171,7 @@ class OutlineCanvas(QWidget):
             "eraser": Qt.CrossCursor,
             "point": Qt.CrossCursor,
             "box": Qt.CrossCursor,
+            "replace_rect": Qt.CrossCursor,
             "delete": Qt.PointingHandCursor,
             "view": Qt.OpenHandCursor,
         }
@@ -292,8 +297,16 @@ class OutlineCanvas(QWidget):
         self._polygons[self._selected]["points"] = pts
         self.polygonsChanged.emit()
 
+    def start_rectangle_replace(self) -> None:
+        """Arm Shift+B: the next drag replaces the selected polygon with that rectangle."""
+        if self.mode != "replace_rect":
+            self._mode_before_rect = self.mode
+        self.set_mode("replace_rect")
+
     def _cancel_transient(self) -> None:
         self._drag_vertex = None
+        self._poly_drag_base = None
+        self._poly_drag_origin = None
         self._box_origin = None
         self._box_current = None
         self._clear_lasso_state()
@@ -491,6 +504,12 @@ class OutlineCanvas(QWidget):
             self.update()
             return
 
+        if self.mode == "replace_rect":
+            self._box_origin = QPointF(event.position())
+            self._box_current = QPointF(event.position())
+            self.update()
+            return
+
         if self.mode == "delete":
             hit = hit_polygon_index(self._polygons, ix, iy)
             if hit is not None:
@@ -587,6 +606,16 @@ class OutlineCanvas(QWidget):
             self.statusMessage.emit("Polygon is locked — press K to unlock before editing.")
             return
 
+        if (
+            self.mode == "edit"
+            and pts is not None
+            and len(pts) >= 3
+            and point_in_poly(ix, iy, pts)
+        ):
+            self._poly_drag_origin = (ix, iy)
+            self._poly_drag_base = [list(p) for p in pts]
+            return
+
         if self.mode == "add_point" and pts is not None and len(pts) >= 2:
             edge = nearest_edge(pts, ix, iy, max_dist=1e9)
             if edge is not None:
@@ -644,8 +673,8 @@ class OutlineCanvas(QWidget):
             self.update()
             return
 
-        if self.mode == "box" and self._box_origin is not None:
-            self._box_current = pos
+        if self.mode in {"box", "replace_rect"} and self._box_origin is not None:
+            self._box_current = event.position() if self.mode == "replace_rect" else pos
             self.update()
             return
 
@@ -685,6 +714,15 @@ class OutlineCanvas(QWidget):
                 self.update()
             return
 
+        if self._poly_drag_base is not None and self._poly_drag_origin is not None and self.mode == "edit":
+            ix, iy = self._widget_to_img(event.position())
+            ox, oy = self._poly_drag_origin
+            self._set_selected_points(
+                translate_polygon_points(self._poly_drag_base, ix - ox, iy - oy)
+            )
+            self.update()
+            return
+
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
@@ -706,18 +744,30 @@ class OutlineCanvas(QWidget):
             self.statusMessage.emit("Moved vertex. Save when done.")
             return
 
+        if self._poly_drag_base is not None:
+            self._poly_drag_base = None
+            self._poly_drag_origin = None
+            self.statusMessage.emit("Moved polygon. Save when done.")
+            return
+
         if self._erasing:
             self._erasing = False
             return
 
-        if self.mode == "box" and self._box_origin is not None:
+        if self.mode in {"box", "replace_rect"} and self._box_origin is not None:
             p0 = self._widget_to_img(self._box_origin)
             p1 = self._widget_to_img(self._box_current or self._box_origin)
+            replacing = self.mode == "replace_rect"
             self._box_origin = None
             self._box_current = None
             self.update()
             x1, y1 = min(p0[0], p1[0]), min(p0[1], p1[1])
             x2, y2 = max(p0[0], p1[0]), max(p0[1], p1[1])
+            if replacing:
+                if (x2 - x1) >= 2 and (y2 - y1) >= 2:
+                    self._replace_selected_with_rect(x1, y1, x2, y2)
+                self.set_mode(self._mode_before_rect or "edit")
+                return
             if (x2 - x1) >= 2 and (y2 - y1) >= 2:
                 self.boxSeeded.emit(x1, y1, x2, y2)
             return
@@ -772,6 +822,22 @@ class OutlineCanvas(QWidget):
             return
 
         super().mouseReleaseEvent(event)
+
+    def _replace_selected_with_rect(self, x1: float, y1: float, x2: float, y2: float) -> None:
+        """Replace the selected polygon's points with an axis-aligned rectangle. Label stays."""
+        if self._selected is None or not self._polygons:
+            self.statusMessage.emit("Select a polygon, then Shift+B and drag a rectangle.")
+            return
+        if self._selected_is_locked():
+            self.statusMessage.emit("Polygon is locked — press K to unlock before editing.")
+            return
+        label = self._polygons[self._selected].get("label") or "turtle"
+        x1, y1, x2, y2 = (round(float(v), 4) for v in (x1, y1, x2, y2))
+        self._set_selected_points([[x1, y1], [x2, y1], [x2, y2], [x1, y2]])
+        self.statusMessage.emit(
+            f"Replaced polygon #{self._selected + 1} ({label}) with a rectangle. Save when done."
+        )
+        self.update()
 
     def _finish_click_lasso(self) -> bool:
         """Commit the multi-click lasso if it has ≥3 points. Returns True if handled."""
@@ -1105,7 +1171,8 @@ class OutlineViewerDialog(QDialog):
         self._bind_shortcut("L", lambda: self._select_tool(self.radio_lasso))
         self._bind_shortcut("R", lambda: self._select_tool(self.radio_eraser))
         self._bind_shortcut("P", lambda: self._select_tool(self.radio_point))
-        self._bind_shortcut("B", lambda: self._select_tool(self.radio_box))
+        self._bind_shortcut("B", self._shortcut_box)
+        self._bind_shortcut("Shift+B", self.begin_rectangle_replace)
         self._bind_shortcut("D", lambda: self._select_tool(self.radio_delete))
         self._bind_shortcut("H", lambda: self._select_tool(self.radio_view))
         # Lock / nav / save
@@ -1136,6 +1203,26 @@ class OutlineViewerDialog(QDialog):
             return
         self.accept()
 
+    def _shortcut_box(self) -> None:
+        """B runs SAM box. Shift+B is rectangle replace (Qt may also match B)."""
+        from PySide6.QtWidgets import QApplication
+
+        if QApplication.keyboardModifiers() & Qt.ShiftModifier:
+            self.begin_rectangle_replace()
+            return
+        self._select_tool(self.radio_box)
+
+    def begin_rectangle_replace(self) -> None:
+        """Shift+B: drag an axis-aligned rectangle that replaces the selected polygon."""
+        if self._survey_blocked:
+            return
+        self.canvas.start_rectangle_replace()
+        if self.entries:
+            self.status_label.setText(
+                "Drag a rectangle to replace the selected polygon (label kept). "
+                "B still runs SAM."
+            )
+
     def _select_tool(self, radio: QRadioButton) -> None:
         radio.setChecked(True)
         self._on_mode_changed()
@@ -1148,8 +1235,9 @@ class OutlineViewerDialog(QDialog):
         tips = {
             self.radio_edit: (
                 "edit",
-                "Click vertex to drag · click edge to insert (+drag) · "
-                "double-click vertex to delete · fill off for clarity · "
+                "Click vertex to drag · drag inside a polygon to move it · "
+                "click edge to insert (+drag) · double-click vertex to delete · "
+                "Shift+B drag replaces the shape with a rectangle · "
                 "Alt/right-drag pan · wheel zoom",
             ),
             self.radio_add: (

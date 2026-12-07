@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QRubberBand
 from symsorter.outline.backends import load_sam_model, sam_polygon
 from symsorter.outline.edit_geom import map_icon_local_to_image
 from symsorter.outline.export_labelme import (
+    OUTLINE_LABELS,
     add_turtle_polygon,
     delete_all_turtle_polygons,
     delete_turtle_polygon_at,
@@ -19,6 +20,8 @@ from symsorter.outline.export_labelme import (
     is_polygon_locked,
     labelme_path_for_thumb,
     load_labelme_json,
+    set_polygon_locked,
+    set_turtle_polygons,
 )
 from symsorter.outline.filename import parse_thumb_filename
 
@@ -34,6 +37,7 @@ class GridOutlinePromptFilter(QObject):
         self._press_pos: QPoint | None = None
         self._rubber: QRubberBand | None = None
         self._sam = None
+        self._k_held = False
 
     def set_mode(self, mode: str) -> None:
         mode = (mode or "off").lower()
@@ -239,10 +243,70 @@ class GridOutlinePromptFilter(QObject):
                 f"Cleared {n} turtle polygon(s) on {thumb.name}", 3000
             )
 
+    def _set_thumb_outlines_locked(self, thumb_path: Path, locked: bool) -> int:
+        """Lock or unlock every outline polygon on ``thumb_path`` and save."""
+        json_path = labelme_path_for_thumb(thumb_path)
+        data = load_labelme_json(json_path)
+        polys = extract_polygons(data, labels=OUTLINE_LABELS)
+        if not polys:
+            if hasattr(self.browser, "statusBar") and self.browser.statusBar():
+                self.browser.statusBar().showMessage("No outline polygons to lock", 2500)
+            return 0
+        for poly in polys:
+            set_polygon_locked(poly, locked)
+        height = int((data or {}).get("imageHeight") or 0)
+        width = int((data or {}).get("imageWidth") or 0)
+        if height <= 0 or width <= 0:
+            from PySide6.QtGui import QPixmap
+
+            pix = QPixmap(str(thumb_path))
+            height = height or pix.height() or 224
+            width = width or pix.width() or 224
+        set_turtle_polygons(
+            json_path,
+            polys,
+            image_path=thumb_path.name,
+            image_height=height,
+            image_width=width,
+            labels=OUTLINE_LABELS,
+        )
+        if hasattr(self.browser, "refresh_outline_icon"):
+            self.browser.refresh_outline_icon(thumb_path.name)
+        verb = "Locked" if locked else "Unlocked"
+        if hasattr(self.browser, "statusBar") and self.browser.statusBar():
+            self.browser.statusBar().showMessage(
+                f"{verb} {len(polys)} outline polygon(s) on {thumb_path.name}",
+                3000,
+            )
+        return len(polys)
+
+    def _hold_k_click(self, view, event) -> bool:
+        """Lock (K) or unlock (Shift+K) every outline on the clicked cell."""
+        pos = event.position().toPoint()
+        index = view.indexAt(pos)
+        if not index.isValid():
+            return False
+        thumb = self._thumb_path_for_index(index)
+        if thumb is None or not thumb.exists():
+            return False
+        view.setCurrentIndex(index)
+        locked = not bool(event.modifiers() & Qt.ShiftModifier)
+        self._set_thumb_outlines_locked(thumb, locked)
+        return True
+
     def eventFilter(self, obj, event):  # noqa: N802
         view = getattr(self.browser, "view", None)
         if view is None:
             return False
+
+        # K is not a Qt modifier. Track it so a click can lock while mode is off.
+        # Do not consume the key — there is no shortcut that fires on K alone.
+        if event.type() in (QEvent.KeyPress, QEvent.KeyRelease) and event.key() == Qt.Key_K:
+            if not event.isAutoRepeat():
+                self._k_held = event.type() == QEvent.KeyPress
+            return False
+        if event.type() == QEvent.FocusOut:
+            self._k_held = False
 
         # Keyboard delete on the view (selected thumb) — only when outlines exist
         if obj is view and event.type() == QEvent.KeyPress:
@@ -264,6 +328,15 @@ class GridOutlinePromptFilter(QObject):
                     else:
                         self.delete_last_on_selected()
                     return True
+
+        # Hold-K click locks even when outline-prompt mode is off.
+        if (
+            self._k_held
+            and obj is view.viewport()
+            and event.type() == QEvent.MouseButtonPress
+            and event.button() == Qt.LeftButton
+        ):
+            return self._hold_k_click(view, event)
 
         if self.mode == "off":
             return False

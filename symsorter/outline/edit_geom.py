@@ -68,6 +68,17 @@ def map_icon_local_to_image(
     return ix, iy
 
 
+def translate_polygon_points(
+    pts: list[list[float]],
+    dx: float,
+    dy: float,
+) -> list[list[float]]:
+    """Move every vertex by the same delta, leaving the shape unchanged."""
+    dx = float(dx)
+    dy = float(dy)
+    return [[float(p[0]) + dx, float(p[1]) + dy] for p in pts]
+
+
 def point_in_poly(x: float, y: float, pts: list[list[float]]) -> bool:
     """Ray-cast point-in-polygon."""
     inside = False
