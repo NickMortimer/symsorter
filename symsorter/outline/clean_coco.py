@@ -89,13 +89,6 @@ def _bbox_and_area(points: list[list[float]]) -> tuple[list[float], float]:
     return [x, y, width, height], width * height
 
 
-def _segmentation(points: list[list[float]]) -> list[list[float]]:
-    flat: list[float] = []
-    for x, y in points:
-        flat.extend((x, y))
-    return [flat]
-
-
 def _category_name(
     poly: dict[str, Any], entry: dict[str, Any], known: dict[str, int]
 ) -> str | None:
@@ -152,7 +145,6 @@ def _annotations(
                     "bbox": bbox,
                     "area": area,
                     "iscrowd": 0,
-                    "segmentation": _segmentation(points),
                 }
             )
             next_id += 1

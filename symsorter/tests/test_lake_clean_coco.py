@@ -96,6 +96,7 @@ def test_locked_polygon_is_exported_and_unlocked_is_not(tmp_path: Path):
     assert ann["image_id"] == 1
     assert ann["category_id"] == CATEGORIES.index("human") + 1
     assert ann["iscrowd"] == 0
+    assert "segmentation" not in ann
     annotated = {ann["image_id"] for ann in coco["annotations"]}
     assert 2 not in annotated
     assert 3 not in annotated
@@ -131,7 +132,7 @@ def test_thumb_box_plus_crop_origin_is_full_frame_bbox(tmp_path: Path):
     assert ann["area"] == 600.0
     assert ann["iscrowd"] == 0
     assert ann["image_id"] == 7
-    assert ann["segmentation"] == [[110.0, 220.0, 130.0, 220.0, 130.0, 250.0, 110.0, 250.0]]
+    assert "segmentation" not in ann
 
 
 def test_survey_frames_are_jpg_and_plots_are_not_images(tmp_path: Path):
