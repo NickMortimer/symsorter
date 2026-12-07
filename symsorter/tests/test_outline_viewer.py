@@ -185,7 +185,7 @@ def test_edit_click_edge_inserts_and_arms_drag(tmp_path: Path) -> None:
     polys = [
         {
             "label": "turtle",
-            "points": [[40.0, 40.0], [180.0, 40.0], [180.0, 180.0], [40.0, 180.0]],
+            "points": [[40.0, 40.0], [180.0, 40.0], [180.0, 180.0], [100.0, 200.0], [40.0, 180.0]],
             "flags": {},
         }
     ]
@@ -197,10 +197,10 @@ def test_edit_click_edge_inserts_and_arms_drag(tmp_path: Path) -> None:
         image_height=224,
         refit=True,
     )
-    assert len(canvas._polygons[0]["points"]) == 4
-    # Midpoint of top edge
-    canvas._edit_press(110.0, 40.0)
     assert len(canvas._polygons[0]["points"]) == 5
+    # Midpoint of top edge of a polygon, not a box
+    canvas._edit_press(110.0, 40.0)
+    assert len(canvas._polygons[0]["points"]) == 6
     assert canvas._drag_vertex == 1
     assert abs(canvas._polygons[0]["points"][1][0] - 110.0) < 2.0
 

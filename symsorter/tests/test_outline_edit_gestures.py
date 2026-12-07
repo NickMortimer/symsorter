@@ -200,19 +200,50 @@ def test_locked_polygon_is_not_translated(tmp_path: Path) -> None:
     assert canvas._polygons[0]["points"] == before
 
 
-def test_vertex_drag_moves_only_that_vertex(tmp_path: Path) -> None:
+def test_corner_drag_resizes_a_box(tmp_path: Path) -> None:
     canvas = _canvas(tmp_path, [_poly("turtle")])
     canvas._edit_press(40.0, 40.0)
     assert canvas._drag_vertex == 0
-    assert canvas._poly_drag_base is None
+    assert canvas._box_anchor == [180.0, 180.0]
+    canvas.mouseMoveEvent(
+        _mouse(QEvent.MouseMove, _widget(canvas, 55.0, 48.0), Qt.NoButton, Qt.LeftButton)
+    )
+    pts = canvas._polygons[0]["points"]
+    assert len(pts) == 4
+    assert abs(pts[0][0] - 55.0) < 1.5 and abs(pts[0][1] - 48.0) < 1.5
+    assert abs(pts[1][0] - 180.0) < 1.5 and abs(pts[1][1] - pts[0][1]) < 0.1
+    assert abs(pts[2][0] - 180.0) < 1.5 and abs(pts[2][1] - 180.0) < 1.5
+    assert abs(pts[3][0] - pts[0][0]) < 0.1 and abs(pts[3][1] - 180.0) < 1.5
+
+
+def test_edge_drag_resizes_one_side_of_a_box(tmp_path: Path) -> None:
+    canvas = _canvas(tmp_path, [_poly("turtle")])
+    canvas._edit_press(110.0, 40.0)
+    assert len(canvas._polygons[0]["points"]) == 4
+    assert canvas._box_edge is not None
+    assert canvas._drag_vertex is None
+    canvas.mouseMoveEvent(
+        _mouse(QEvent.MouseMove, _widget(canvas, 110.0, 70.0), Qt.NoButton, Qt.LeftButton)
+    )
+    pts = canvas._polygons[0]["points"]
+    assert len(pts) == 4
+    assert abs(pts[0][1] - 70.0) < 1.5
+    assert abs(pts[2][1] - 180.0) < 1.5
+    assert abs(pts[1][0] - 180.0) < 1.5 and abs(pts[0][0] - 40.0) < 1.5
+
+
+def test_vertex_drag_moves_only_that_vertex_on_a_polygon(tmp_path: Path) -> None:
+    pentagon = [[40.0, 40.0], [120.0, 20.0], [180.0, 80.0], [150.0, 180.0], [30.0, 140.0]]
+    canvas = _canvas(tmp_path, [_poly("turtle", points=pentagon)])
+    canvas._edit_press(40.0, 40.0)
+    assert canvas._drag_vertex == 0
+    assert canvas._box_anchor is None
     canvas.mouseMoveEvent(
         _mouse(QEvent.MouseMove, _widget(canvas, 55.0, 48.0), Qt.NoButton, Qt.LeftButton)
     )
     pts = canvas._polygons[0]["points"]
     assert abs(pts[0][0] - 55.0) < 1.0 and abs(pts[0][1] - 48.0) < 1.0
-    assert pts[1] == [180.0, 40.0]
-    assert pts[2] == [180.0, 180.0]
-    assert pts[3] == [40.0, 180.0]
+    assert pts[1:] == pentagon[1:]
 
 
 def test_hold_k_click_locks_every_outline_when_mode_off(tmp_path: Path) -> None:

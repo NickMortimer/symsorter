@@ -79,6 +79,70 @@ def translate_polygon_points(
     return [[float(p[0]) + dx, float(p[1]) + dy] for p in pts]
 
 
+def _axis_groups(values: list[float], tol: float) -> list[float]:
+    groups: list[float] = []
+    for value in sorted(float(v) for v in values):
+        if not groups or abs(value - groups[-1]) > tol:
+            groups.append(value)
+    return groups
+
+
+def is_axis_aligned_box(pts: list[list[float]], tol: float = 0.5) -> bool:
+    """True when four corners share two x values and two y values."""
+    if len(pts) != 4:
+        return False
+    xs = _axis_groups([p[0] for p in pts], tol)
+    ys = _axis_groups([p[1] for p in pts], tol)
+    return len(xs) == 2 and len(ys) == 2 and abs(xs[1] - xs[0]) > tol and abs(ys[1] - ys[0]) > tol
+
+
+def box_from_corners(ax: float, ay: float, bx: float, by: float) -> list[list[float]]:
+    """Axis-aligned box from two opposite corners, TL TR BR BL."""
+    x0, x1 = sorted((float(ax), float(bx)))
+    y0, y1 = sorted((float(ay), float(by)))
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+
+def opposite_box_corner(pts: list[list[float]], index: int, tol: float = 0.5) -> list[float] | None:
+    """The corner that differs in both x and y from ``pts[index]``."""
+    if not is_axis_aligned_box(pts, tol) or not 0 <= index < len(pts):
+        return None
+    x, y = float(pts[index][0]), float(pts[index][1])
+    for j, point in enumerate(pts):
+        if j != index and abs(float(point[0]) - x) > tol and abs(float(point[1]) - y) > tol:
+            return [float(point[0]), float(point[1])]
+    return None
+
+
+def box_edge_constraint(
+    pts: list[list[float]], edge_index: int, tol: float = 0.5
+) -> tuple[str, float, float, float] | None:
+    """Fixed side of a box, captured before a drag so the side cannot swap."""
+    if not is_axis_aligned_box(pts, tol):
+        return None
+    a = pts[edge_index % 4]
+    b = pts[(edge_index + 1) % 4]
+    xs = _axis_groups([p[0] for p in pts], tol)
+    ys = _axis_groups([p[1] for p in pts], tol)
+    if abs(float(a[1]) - float(b[1])) <= tol:
+        fixed_y = ys[1] if abs(float(a[1]) - ys[0]) <= tol else ys[0]
+        return ("y", fixed_y, xs[0], xs[1])
+    if abs(float(a[0]) - float(b[0])) <= tol:
+        fixed_x = xs[1] if abs(float(a[0]) - xs[0]) <= tol else xs[0]
+        return ("x", fixed_x, ys[0], ys[1])
+    return None
+
+
+def apply_box_edge(
+    constraint: tuple[str, float, float, float], x: float, y: float
+) -> list[list[float]]:
+    """Resize the free side of a constraint from ``box_edge_constraint``."""
+    kind, fixed, lo, hi = constraint
+    if kind == "y":
+        return box_from_corners(lo, fixed, hi, y)
+    return box_from_corners(fixed, lo, x, hi)
+
+
 def point_in_poly(x: float, y: float, pts: list[list[float]]) -> bool:
     """Ray-cast point-in-polygon."""
     inside = False

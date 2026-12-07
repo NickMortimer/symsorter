@@ -36,14 +36,19 @@ if TYPE_CHECKING:
 from symsorter.outline.backends import DEFAULT_THUMB_SIZE, load_sam_model, sam_polygon
 from symsorter.outline.edit_geom import (
     append_lasso_click,
+    apply_box_edge,
+    box_edge_constraint,
+    box_from_corners,
     delete_points_inside,
     erase_points_near,
     fit_view,
     hit_polygon_index,
     insert_vertex,
+    is_axis_aligned_box,
     nearest_edge,
     nearest_vertex,
     next_index,
+    opposite_box_corner,
     point_in_poly,
     remove_vertex,
     translate_polygon_points,
@@ -145,6 +150,8 @@ class OutlineCanvas(QWidget):
 
         # Interaction state
         self._drag_vertex: int | None = None
+        self._box_anchor: list[float] | None = None
+        self._box_edge: tuple[str, float, float, float] | None = None
         self._poly_drag_base: list[list[float]] | None = None
         self._poly_drag_origin: tuple[float, float] | None = None
         self._mode_before_rect: str = "edit"
@@ -305,6 +312,8 @@ class OutlineCanvas(QWidget):
 
     def _cancel_transient(self) -> None:
         self._drag_vertex = None
+        self._box_anchor = None
+        self._box_edge = None
         self._poly_drag_base = None
         self._poly_drag_origin = None
         self._box_origin = None
@@ -568,10 +577,23 @@ class OutlineCanvas(QWidget):
                 pts, ix, iy, max_dist=self._hit_radius_img(VERTEX_HIT_PX)
             )
             if vi is not None and self.mode == "edit":
-                self._drag_vertex = vi
+                self._begin_vertex_drag(pts, vi)
                 return
-            # Insert on edge
-            if self.mode in {"edit", "add_point"}:
+            # A box keeps four corners: drag a side to resize, never insert a point.
+            if self.mode == "edit" and is_axis_aligned_box(pts):
+                edge = nearest_edge(
+                    pts, ix, iy, max_dist=self._hit_radius_img(EDGE_HIT_PX)
+                )
+                if edge is not None:
+                    self._box_edge = box_edge_constraint(pts, edge[0])
+                    self._box_anchor = None
+                    self._drag_vertex = None
+                    return
+            if self.mode == "add_point" and is_axis_aligned_box(pts):
+                self.statusMessage.emit("A box keeps four corners.")
+                return
+            # Insert on edge. A box stays four corners.
+            if self.mode in {"edit", "add_point"} and not is_axis_aligned_box(pts):
                 edge = nearest_edge(
                     pts, ix, iy, max_dist=self._hit_radius_img(EDGE_HIT_PX)
                 )
@@ -609,7 +631,7 @@ class OutlineCanvas(QWidget):
                     pts, ix, iy, max_dist=self._hit_radius_img(VERTEX_HIT_PX)
                 )
                 if vi is not None:
-                    self._drag_vertex = vi
+                    self._begin_vertex_drag(pts, vi)
                     return
 
         if locked and pts is not None:
@@ -626,7 +648,12 @@ class OutlineCanvas(QWidget):
             self._poly_drag_base = [list(p) for p in pts]
             return
 
-        if self.mode == "add_point" and pts is not None and len(pts) >= 2:
+        if (
+            self.mode == "add_point"
+            and pts is not None
+            and len(pts) >= 2
+            and not is_axis_aligned_box(pts)
+        ):
             edge = nearest_edge(pts, ix, iy, max_dist=1e9)
             if edge is not None:
                 after, _, _ = edge
@@ -636,6 +663,13 @@ class OutlineCanvas(QWidget):
                     f"Added vertex (now {len(new_pts)}). Save when done."
                 )
                 self.update()
+
+    def _begin_vertex_drag(self, pts: list[list[float]], index: int) -> None:
+        """Start a corner resize when the shape is a box, otherwise move one vertex."""
+        anchor = opposite_box_corner(pts, index)
+        self._box_anchor = anchor
+        self._box_edge = None
+        self._drag_vertex = index
 
     def _erase_at(self, ix: float, iy: float) -> None:
         pts = self._selected_points()
@@ -712,12 +746,22 @@ class OutlineCanvas(QWidget):
             self._erase_at(ix, iy)
             return
 
-        if self._drag_vertex is not None and self.mode == "edit":
+        if (self._drag_vertex is not None or self._box_edge is not None) and self.mode == "edit":
             pts = self._selected_points()
-            if pts is not None and 0 <= self._drag_vertex < len(pts):
-                ix, iy = self._widget_to_img(pos)
-                ix = max(0.0, min(float(self._img_w - 1), ix))
-                iy = max(0.0, min(float(self._img_h - 1), iy))
+            ix, iy = self._widget_to_img(pos)
+            ix = max(0.0, min(float(self._img_w - 1), ix))
+            iy = max(0.0, min(float(self._img_h - 1), iy))
+            if self._box_anchor is not None:
+                self._set_selected_points(
+                    box_from_corners(self._box_anchor[0], self._box_anchor[1], ix, iy)
+                )
+                self.update()
+                return
+            if self._box_edge is not None:
+                self._set_selected_points(apply_box_edge(self._box_edge, ix, iy))
+                self.update()
+                return
+            if pts is not None and self._drag_vertex is not None and 0 <= self._drag_vertex < len(pts):
                 pts = [list(p) for p in pts]
                 pts[self._drag_vertex] = [ix, iy]
                 self._set_selected_points(pts)
@@ -749,9 +793,14 @@ class OutlineCanvas(QWidget):
         if event.button() != Qt.LeftButton:
             return super().mouseReleaseEvent(event)
 
-        if self._drag_vertex is not None:
+        if self._drag_vertex is not None or self._box_edge is not None:
+            resized = self._box_anchor is not None or self._box_edge is not None
             self._drag_vertex = None
-            self.statusMessage.emit("Moved vertex. Save when done.")
+            self._box_anchor = None
+            self._box_edge = None
+            self.statusMessage.emit(
+                "Resized box. Save when done." if resized else "Moved vertex. Save when done."
+            )
             return
 
         if self._poly_drag_base is not None:
@@ -964,6 +1013,8 @@ class OutlineCanvas(QWidget):
             return super().mouseDoubleClickEvent(event)
 
         self._drag_vertex = None
+        self._box_anchor = None
+        self._box_edge = None
         if self._selected_is_locked():
             self.statusMessage.emit(
                 "Polygon is locked — press K to unlock before editing."
@@ -980,6 +1031,9 @@ class OutlineCanvas(QWidget):
         )
         if vi is None:
             return super().mouseDoubleClickEvent(event)
+        if is_axis_aligned_box(pts):
+            self.statusMessage.emit("A box keeps four corners.")
+            return
 
         new_pts, removed = remove_vertex(pts, vi, min_keep=MIN_VERTICES)
         if not removed:
