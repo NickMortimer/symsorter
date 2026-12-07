@@ -20,18 +20,7 @@ from symsorter.outline.export_labelme import (
     is_polygon_locked,
     load_labelme_json,
 )
-from symsorter.outline.review_folder import MAP_NAME
-
-# Category id is the 1-based index in this order.
-CATEGORIES = (
-    "turtle_deep",
-    "turtle_surface",
-    "human",
-    "ray",
-    "dugong",
-    "shark",
-    "fish_school",
-)
+from symsorter.outline.review_folder import CLASS_NAMES as CATEGORIES, MAP_NAME
 
 # Survey frames are the ``.JPG`` stills. Plots and tables in the same
 # directory are not frames.

@@ -233,3 +233,22 @@ def test_write_review_folder_crops_and_leaves_polygons_unlocked(tmp_path):
     assert len(shape["points"]) == 4
     assert shape["flags"].get("quality") != "good"
     assert is_polygon_locked(shape) is False
+
+    classes = json.loads((out / "classifications.json").read_text())
+    assert [cat["name"] for cat in classes["categories"]] == [
+        "turtle_deep",
+        "turtle_surface",
+        "human",
+        "ray",
+        "dugong",
+        "shark",
+        "fish_school",
+    ]
+    assigned = {
+        classes["images"][ann["image_id"]]["file_name"]: ann["category_name"]
+        for ann in classes["annotations"]
+    }
+    assert assigned == {
+        by_cat["turtle_surface"]["thumb_file"]: "turtle_surface",
+        by_cat["human"]["thumb_file"]: "human",
+    }

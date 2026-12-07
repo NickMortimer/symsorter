@@ -20,6 +20,16 @@ from typing import Any
 from symsorter.outline.export_labelme import build_labelme_dict, write_labelme_json
 
 CROP_SIZE = 224
+# SymSorter class order. Ids in classifications.json are this index.
+CLASS_NAMES = (
+    "turtle_deep",
+    "turtle_surface",
+    "human",
+    "ray",
+    "dugong",
+    "shark",
+    "fish_school",
+)
 _KEEP_REVIEW = frozenset({"turtle_deep", "turtle_surface"})
 _DIRECT_LABELS = frozenset({"human", "ray", "dugong", "shark", "fish_school"})
 _SKIP_JSON_NAMES = frozenset({"classifications.json", "symsorter_prepare_map.json"})
@@ -196,8 +206,61 @@ def _resolve_image(json_path: Path, data: dict[str, Any]) -> Path | None:
     return None
 
 
+def classifications_document(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """SymSorter classifications for the written thumbs, one class per box."""
+    categories = [
+        {
+            "id": index,
+            "name": name,
+            "supercategory": "object",
+            "description": "",
+            "keystroke": str(index + 1),
+        }
+        for index, name in enumerate(CLASS_NAMES)
+    ]
+    class_ids = {name: index for index, name in enumerate(CLASS_NAMES)}
+    images: list[dict[str, Any]] = []
+    annotations: list[dict[str, Any]] = []
+    for image_id, entry in enumerate(entries):
+        name = str(entry["category"])
+        images.append(
+            {
+                "id": image_id,
+                "file_name": entry["thumb_file"],
+                "width": CROP_SIZE,
+                "height": CROP_SIZE,
+                "license": 1,
+                "date_captured": "",
+                "hidden": False,
+            }
+        )
+        annotations.append(
+            {
+                "id": image_id,
+                "image_id": image_id,
+                "category_id": class_ids[name],
+                "category_name": name,
+                "bbox": [0, 0, CROP_SIZE, CROP_SIZE],
+                "area": CROP_SIZE * CROP_SIZE,
+                "iscrowd": 0,
+                "segmentation": [],
+            }
+        )
+    return {
+        "info": {
+            "description": "SymSorter Image Classifications",
+            "version": "2.0",
+            "contributor": "SymSorter",
+        },
+        "licenses": [{"id": 1, "name": "Unknown", "url": ""}],
+        "categories": categories,
+        "images": images,
+        "annotations": annotations,
+    }
+
+
 def write_review_folder(survey_dir: Path, review_dir: Path, out_dir: Path) -> Path:
-    """Write 224 px thumbs, unlocked sibling polygons, and the map. No ``thumb_roi.csv``."""
+    """Write thumbs, unlocked polygons, the map, and classifications.json."""
     from PIL import Image
 
     survey_dir = Path(survey_dir)
@@ -242,4 +305,8 @@ def write_review_folder(survey_dir: Path, review_dir: Path, out_dir: Path) -> Pa
                 )
     map_path = out_dir / MAP_NAME
     map_path.write_text(json.dumps({"entries": entries}, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "classifications.json").write_text(
+        json.dumps(classifications_document(entries), indent=2) + "\n",
+        encoding="utf-8",
+    )
     return map_path
