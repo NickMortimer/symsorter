@@ -118,6 +118,15 @@ def test_own_key_chord_is_canonical_and_can_clash(tmp_path):
     assert any("plastic" in w and "Ctrl+S" in w and "save" in w for w in warnings)
 
 
+def test_invalid_own_key_is_skipped_with_warning(tmp_path):
+    cm = load_yaml(tmp_path, [{"name": "plastic", "keystroke": "Foo+q"}])
+    keys, warnings = cm.bindings("grid")
+    assert keys[0] == ("1",)
+    assert warnings == [
+        "plastic: key 'Foo+q' is not a valid key (unknown modifier 'Foo' in 'Foo+q')"
+    ]
+
+
 def test_rename_keeps_old_name_as_alias_and_round_trips(tmp_path):
     cm = load_yaml(tmp_path, [{"name": "turtle_deep", "class_id": 7}])
     cm.rename(0, "deep")
@@ -261,6 +270,24 @@ def test_save_omits_unset_fields(tmp_path):
     cm.save(path)
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert data == {"classes": [{"name": "only", "class_id": 0}]}
+
+
+def test_failed_save_leaves_original_file_unchanged(tmp_path, monkeypatch):
+    cm = ClassManager()
+    cm.add("keep")
+    path = tmp_path / "classes.yaml"
+    cm.save(path)
+    original = path.read_bytes()
+    cm.add("extra")
+
+    def boom(*args, **kwargs):
+        raise yaml.YAMLError("disk full")
+
+    monkeypatch.setattr(yaml, "safe_dump", boom)
+    with pytest.raises(yaml.YAMLError, match="disk full"):
+        cm.save(path)
+    assert path.read_bytes() == original
+    assert [p.name for p in tmp_path.iterdir()] == ["classes.yaml"]
 
 
 def test_reload_clears_aliases_and_colours(tmp_path):

@@ -1,4 +1,7 @@
+import os
+import tempfile
 from pathlib import Path
+
 import yaml
 
 from symsorter import keymap
@@ -114,20 +117,27 @@ class ClassManager:
         return None
 
     def bindings(self, screen: str) -> tuple[dict[int, tuple[str, ...]], list[str]]:
-        """Number key (when idx < 9) then a free own key, plus clash warnings.
+        """Number key (when idx < 9) then a free own key, plus warnings.
 
-        Each warning is ``"<name>: key <KEY> clashes with <what>"``. ``<KEY>``
+        A clash is ``"<name>: key <KEY> clashes with <what>"``. ``<KEY>``
         is ``keymap.normalise_key`` form. ``<what>`` is the reserved action
         names, ``class number keys``, or the other classes that use that own key.
+        A keystroke ``normalise_key`` rejects is skipped and warned as
+        ``"<name>: key <raw> is not a valid key (<error>)"``.
         """
         reserved = keymap.reserved(screen)
         numbers = set(keymap.CLASS_NUMBER_KEYS)
         actions = _actions_by_key(screen)
         own: dict[int, str] = {}
-        for idx in range(len(self.classes)):
+        warnings: list[str] = []
+        for idx, name in enumerate(self.classes):
             raw = self.class_keystrokes.get(idx, "")
-            if raw:
+            if not raw:
+                continue
+            try:
                 own[idx] = keymap.normalise_key(raw)
+            except ValueError as exc:
+                warnings.append(f"{name}: key {raw!r} is not a valid key ({exc})")
         shared: dict[str, list[int]] = {}
         for idx, key in own.items():
             if key in reserved or key in numbers:
@@ -135,7 +145,6 @@ class ClassManager:
             shared.setdefault(key, []).append(idx)
 
         bound: dict[int, tuple[str, ...]] = {}
-        warnings: list[str] = []
         for idx, name in enumerate(self.classes):
             keys: list[str] = []
             if idx < len(keymap.CLASS_NUMBER_KEYS):
@@ -204,7 +213,12 @@ class ClassManager:
         self._set_rows(rows)
 
     def save(self, path: Path) -> None:
-        """Write YAML ``classes:`` entries. Optional fields are omitted when unset."""
+        """Write YAML ``classes:`` entries. Optional fields are omitted when unset.
+
+        The text is written to a temporary file in the same directory, then
+        ``os.replace`` puts it in place. A failure leaves any existing file
+        as it was.
+        """
         entries = []
         for idx, name in enumerate(self.classes):
             entry: dict = {
@@ -230,7 +244,20 @@ class ClassManager:
             allow_unicode=True,
             default_flow_style=False,
         )
-        Path(path).write_text(text, encoding="utf-8")
+        path = Path(path)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.replace(tmp_name, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def _refuse_name(self, name: str) -> None:
         if not name:
