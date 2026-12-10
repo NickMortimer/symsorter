@@ -4,19 +4,26 @@ Number keys 1–9 are classes (``CLASS_NUMBER_KEYS``), not tool bindings.
 The dot viewer’s 1–6 and ``U`` are class keys (``symsorter.blind.dots.KEYS``)
 and are left out. Adjudication is not its own screen.
 
-Keys are Qt portable text (``QKeySequence.toString(PortableText)``), so
-``Shift+Ctrl+=`` is stored as ``Ctrl+Shift+=`` — the same chord.
+``reserved`` and ``duplicates`` fold key strings in pure Python. Modifiers
+are ordered Ctrl, Alt, Shift, Meta and joined with ``+``. A single letter
+is upper-cased. Named keys use one spelling (``Delete`` not ``Del``,
+``Esc``, ``PgUp``, ``PgDown``), the same words ``QKeySequence`` portable
+text uses except for that Delete choice. This module does not create a
+``QApplication``.
 """
 from __future__ import annotations
 
 from typing import NamedTuple
 
-from PySide6.QtGui import QKeySequence
-from PySide6.QtWidgets import QApplication
 
-Binding = NamedTuple(
-    "Binding", [("action", str), ("keys", tuple[str, ...]), ("help", str)]
-)
+class Binding(NamedTuple):
+    action: str
+    keys: tuple[str, ...]
+    help: str
+    # Grid only. False when GridOutlinePromptFilter binds the key and there
+    # is no menu QAction. Other screens leave the default.
+    menu: bool = True
+
 
 CLASS_NUMBER_KEYS = tuple("123456789")
 
@@ -54,7 +61,7 @@ _OUTLINE: tuple[Binding, ...] = (
         ("N", "Ctrl+Return", "Ctrl+Enter"),
         "Save and open the next image that needs work",
     ),
-    Binding("delete_selected", ("Del", "Backspace"), "Delete the selected polygon"),
+    Binding("delete_selected", ("Delete", "Backspace"), "Delete the selected polygon"),
     Binding("finish_lasso", ("Return", "Enter"), "Finish a click-lasso"),
     Binding("escape", ("Esc",), "Cancel a lasso, or close"),
     Binding("hide_overlays", ("Space",), "Hold to hide overlays"),
@@ -81,7 +88,7 @@ _SLICE: tuple[Binding, ...] = (
     Binding("tool_delete", ("D",), "Click a polygon to delete it"),
     Binding("tool_pan", ("H",), "Pan the view"),
     Binding("fit_view", ("F",), "Fit the view"),
-    Binding("delete_selected", ("Del", "Backspace"), "Delete the selected polygon"),
+    Binding("delete_selected", ("Delete", "Backspace"), "Delete the selected polygon"),
     Binding("finish_lasso", ("Return", "Enter"), "Finish a click-lasso"),
     Binding("escape", ("Esc",), "Cancel a lasso, or close"),
 )
@@ -98,7 +105,7 @@ _REVIEW: tuple[Binding, ...] = (
     Binding("commit", ("Return", "Enter"), "Commit the screen"),
     Binding(
         "clear_screen",
-        ("Del", "Backspace"),
+        ("Delete", "Backspace"),
         "Clear stamps, rejects, unsure marks and crosses on the screen",
     ),
     Binding("close_popup", ("Esc",), "Close the group or reference popup"),
@@ -208,6 +215,26 @@ SCREENS: dict[str, tuple[Binding, ...]] = {
         Binding("decrease_thumbnail_size", ("Ctrl+-",), "Decrease thumbnail size"),
         Binding("increase_crop_zoom", ("Ctrl+Shift+=",), "Increase crop zoom"),
         Binding("decrease_crop_zoom", ("Ctrl+Shift+-",), "Decrease crop zoom"),
+        # GridOutlinePromptFilter, not menu QActions. K is a hold (Shift on
+        # the click unlocks). Shift+Backspace clears, same as Shift+Delete.
+        Binding(
+            "hold_lock_outlines",
+            ("K",),
+            "Hold and click a thumb to lock its outlines; Shift+click unlocks",
+            menu=False,
+        ),
+        Binding(
+            "delete_last_outline",
+            ("Delete", "Backspace"),
+            "Delete the last polygon on the selected thumb",
+            menu=False,
+        ),
+        Binding(
+            "clear_outlines",
+            ("Shift+Delete", "Shift+Backspace"),
+            "Clear every polygon on the selected thumb",
+            menu=False,
+        ),
     ),
     "outline": _OUTLINE,
     "slice": _SLICE,
@@ -216,19 +243,62 @@ SCREENS: dict[str, tuple[Binding, ...]] = {
     "dropcam": _DROPCAM,
 }
 
-_app: QApplication | None = None
+# Canonical modifier order. Qt portable text puts Meta first; this list does not.
+_MODIFIER_ORDER = ("Ctrl", "Alt", "Shift", "Meta")
+_MODIFIERS = {name.lower(): name for name in _MODIFIER_ORDER}
+
+# One spelling per named key. ``Delete`` is chosen over Qt's ``Del``.
+_NAMED_KEYS = {
+    "del": "Delete",
+    "delete": "Delete",
+    "esc": "Esc",
+    "escape": "Esc",
+    "backspace": "Backspace",
+    "return": "Return",
+    "enter": "Enter",
+    "space": "Space",
+    "tab": "Tab",
+    "left": "Left",
+    "right": "Right",
+    "up": "Up",
+    "down": "Down",
+    "pgup": "PgUp",
+    "pageup": "PgUp",
+    "pgdown": "PgDown",
+    "pagedown": "PgDown",
+}
 
 
-def _ensure_app() -> None:
-    """QKeySequence segfaults unless a QApplication already exists."""
-    global _app
-    if QApplication.instance() is None:
-        _app = QApplication([])
-
-
-def _portable(key: str) -> str:
-    _ensure_app()
-    return QKeySequence(key).toString(QKeySequence.PortableText)
+def _normalise_key(key: str) -> str:
+    """Fold ``key`` to the canonical ``+``-joined form. No Qt objects."""
+    text = key.strip()
+    if text == "+":
+        return "+"
+    parts = text.split("+")
+    # "Ctrl++" splits to ["Ctrl", "", ""] — the key is plus.
+    if len(parts) >= 2 and parts[-1] == "" and parts[-2] == "":
+        key_token = "+"
+        mod_tokens = parts[:-2]
+    else:
+        key_token = parts[-1]
+        mod_tokens = parts[:-1]
+    modifiers = []
+    for token in mod_tokens:
+        canon = _MODIFIERS.get(token.lower())
+        if canon is None:
+            raise ValueError(f"unknown modifier {token!r} in {key!r}")
+        modifiers.append(canon)
+    modifiers.sort(key=_MODIFIER_ORDER.index)
+    named = _NAMED_KEYS.get(key_token.lower())
+    if named is not None:
+        canonical = named
+    elif len(key_token) == 1 and key_token.isalpha():
+        canonical = key_token.upper()
+    else:
+        canonical = key_token
+    if modifiers:
+        return "+".join((*modifiers, canonical))
+    return canonical
 
 
 def keys_for(screen: str, action: str) -> tuple[str, ...]:
@@ -240,20 +310,20 @@ def keys_for(screen: str, action: str) -> tuple[str, ...]:
 
 
 def reserved(screen: str) -> set[str]:
-    """Every key on the screen, in Qt portable text."""
+    """Every key on the screen, in canonical form."""
     return {
-        _portable(key)
+        _normalise_key(key)
         for binding in SCREENS[screen]
         for key in binding.keys
     }
 
 
 def duplicates(screen: str) -> dict[str, list[str]]:
-    """Portable key -> actions, only where two or more actions share it."""
+    """Canonical key -> actions, only where two or more actions share it."""
     found: dict[str, list[str]] = {}
     for binding in SCREENS[screen]:
         for key in binding.keys:
-            found.setdefault(_portable(key), []).append(binding.action)
+            found.setdefault(_normalise_key(key), []).append(binding.action)
     return {key: actions for key, actions in found.items() if len(actions) > 1}
 
 
