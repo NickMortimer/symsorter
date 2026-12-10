@@ -2,6 +2,18 @@ from PySide6.QtWidgets import QToolBar, QFileDialog
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtCore import Qt
 
+from symsorter.keymap import keys_for
+
+
+def _bind(action, name):
+    """Name a grid action and take its shortcut from the shared keymap."""
+    action.setObjectName(name)
+    keys = keys_for('grid', name)
+    if len(keys) == 1:
+        action.setShortcut(QKeySequence(keys[0]))
+    elif keys:
+        action.setShortcuts([QKeySequence(key) for key in keys])
+
 
 def build_menus(window):
     menubar = window.menuBar()
@@ -11,14 +23,14 @@ def build_menus(window):
 
     # Load embeddings (NPZ) dialog
     load_action = QAction('&Load Embeddings...', window)
-    load_action.setShortcut(QKeySequence('Ctrl+O'))
+    _bind(load_action, 'load_embeddings')
     load_action.setStatusTip('Load embeddings from NPZ file')
     load_action.triggered.connect(window.load_folder)
     file_menu.addAction(load_action)
 
     # Load class file
     load_classes_action = QAction('Load &Class File...', window)
-    load_classes_action.setShortcut(QKeySequence('Ctrl+Shift+O'))
+    _bind(load_classes_action, 'load_class_file')
     load_classes_action.setStatusTip('Load YOLO class names file')
     load_classes_action.triggered.connect(window.load_class_file_dialog)
     file_menu.addAction(load_classes_action)
@@ -27,7 +39,7 @@ def build_menus(window):
 
     # Save classifications
     save_action = QAction('&Save Classifications', window)
-    save_action.setShortcut(QKeySequence('Ctrl+S'))
+    _bind(save_action, 'save')
     save_action.setStatusTip('Save classifications and hidden flags')
     save_action.triggered.connect(window.save_classifications)
     file_menu.addAction(save_action)
@@ -36,20 +48,20 @@ def build_menus(window):
 
     # Export/Import JSON
     export_json_action = QAction('Export &Classifications (JSON)...', window)
-    export_json_action.setShortcut(QKeySequence('Ctrl+J'))
+    _bind(export_json_action, 'export_json')
     export_json_action.setStatusTip('Export classifications as COCO-style JSON')
     export_json_action.triggered.connect(window.export_classifications_json_dialog)
     file_menu.addAction(export_json_action)
 
     import_json_action = QAction('&Import Classifications (JSON)...', window)
-    import_json_action.setShortcut(QKeySequence('Ctrl+Shift+J'))
+    _bind(import_json_action, 'import_json')
     import_json_action.setStatusTip('Import classifications from COCO-style JSON')
     import_json_action.triggered.connect(window.import_classifications_json_dialog)
     file_menu.addAction(import_json_action)
 
     # Export YOLO
     export_action = QAction('Export &YOLO Annotations...', window)
-    export_action.setShortcut(QKeySequence('Ctrl+E'))
+    _bind(export_action, 'export_yolo')
     export_action.setStatusTip('Export classifications as YOLO annotations')
     export_action.triggered.connect(window.export_yolo_annotations)
     file_menu.addAction(export_action)
@@ -96,7 +108,7 @@ def build_menus(window):
     view_menu = menubar.addMenu('&View')
 
     reset_action = QAction('&Reset Order', window)
-    reset_action.setShortcut(QKeySequence('R'))
+    _bind(reset_action, 'reset_order')
     reset_action.setStatusTip('Reset images to original order')
     reset_action.triggered.connect(window.reset_order)
     view_menu.addAction(reset_action)
@@ -105,7 +117,7 @@ def build_menus(window):
 
     # Labels toggle
     show_labels_action = QAction('Show Classification &Labels', window)
-    show_labels_action.setShortcut(QKeySequence('L'))
+    _bind(show_labels_action, 'show_labels')
     show_labels_action.setCheckable(True)
     show_labels_action.setChecked(getattr(window, 'show_classification_labels', False))
     show_labels_action.setStatusTip('Toggle classification labels below thumbnails')
@@ -115,14 +127,14 @@ def build_menus(window):
 
     # Sort by class
     sort_by_class_action = QAction('Sort by &Class', window)
-    sort_by_class_action.setShortcut(QKeySequence('Shift+C'))
+    _bind(sort_by_class_action, 'sort_by_class')
     sort_by_class_action.setStatusTip('Sort images by classification')
     sort_by_class_action.triggered.connect(window.sort_by_class)
     view_menu.addAction(sort_by_class_action)
 
     # Sort by outline quality / needs work
     sort_outline_action = QAction('Sort by Outline &Needs Work', window)
-    sort_outline_action.setShortcut(QKeySequence('Shift+W'))
+    _bind(sort_outline_action, 'sort_by_outline_needs_work')
     sort_outline_action.setStatusTip(
         'Unlocked / missing turtle polygons first; quality-locked last'
     )
@@ -132,7 +144,7 @@ def build_menus(window):
 
     # Show only classified images
     show_classified_action = QAction('Show &Classified Images', window)
-    show_classified_action.setShortcut(QKeySequence('Ctrl+Shift+C'))
+    _bind(show_classified_action, 'show_classified')
     show_classified_action.setStatusTip('Show all classified images')
     show_classified_action.triggered.connect(window.show_classified_images)
     view_menu.addAction(show_classified_action)
@@ -141,7 +153,7 @@ def build_menus(window):
 
     # Outline polygon viewer (sibling LabelMe JSON)
     outline_action = QAction('&Outline Viewer…', window)
-    outline_action.setShortcut(QKeySequence('O'))
+    _bind(outline_action, 'outline_viewer')
     outline_action.setStatusTip(
         'Show LabelMe polygons on the selected thumb(s) (sibling *.json)'
     )
@@ -151,7 +163,7 @@ def build_menus(window):
 
     # Grid overlay of sibling LabelMe polygons
     outline_overlay_action = QAction('Show Outline &Overlays', window)
-    outline_overlay_action.setShortcut(QKeySequence('Shift+O'))
+    _bind(outline_overlay_action, 'outline_overlays')
     outline_overlay_action.setCheckable(True)
     outline_overlay_action.setChecked(getattr(window, 'show_outline_overlays', True))
     outline_overlay_action.setStatusTip(
@@ -169,7 +181,7 @@ def build_menus(window):
     prompt_off = QAction('&Off', window)
     prompt_off.setCheckable(True)
     prompt_off.setChecked(True)
-    prompt_off.setShortcut(QKeySequence('Shift+P'))
+    _bind(prompt_off, 'prompt_off')
     prompt_off.setStatusTip('Disable in-grid SAM prompting')
     prompt_off.triggered.connect(lambda: window.set_outline_prompt_mode('off'))
     window.outline_prompt_group.addAction(prompt_off)
@@ -178,7 +190,7 @@ def build_menus(window):
 
     prompt_point = QAction('Click &Point → SAM', window)
     prompt_point.setCheckable(True)
-    prompt_point.setShortcut(QKeySequence('P'))
+    _bind(prompt_point, 'prompt_point')
     prompt_point.setStatusTip(
         'Click on a grid thumb to ADD a SAM polygon (multi-turtle OK; stay in grid)'
     )
@@ -189,7 +201,7 @@ def build_menus(window):
 
     prompt_box = QAction('Drag &Box → SAM', window)
     prompt_box.setCheckable(True)
-    prompt_box.setShortcut(QKeySequence('B'))
+    _bind(prompt_box, 'prompt_box')
     prompt_box.setStatusTip('Drag a box on a grid thumb to prompt SAM (adds another polygon)')
     prompt_box.triggered.connect(lambda: window.set_outline_prompt_mode('box'))
     window.outline_prompt_group.addAction(prompt_box)
@@ -198,7 +210,7 @@ def build_menus(window):
 
     prompt_delete = QAction('&Delete polygon (click)', window)
     prompt_delete.setCheckable(True)
-    prompt_delete.setShortcut(QKeySequence('D'))
+    _bind(prompt_delete, 'prompt_delete')
     prompt_delete.setStatusTip(
         'Click a polygon on a grid thumb to delete it; Del = last; Shift+Del = clear all'
     )
@@ -211,13 +223,13 @@ def build_menus(window):
 
     # Thumbnail size controls
     increase_size_action = QAction('&Increase Thumbnail Size', window)
-    increase_size_action.setShortcut(QKeySequence('Ctrl+='))
+    _bind(increase_size_action, 'increase_thumbnail_size')
     increase_size_action.setStatusTip('Increase thumbnail size (Ctrl++)')
     increase_size_action.triggered.connect(window.increase_thumbnail_size)
     view_menu.addAction(increase_size_action)
 
     decrease_size_action = QAction('&Decrease Thumbnail Size', window)
-    decrease_size_action.setShortcut(QKeySequence('Ctrl+-'))
+    _bind(decrease_size_action, 'decrease_thumbnail_size')
     decrease_size_action.setStatusTip('Decrease thumbnail size (Ctrl+-)')
     decrease_size_action.triggered.connect(window.decrease_thumbnail_size)
     view_menu.addAction(decrease_size_action)
@@ -226,13 +238,13 @@ def build_menus(window):
 
     # Crop controls
     increase_crop_action = QAction('Increase &Crop Zoom', window)
-    increase_crop_action.setShortcut(QKeySequence('Shift+Ctrl+='))
+    _bind(increase_crop_action, 'increase_crop_zoom')
     increase_crop_action.setStatusTip('Increase crop zoom (Shift+Ctrl++)')
     increase_crop_action.triggered.connect(window.increase_crop_zoom)
     view_menu.addAction(increase_crop_action)
 
     decrease_crop_action = QAction('Decrease C&rop Zoom', window)
-    decrease_crop_action.setShortcut(QKeySequence('Shift+Ctrl+-'))
+    _bind(decrease_crop_action, 'decrease_crop_zoom')
     decrease_crop_action.setStatusTip('Decrease crop zoom (Shift+Ctrl+-)')
     decrease_crop_action.triggered.connect(window.decrease_crop_zoom)
     view_menu.addAction(decrease_crop_action)
