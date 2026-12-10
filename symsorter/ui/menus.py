@@ -101,6 +101,11 @@ def build_menus(window):
     classes_menu = menubar.addMenu('&Classes')
     window.classes_menu = classes_menu
     classes_menu.addAction(load_classes_action)  # reuse action
+    edit_classes_action = QAction('Edit &Classes…', window)
+    _bind(edit_classes_action, 'edit_classes')
+    edit_classes_action.setStatusTip('Edit classes…')
+    edit_classes_action.triggered.connect(window.edit_classes)
+    classes_menu.addAction(edit_classes_action)
     if hasattr(window, 'update_classes_menu'):
         window.update_classes_menu()
 

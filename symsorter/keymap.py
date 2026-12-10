@@ -156,6 +156,7 @@ SCREENS: dict[str, tuple[Binding, ...]] = {
     "grid": (
         Binding("load_embeddings", ("Ctrl+O",), "Load embeddings from NPZ file"),
         Binding("load_class_file", ("Ctrl+Shift+O",), "Load YOLO class names file"),
+        Binding("edit_classes", (), "Edit classes…", menu=True),
         Binding("save", ("Ctrl+S",), "Save classifications and hidden flags"),
         Binding(
             "export_json",

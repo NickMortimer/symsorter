@@ -146,6 +146,43 @@ class ClassUIMixin:
         self.last_used_class_idx = kept
         manager.last_used_class_idx = kept
 
+    def class_in_use_count(self, name: str) -> int:
+        """How many grid labels currently use this class name."""
+        cats = getattr(self, "image_categories", None) or {}
+        return sum(
+            1
+            for info in cats.values()
+            if isinstance(info, dict) and info.get("class_name") == name
+        )
+
+    def edit_classes(self):
+        """Open the class editor. On Save, move or clear labelled items and reload."""
+        from PySide6.QtWidgets import QDialog
+
+        from symsorter.ui.class_editor import ClassEditorDialog, apply_class_removals
+
+        previous_classes = list(self.classes)
+        previous_idx = self.last_used_class_idx
+        dialog = ClassEditorDialog(self._classes, "grid", self.class_in_use_count, self)
+        if dialog.exec() != QDialog.Accepted:
+            # remove/move replace the manager's lists; point the window at them again.
+            self.apply_class_manager(previous_classes, previous_idx)
+            self.update_classes_menu()
+            self.update_class_info_label()
+            return
+
+        def class_id_of(target):
+            idx = self._classes.resolve(target)
+            if idx is None:
+                return None
+            return self._classes.get_persistent_id(idx)
+
+        apply_class_removals(self.image_categories, dialog.removals, class_id_of)
+        self.has_unsaved_changes = True
+        path = self._classes.class_file_path
+        if path:
+            self.load_class_file(path)
+
     def watch_ambiguous_shortcuts(self):
         """Report an ambiguous shortcut on every grid QAction, including classes."""
         filt = getattr(self, "_ambiguous_shortcut_filter", None)

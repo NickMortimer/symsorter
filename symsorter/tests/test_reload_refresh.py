@@ -580,6 +580,9 @@ class TestMenusRadioGroups:
             def load_class_file_dialog(self):
                 pass
 
+            def edit_classes(self):
+                pass
+
             def save_classifications(self):
                 pass
 
