@@ -7,6 +7,34 @@ import os
 import json
 
 
+def adopt_categories(manager, categories) -> None:
+    """Replace ``manager``'s classes with COCO categories, keeping category ids.
+
+    Number keys then come from ``bindings``, the same rules as a class file.
+    Names are not run through ``add``: a classifications file may repeat a
+    name, and ``add`` would refuse the second one and fail the whole load.
+    """
+    manager.classes = []
+    manager.class_keystrokes = {}
+    manager.class_descriptions = {}
+    manager.class_ids = {}
+    manager.id_to_index = {}
+    manager.aliases = {}
+    manager.colours = {}
+    for cat in categories:
+        idx = len(manager.classes)
+        manager.classes.append(str(cat["name"]))
+        raw = str(cat.get("keystroke") or "").strip()
+        if raw:
+            manager.class_keystrokes[idx] = raw
+        desc = str(cat.get("description") or "").strip()
+        if desc:
+            manager.class_descriptions[idx] = desc
+        cid = int(cat.get("id", idx))
+        manager.class_ids[idx] = cid
+        manager.id_to_index[cid] = idx
+
+
 class FolderFlowMixin:
     def load_folder(self):
         npz_file, _ = QFileDialog.getOpenFileName(
@@ -135,15 +163,10 @@ class FolderFlowMixin:
             self.image_categories = {}
             self.hidden_flags = {}
             if not self.classes and 'categories' in coco:
-                self.classes, self.class_keystrokes, self.class_descriptions = [], {}, {}
-                self.class_ids = {}
-                for idx, cat in enumerate(coco['categories']):
-                    self.classes.append(cat['name'])
-                    if cat.get('keystroke'):
-                        self.class_keystrokes[idx] = cat['keystroke']
-                    if cat.get('description'):
-                        self.class_descriptions[idx] = cat['description']
-                    self.class_ids[idx] = int(cat.get('id', idx))
+                previous_classes = list(self.classes)
+                previous_idx = getattr(self, "last_used_class_idx", None)
+                adopt_categories(self._classes, coco["categories"])
+                self.apply_class_manager(previous_classes, previous_idx)
                 self.update_class_info_label()
                 self.update_classes_menu()
             id_by_filename = {}

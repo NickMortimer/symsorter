@@ -226,7 +226,10 @@ class ImageBrowser(QMainWindow,
     
     def setup_menus_and_toolbar(self):
         from .ui.menus import build_menus
-        return build_menus(self)
+        result = build_menus(self)
+        # Class actions are rebuilt later; menu actions exist only after build_menus.
+        self.watch_ambiguous_shortcuts()
+        return result
     
     def setup_shortcuts(self):
         """Setup keyboard shortcuts for class assignment"""        
@@ -396,18 +399,15 @@ class ImageBrowser(QMainWindow,
     def load_class_file(self, class_file_path):
         """Load classes via ClassManager and update UI."""
         print(f"DEBUG: Loading class file: {class_file_path}")
+        previous_classes = list(self.classes)
+        previous_idx = self.last_used_class_idx
         ok = self._classes.load(class_file_path)
         if not ok:
             print("DEBUG: Failed to load class file")
             return
-            
-        # Sync local attributes
-        self.classes = self._classes.classes
-        self.class_keystrokes = self._classes.class_keystrokes
-        self.class_descriptions = self._classes.class_descriptions
-        self.class_ids = self._classes.class_ids
-        self.class_file_path = self._classes.class_file_path
-        
+
+        self.apply_class_manager(previous_classes, previous_idx)
+
         print(f"DEBUG: Classes loaded: {self.classes}")
         
         # Update UI components
