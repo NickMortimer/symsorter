@@ -23,6 +23,9 @@ from PySide6.QtWidgets import (
 from symsorter.review.brush import REJECT, Brush, brush_name, uncovered
 from symsorter.review.crops import ZOOM_LEVELS, context_rect, zoom_rect
 from symsorter.review.contract import SORTS
+from symsorter.review.flightlock import (
+    FlightLocked, Lock, acquire, break_lock, lock_message,
+)
 from symsorter.review.references import is_reject
 from symsorter.review.session import (
     REF_CELLS, ReviewSession, load_review_local, min_grid, save_review_local,
@@ -548,6 +551,7 @@ class _RefPopup(QFrame):
 class ReviewWindow(QDialog):
     def __init__(self, session: ReviewSession, parent=None, *, load_async: bool = True) -> None:
         super().__init__(parent)
+        self._flight_lock = None  # set by open_review_session_dialog; released on close
         self.session, self._load_async = session, load_async
         self.setWindowTitle(f"Review session - {session.candidates.flight}")
         self.resize(1300, 900)
@@ -1456,9 +1460,44 @@ class ReviewWindow(QDialog):
         self.end_drag()
         super().focusOutEvent(event)
 
+    def closeEvent(self, event) -> None:  # noqa: N802
+        super().closeEvent(event)
+        if event.isAccepted():
+            self._release_flight_lock()
+
+    def _release_flight_lock(self) -> None:
+        lock = self._flight_lock
+        self._flight_lock = None
+        if lock is not None:
+            lock.release()
+
 
 _OPEN: dict = {}
 _NOTICES: list = []  # open non-modal error boxes (kept alive until closed)
+
+
+def _ask_break_lock(parent, info: dict) -> bool:
+    """True when the user chooses Break lock. Tests replace this."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Warning)
+    box.setWindowTitle("Flight locked")
+    box.setText(lock_message(info))
+    break_btn = box.addButton("Break lock", QMessageBox.AcceptRole)
+    cancel = box.addButton("Cancel", QMessageBox.RejectRole)
+    box.setDefaultButton(cancel)
+    box.exec()
+    return box.clickedButton() is break_btn
+
+
+def _take_flight_lock(parent, flight_dir: Path, holder: str) -> Optional[Lock]:
+    """The review lock, or None if the user leaves an existing lock in place."""
+    while True:
+        try:
+            return acquire(flight_dir, holder, "review")
+        except FlightLocked as exc:
+            if not _ask_break_lock(parent, exc.info):
+                return None
+            break_lock(flight_dir)
 
 
 def _notice(parent, title: str, text: str) -> QMessageBox:
@@ -1505,6 +1544,8 @@ def open_review_session_dialog(parent, flight_dir: Optional[Path] = None) -> Opt
         existing.raise_()
         existing.activateWindow()
         return existing
+    lock = None
+    win = None
     try:
         root = flight_dir.parent
         got_local = _settings_for(parent, root)
@@ -1517,12 +1558,21 @@ def open_review_session_dialog(parent, flight_dir: Optional[Path] = None) -> Opt
                                     holder["w"].grid_area_size().width(),
                                     holder["w"].grid_area_size().height()) if "w" in holder
                                 else (1, 1))
+        lock = _take_flight_lock(parent, flight_dir, session.local.reviewer)
+        if lock is None:
+            return None
         win = ReviewWindow(session, parent)
+        win._flight_lock = lock
+        lock = None  # closeEvent releases it
         holder["w"] = win
         if save:
             save_review_local(root, local)
         win.show()  # shown first so the grid area has its real size
     except Exception as exc:  # noqa: BLE001
+        if lock is not None:
+            lock.release()
+        if win is not None:
+            win.close()
         _notice(parent, "Cannot open review session", str(exc))
         return None
     _OPEN[key] = win
