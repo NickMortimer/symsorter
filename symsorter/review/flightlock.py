@@ -1,6 +1,7 @@
 """One opener per flight. The lock file is ``<flight>/.symsorter.lock``."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import socket
@@ -72,11 +73,50 @@ def _write_temp(flight_dir: Path, payload: bytes) -> Path:
     return tmp
 
 
+def _publish_excl(tmp: Path, lock_path: Path) -> None:
+    """Claim the name, then replace it. Only when ``os.link`` is unsupported.
+
+    The lock name is empty until ``os.replace`` runs.
+    """
+    claimed = False
+    try:
+        claim = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        claimed = True
+        os.close(claim)
+        os.replace(tmp, lock_path)
+        claimed = False
+    except FileExistsError:
+        raise FlightLocked(_read_lock(lock_path)) from None
+    finally:
+        if claimed:
+            try:
+                os.unlink(lock_path)
+            except FileNotFoundError:
+                pass
+
+
+def _publish(tmp: Path, lock_path: Path) -> None:
+    """Publish the finished temp file under the lock name.
+
+    ``os.link`` is atomic: the name appears with the full record, or it fails
+    with EEXIST because a lock is already there. A filesystem that rejects
+    hard links falls back to ``_publish_excl``.
+    """
+    try:
+        os.link(tmp, lock_path)
+    except OSError as exc:
+        if exc.errno == errno.EEXIST:
+            raise FlightLocked(_read_lock(lock_path)) from None
+        _publish_excl(tmp, lock_path)
+
+
 def acquire(flight_dir: Path, holder: str, screen: str) -> Lock:
     """Create the lock, or raise ``FlightLocked`` with the current file's info.
 
-    The body is written to a temp file and published with ``os.replace``. The
-    lock name is created with ``O_EXCL``, so a second opener cannot replace it.
+    The body is written to a temp file in the flight folder and published with
+    ``os.link``, so the lock name appears with the full record. If this
+    filesystem rejects hard links, publication falls back to an exclusive
+    create plus ``os.replace``.
     """
     flight_dir = Path(flight_dir)
     lock_path = flight_dir / LOCK_NAME
@@ -91,27 +131,13 @@ def acquire(flight_dir: Path, holder: str, screen: str) -> Lock:
     }
     payload = (json.dumps(info) + "\n").encode("utf-8")
     tmp = _write_temp(flight_dir, payload)
-    claimed = False
-    replaced = False
     try:
-        claim = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-        claimed = True
-        os.close(claim)
-        os.replace(tmp, lock_path)
-        replaced = True
-    except FileExistsError:
-        raise FlightLocked(_read_lock(lock_path)) from None
+        _publish(tmp, lock_path)
     finally:
-        if not replaced:
-            try:
-                os.unlink(tmp)
-            except FileNotFoundError:
-                pass
-            if claimed:
-                try:
-                    os.unlink(lock_path)
-                except FileNotFoundError:
-                    pass
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
     st = lock_path.stat()
     return Lock(lock_path, info, st.st_dev, st.st_ino, st.st_mtime_ns)
 

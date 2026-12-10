@@ -156,6 +156,48 @@ def test_truncated_audit_line_skipped(tmp_path):
     assert current_labels(tmp_path) == {"c0": "waves", "c1": "dugong"}
 
 
+def test_audit_line_carries_schema(tmp_path):
+    from symsorter.review.audit import AUDIT_SCHEMA, AuditRow, append_audit
+
+    append_audit(tmp_path, AuditRow("c0", "turtle", "nick", TIME))
+    written = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8"))
+    assert written["schema"] == AUDIT_SCHEMA
+    assert written["id"] == "c0"
+    assert written["label"] == "turtle"
+
+
+def test_load_audit_accepts_missing_schema_and_reports_other(tmp_path):
+    """A line with no schema is v1. Any other schema is skipped and described."""
+    from symsorter.review.audit import AUDIT_SCHEMA, load_audit
+
+    path = tmp_path / "audit.jsonl"
+    legacy = {
+        "id": "c0", "label": "turtle", "reviewer": "nick", "time": TIME,
+    }
+    foreign = {
+        "schema": "symsorter.audit/9",
+        "id": "c1", "label": "waves", "reviewer": "ada", "time": TIME,
+    }
+    current = {
+        "schema": AUDIT_SCHEMA,
+        "id": "c2", "label": "dugong", "reviewer": "nick", "time": TIME,
+        "how": "grid",
+    }
+    path.write_text(
+        json.dumps(legacy) + "\n" + json.dumps(foreign) + "\n" + json.dumps(current) + "\n",
+        encoding="utf-8",
+    )
+    rows, problems = load_audit(tmp_path)
+    assert [(r.id, r.label, r.how) for r in rows] == [
+        ("c0", "turtle", "grid"),
+        ("c2", "dugong", "grid"),
+    ]
+    assert len(problems) == 1
+    assert problems[0].startswith(f"{path}:2:")
+    assert "schema" in problems[0]
+    assert "symsorter.audit/9" in problems[0]
+
+
 def test_append_audit_fsyncs(tmp_path, monkeypatch):
     from symsorter.review import audit as audit_mod
     from symsorter.review.audit import AuditRow, append_audit
@@ -219,8 +261,170 @@ def test_concurrent_acquire_has_one_winner(tmp_path):
     assert len(lost) == 5
     info = json.loads((tmp_path / ".symsorter.lock").read_text(encoding="utf-8"))
     assert info == won[0].info
+    for lost_info in lost:
+        assert lost_info == won[0].info
     assert list(tmp_path.glob(".symsorter.lock.*.tmp")) == []
     won[0].release()
+
+
+_LOCK_KEYS = {"holder", "screen", "host", "pid", "since"}
+
+
+def _lock_is_complete(info):
+    return (
+        set(info) == _LOCK_KEYS
+        and info["holder"]
+        and info["screen"]
+        and info["host"]
+        and isinstance(info["pid"], int)
+        and TIME_RE.fullmatch(info["since"])
+    )
+
+
+def test_reader_never_sees_empty_or_partial_lock(tmp_path, monkeypatch):
+    """The lock name appears only with a full record, and FlightLocked carries it."""
+    from pathlib import Path
+
+    from symsorter.review import flightlock as fl
+
+    opened_lock = []
+    linked = []
+    real_open = os.open
+    real_link = os.link
+
+    def spy_open(path, flags, mode=0o777):
+        fd = real_open(path, flags, mode)
+        if Path(path).name == fl.LOCK_NAME:
+            opened_lock.append(Path(path).read_bytes())
+        return fd
+
+    def spy_link(src, dst):
+        linked.append(Path(src).read_bytes())
+        return real_link(src, dst)
+
+    monkeypatch.setattr(fl.os, "open", spy_open)
+    monkeypatch.setattr(fl.os, "link", spy_link)
+
+    errors = []
+    stop = threading.Event()
+    path = tmp_path / fl.LOCK_NAME
+
+    def reader():
+        while not stop.is_set():
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            if not raw:
+                errors.append(raw)
+                continue
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                errors.append(raw)
+                continue
+            if not _lock_is_complete(data):
+                errors.append(data)
+
+    thread = threading.Thread(target=reader)
+    thread.start()
+    lock = None
+    try:
+        lock = fl.acquire(tmp_path, "nick", "review")
+        with pytest.raises(fl.FlightLocked) as caught:
+            fl.acquire(tmp_path, "ada", "grid")
+        assert caught.value.info == lock.info
+        assert _lock_is_complete(caught.value.info)
+        for _ in range(10):
+            lock.release()
+            lock = fl.acquire(tmp_path, "nick", "review")
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+        if lock is not None:
+            lock.release()
+    assert not thread.is_alive()
+    assert opened_lock == [], (
+        "lock name was created before it held the full record: "
+        f"{opened_lock!r}"
+    )
+    assert linked, "lock was not published with os.link"
+    for raw in linked:
+        assert _lock_is_complete(json.loads(raw))
+    assert errors == []
+    assert list(tmp_path.glob(".symsorter.lock.*.tmp")) == []
+
+
+def test_link_eexist_reports_existing_lock(tmp_path, monkeypatch):
+    """EEXIST from os.link raises FlightLocked with the lock already on disk."""
+    import errno
+    from pathlib import Path
+
+    from symsorter.review import flightlock as fl
+
+    holder = fl.acquire(tmp_path, "ada", "grid")
+    planted = json.loads((tmp_path / fl.LOCK_NAME).read_text(encoding="utf-8"))
+    real_exists = Path.exists
+    linked = []
+    created = []
+    real_open = os.open
+
+    def hide(self):
+        if self.name == fl.LOCK_NAME:
+            return False
+        return real_exists(self)
+
+    def fail_link(src, dst):
+        linked.append(dst)
+        raise FileExistsError(errno.EEXIST, "File exists")
+
+    def spy_open(path, flags, mode=0o777):
+        if Path(path).name == fl.LOCK_NAME and flags & os.O_CREAT:
+            created.append(path)
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(Path, "exists", hide)
+    monkeypatch.setattr(fl.os, "link", fail_link)
+    monkeypatch.setattr(fl.os, "open", spy_open)
+    try:
+        with pytest.raises(fl.FlightLocked) as caught:
+            fl.acquire(tmp_path, "nick", "review")
+        assert linked, "os.link was not used to claim the lock"
+        assert created == []
+        assert caught.value.info == planted
+        still = json.loads((tmp_path / fl.LOCK_NAME).read_text(encoding="utf-8"))
+        assert still == planted
+        assert list(tmp_path.glob(".symsorter.lock.*.tmp")) == []
+    finally:
+        holder.release()
+
+
+def test_lock_falls_back_when_link_unsupported(tmp_path, monkeypatch):
+    import errno
+
+    from symsorter.review import flightlock as fl
+
+    calls = []
+
+    def no_link(src, dst):
+        calls.append(dst)
+        raise OSError(errno.EOPNOTSUPP, "Operation not supported")
+
+    monkeypatch.setattr(fl.os, "link", no_link)
+    lock = fl.acquire(tmp_path, "nick", "review")
+    try:
+        assert calls, "os.link was not tried"
+        data = json.loads((tmp_path / fl.LOCK_NAME).read_text(encoding="utf-8"))
+        assert _lock_is_complete(data)
+        assert data["holder"] == "nick"
+        assert data["screen"] == "review"
+        with pytest.raises(fl.FlightLocked) as caught:
+            fl.acquire(tmp_path, "ada", "grid")
+        assert caught.value.info == data
+    finally:
+        lock.release()
+    assert not (tmp_path / fl.LOCK_NAME).exists()
+    assert list(tmp_path.glob(".symsorter.lock.*.tmp")) == []
 
 
 def test_stale_lock_can_be_broken(tmp_path, monkeypatch):
@@ -253,7 +457,7 @@ def test_review_window_takes_and_releases_lock(qapp, tmp_path, monkeypatch):
         rw, "_settings_for", lambda parent, root: (local(tmp_path), False)
     )
     monkeypatch.setattr(
-        rw, "_ask_break_lock", lambda *a, **k: pytest.fail("asked"), raising=False
+        rw, "_ask_break_lock", lambda *a, **k: pytest.fail("asked"), raising=True
     )
     monkeypatch.setattr(QMessageBox, "exec", lambda *a, **k: pytest.fail("modal"))
     window = rw.open_review_session_dialog(None, fd)
@@ -285,7 +489,7 @@ def test_review_window_cancel_keeps_lock(qapp, tmp_path, monkeypatch):
         asked.append(dict(info))
         return False
 
-    monkeypatch.setattr(rw, "_ask_break_lock", refuse, raising=False)
+    monkeypatch.setattr(rw, "_ask_break_lock", refuse, raising=True)
     monkeypatch.setattr(QMessageBox, "exec", lambda *a, **k: pytest.fail("modal"))
     window = rw.open_review_session_dialog(None, fd)
     try:
@@ -315,7 +519,7 @@ def test_review_window_break_lock_takes_over(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(
         rw, "_settings_for", lambda parent, root: (local(tmp_path), False)
     )
-    monkeypatch.setattr(rw, "_ask_break_lock", lambda parent, info: True, raising=False)
+    monkeypatch.setattr(rw, "_ask_break_lock", lambda parent, info: True, raising=True)
     monkeypatch.setattr(QMessageBox, "exec", lambda *a, **k: pytest.fail("modal"))
     window = rw.open_review_session_dialog(None, fd)
     try:

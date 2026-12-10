@@ -27,6 +27,7 @@ class AuditRow:
 
     def to_dict(self) -> dict:
         return {
+            "schema": AUDIT_SCHEMA,
             "id": self.id,
             "label": self.label,
             "reviewer": self.reviewer,
@@ -38,6 +39,12 @@ class AuditRow:
     def from_dict(data: dict) -> "AuditRow":
         if not isinstance(data, dict):
             raise ValueError("audit row must be a JSON object")
+        # Absent schema is v1. A different value is refused so a later reader
+        # can tell the lines apart; load_audit reports that and skips the line.
+        if "schema" in data and data["schema"] != AUDIT_SCHEMA:
+            raise ValueError(
+                f"unknown schema {data['schema']!r}, expected {AUDIT_SCHEMA!r}"
+            )
         required = ("id", "label", "reviewer", "time")
         missing = [key for key in required if key not in data]
         if missing:
