@@ -6,6 +6,7 @@ import json
 import time
 from pathlib import Path
 from typing import NamedTuple
+from unittest.mock import patch
 
 from PIL import Image
 from PySide6.QtCore import QEvent, QSettings, Qt, QThreadPool
@@ -13,6 +14,7 @@ from PySide6.QtGui import QKeySequence, QMouseEvent, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -400,7 +402,11 @@ def test_thumb_edit_updates_frame_panel(qapp, tmp_path: Path) -> None:
     dialog._polygons[0]["points"][0] = [20.0, 20.0]
     dialog.canvas.polygonsChanged.emit()
     assert dialog.frame_panel.canvas._polygons[0]["points"][0] == [208.0, 108.0]
-    dialog.close()
+    with patch(
+        "symsorter.ui.outline_dialog.QMessageBox.question",
+        return_value=QMessageBox.Discard,
+    ):
+        dialog.close()
 
 
 def test_locked_polygon_blocked_in_frame_panel(qapp, tmp_path: Path) -> None:

@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 if TYPE_CHECKING:
     from symsorter.ui.frame_settings import FrameSettings
 
+from symsorter.keymap import keys_for
 from symsorter.outline.backends import DEFAULT_THUMB_SIZE, load_sam_model, sam_polygon
 from symsorter.outline.edit_geom import (
     append_lasso_click,
@@ -168,9 +169,8 @@ class OutlineCanvas(QWidget):
 
     # ----- public API -----
 
-    def set_mode(self, mode: str) -> None:
-        self.mode = mode
-        self._cancel_transient()
+    def restore_cursor(self) -> None:
+        """Set the cursor for the current mode. Drawing state is left alone."""
         cursors = {
             "edit": Qt.ArrowCursor,
             "add_point": Qt.CrossCursor,
@@ -182,7 +182,12 @@ class OutlineCanvas(QWidget):
             "delete": Qt.PointingHandCursor,
             "view": Qt.OpenHandCursor,
         }
-        self.setCursor(cursors.get(mode, Qt.ArrowCursor))
+        self.setCursor(cursors.get(self.mode, Qt.ArrowCursor))
+
+    def set_mode(self, mode: str) -> None:
+        self.mode = mode
+        self._cancel_transient()
+        self.restore_cursor()
         self.update()
 
     def set_scene(
@@ -787,7 +792,7 @@ class OutlineCanvas(QWidget):
         ):
             self._panning = False
             self._pan_last = None
-            self.set_mode(self.mode)  # restore cursor
+            self.restore_cursor()
             return
 
         if event.button() != Qt.LeftButton:
@@ -1076,6 +1081,7 @@ class OutlineViewerDialog(QDialog):
         self._polygons: list[dict[str, Any]] = []
         self._selected: int | None = None
         self._dirty = False
+        self._closing = False
         self._img_w = DEFAULT_THUMB_SIZE
         self._img_h = DEFAULT_THUMB_SIZE
         self._src_pix = QPixmap()
@@ -1251,8 +1257,8 @@ class OutlineViewerDialog(QDialog):
         self._bind_shortcut("Ctrl+Return", self.save_and_next)
         self._bind_shortcut("Ctrl+Enter", self.save_and_next)
         self._bind_shortcut("N", self.save_and_next)
-        self._bind_shortcut("Delete", self.delete_selected)
-        self._bind_shortcut("Backspace", self.delete_selected)
+        for key in keys_for("outline", "delete_selected"):
+            self._bind_shortcut(key, self._delete_or_pop_lasso)
         self._bind_shortcut("Return", self._enter_or_finish_lasso)
         self._bind_shortcut("Enter", self._enter_or_finish_lasso)
         self._bind_shortcut("Esc", self._escape_or_close)
@@ -1266,6 +1272,18 @@ class OutlineViewerDialog(QDialog):
         if self.canvas.cancel_lasso_if_any():
             return
         self.accept()
+
+    def _delete_or_pop_lasso(self) -> None:
+        """Pop one click-lasso point, or delete the selected polygon."""
+        canvas = self.canvas
+        if canvas.mode == "lasso" and canvas._lasso:
+            canvas._lasso.pop()
+            canvas.statusMessage.emit(
+                f"Removed last lasso point ({len(canvas._lasso)} left)."
+            )
+            canvas.update()
+            return
+        self.delete_selected()
 
     def _shortcut_box(self) -> None:
         """B runs SAM box. Shift+B is rectangle replace (Qt may also match B)."""
@@ -1345,6 +1363,33 @@ class OutlineViewerDialog(QDialog):
 
     def _current_paths(self) -> tuple[Path, str]:
         return self.entries[self.index]
+
+    def done(self, result: int) -> None:
+        # close() is closeEvent → reject() → done(). Ask on the way in;
+        # _closing stops that second call from asking again. Esc enters here.
+        if self._closing:
+            super().done(result)
+            return
+        if not self._confirm_leave_if_dirty():
+            return
+        self._closing = True
+        try:
+            super().done(result)
+        finally:
+            self._closing = False
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self._closing:
+            super().closeEvent(event)
+            return
+        if not self._confirm_leave_if_dirty():
+            event.ignore()
+            return
+        self._closing = True
+        try:
+            super().closeEvent(event)
+        finally:
+            self._closing = False
 
     def _confirm_leave_if_dirty(self) -> bool:
         if not self._dirty:

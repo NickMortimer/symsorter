@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent, QPixmap, QShortcut, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QApplication, QListView, QWidget
+from PySide6.QtWidgets import QApplication, QListView, QMessageBox, QWidget
 
 from symsorter.outline.export_labelme import (
     OUTLINE_LABELS,
@@ -361,7 +362,11 @@ def test_shift_b_replaces_selected_polygon_with_rectangle_and_keeps_label(tmp_pa
     assert dlg._polygons[1]["label"] == "turtle"
     assert dlg._polygons[1]["points"][0] == [1.0, 1.0]
     assert dlg.canvas.mode == "box"
-    dlg.close()
+    with patch(
+        "symsorter.ui.outline_dialog.QMessageBox.question",
+        return_value=QMessageBox.Discard,
+    ):
+        dlg.close()
 
 
 def test_locked_polygon_rectangle_replace_does_not_change_points(tmp_path: Path) -> None:
