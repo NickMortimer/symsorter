@@ -89,29 +89,38 @@ def key_warning(manager: ClassManager, screen: str, idx: int, keystroke: str) ->
     return None
 
 
-def apply_class_removals(categories: dict, removals: dict, class_id_of) -> None:
+def apply_class_removals(categories: dict, removals: dict, class_id_of) -> bool:
     """Move or clear labelled items. ``None`` deletes the entry.
 
-    Matches are taken from the labels as they are now, so moving A to B and
-    B to C does not also move A's items on to C.
+    One pass over the labels as they are now. ``ClassEditorDialog`` points an
+    earlier removal at the later choice before this runs, so each stored name
+    already maps at the final target. Returns whether any entry changed.
     """
     if not removals or not categories:
-        return
+        return False
     planned = []
     for filename, info in categories.items():
         if isinstance(info, dict) and info.get("class_name") in removals:
             planned.append((filename, removals[info["class_name"]]))
+    changed = False
     for filename, target in planned:
         if target is None:
-            categories.pop(filename, None)
+            if categories.pop(filename, None) is not None:
+                changed = True
             continue
         info = categories.get(filename)
         if not isinstance(info, dict):
             continue
-        info["class_name"] = target
         class_id = class_id_of(target)
+        name_changed = info.get("class_name") != target
+        id_changed = class_id is not None and info.get("class_id") != class_id
+        if not name_changed and not id_changed:
+            continue
+        info["class_name"] = target
         if class_id is not None:
             info["class_id"] = class_id
+        changed = True
+    return changed
 
 
 class ClassEditorDialog(QDialog):
@@ -195,6 +204,7 @@ class ClassEditorDialog(QDialog):
         if row >= len(self.manager.classes):
             self.table.removeRow(row)
             return
+        pending = self._pending_values()
         name = self.manager.classes[row]
         # Labels stay on the old name after a rename, so count every alias too.
         used = []
@@ -208,10 +218,13 @@ class ClassEditorDialog(QDialog):
             choice = self._ask_removal(name, total, others)
             if choice is False:
                 return
+            # An earlier move onto this class follows this choice. A later
+            # clear stores None, so those items are cleared too.
+            self._repoint_removals(row, choice)
             for used_name, _count in used:
                 self.removals[used_name] = choice
         self.manager.remove(row)
-        self._fill_table()
+        self._fill_table(pending)
         if self.manager.classes:
             self.table.setCurrentCell(min(row, len(self.manager.classes) - 1), COL_NAME)
 
@@ -229,7 +242,11 @@ class ClassEditorDialog(QDialog):
                 return
             path = chosen
         path = Path(path)
-        self.manager.save(path)
+        try:
+            self.manager.save(path)
+        except OSError as exc:
+            self.clash_label.setText(str(exc))
+            return
         self.manager.class_file_path = path
         self.accept()
 
@@ -267,11 +284,35 @@ class ClassEditorDialog(QDialog):
         target = row + delta
         if target < 0 or target >= len(self.manager.classes):
             return
+        pending = self._pending_values()
         self.manager.move(row, target)
-        self._fill_table()
+        self._fill_table(pending)
         self.table.setCurrentCell(target, COL_NAME)
 
-    def _fill_table(self):
+    def _pending_values(self):
+        """Cells of the unnamed Add row, or ``None`` when there isn't one.
+
+        The row is not in the manager until it has a name, so a rebuild has
+        to copy it across itself.
+        """
+        count = len(self.manager.classes)
+        if self.table.rowCount() != count + 1:
+            return None
+        row = count
+        values = []
+        for col in range(len(_HEADERS)):
+            item = self.table.item(row, col)
+            values.append(item.text() if item is not None else "")
+        return values
+
+    def _repoint_removals(self, row: int, choice):
+        """Send earlier moves that landed on this class to ``choice``."""
+        names = {self.manager.classes[row], *self.manager.aliases.get(row, ())}
+        for old, target in list(self.removals.items()):
+            if target in names:
+                self.removals[old] = choice
+
+    def _fill_table(self, pending=None):
         self._filling = True
         self.table.blockSignals(True)
         try:
@@ -286,6 +327,11 @@ class ClassEditorDialog(QDialog):
                 )
                 for col, text in enumerate(values):
                     self.table.setItem(idx, col, QTableWidgetItem(text))
+            if pending is not None:
+                row = self.table.rowCount()
+                self.table.insertRow(row)
+                for col, text in enumerate(pending):
+                    self.table.setItem(row, col, QTableWidgetItem(text))
         finally:
             self.table.blockSignals(False)
             self._filling = False

@@ -11,6 +11,7 @@ import os
 import math
 from PySide6.QtCore import QTimer, QSize, Qt
 from PySide6.QtWidgets import QListView
+from .class_manager import displayed_class_name
 from .image_worker import ImageLoadWorker
 
 
@@ -119,7 +120,9 @@ class LoaderOpsMixin:
             display_name = os.path.basename(filename)
             if filename in self.image_categories:
                 info = self.image_categories[filename]
-                tip = f"File: {display_name}\nClass: {info['class_name']} (ID: {info['class_id']})"
+                stored = info.get("class_name", "Unknown")
+                cname = displayed_class_name(getattr(self, "_classes", None), stored)
+                tip = f"File: {display_name}\nClass: {cname} (ID: {info['class_id']})"
             else:
                 tip = f"File: {display_name}\nClass: Unallocated"
             item.setToolTip(tip)
@@ -362,7 +365,10 @@ class LoaderOpsMixin:
                 if (folder_path / fn).exists()
                 and not self.hidden_flags.get(fn, False)
                 and fn in self.image_categories
-                and self.image_categories[fn]['class_name'] == selected_filter
+                and displayed_class_name(
+                    getattr(self, "_classes", None),
+                    self.image_categories[fn].get("class_name", ""),
+                ) == selected_filter
             ]
 
         self.original_order = list(self.image_files)

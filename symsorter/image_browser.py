@@ -24,7 +24,7 @@ from .core.image_worker import WorkerSignals, ImageLoadWorker
 from .core.lazy_loader import LazyImageLoader
 from .ui.menus import build_menus
 from .core.cache_manager import CacheManager  # new
-from .core.class_manager import ClassManager  # new
+from .core.class_manager import ClassManager, displayed_class_name  # new
 from .io.classifications import (
     get_classifications_json_path as io_get_json_path,
     build_coco_data as io_build_coco,
@@ -447,7 +447,9 @@ class ImageBrowser(QMainWindow,
         def key_fn(fn):
             if fn in self.image_categories:
                 info = self.image_categories[fn]
-                return (0, info.get('class_name', '').lower(), info.get('class_id', 999), fn)
+                stored = info.get('class_name', '')
+                shown = displayed_class_name(getattr(self, "_classes", None), stored)
+                return (0, shown.lower(), info.get('class_id', 999), fn)
             return (1, 'zzz_unclassified', 999, fn)
 
         self.image_files.sort(key=key_fn)

@@ -317,6 +317,23 @@ class ClassManager:
                 self.aliases[idx] = list(row["aliases"])
 
 
+def displayed_class_name(manager, stored: str) -> str:
+    """Current class name for a stored label.
+
+    ``resolve`` maps an alias to the class. The stored label is kept when the
+    name is unknown. Names are not rewritten on disk.
+    """
+    if manager is None or not stored:
+        return stored or ""
+    idx = manager.resolve(stored)
+    if not isinstance(idx, int):
+        return stored
+    classes = getattr(manager, "classes", None) or []
+    if idx < 0 or idx >= len(classes):
+        return stored
+    return classes[idx]
+
+
 def _alias_list(value) -> list[str]:
     if not isinstance(value, list):
         return []

@@ -5,7 +5,7 @@ import json
 import os
 
 from symsorter import keymap
-from symsorter.core.class_manager import ClassManager
+from symsorter.core.class_manager import ClassManager, displayed_class_name
 
 FILLER_ROLE = Qt.UserRole + 42
 
@@ -177,11 +177,15 @@ class ClassUIMixin:
                 return None
             return self._classes.get_persistent_id(idx)
 
-        apply_class_removals(self.image_categories, dialog.removals, class_id_of)
-        self.has_unsaved_changes = True
+        changed = apply_class_removals(
+            self.image_categories, dialog.removals, class_id_of
+        )
+        if dialog.removals and changed:
+            self.has_unsaved_changes = True
         path = self._classes.class_file_path
         if path:
             self.load_class_file(path)
+        self.update_model_with_categories()
 
     def watch_ambiguous_shortcuts(self):
         """Report an ambiguous shortcut on every grid QAction, including classes."""
@@ -294,9 +298,13 @@ class ClassUIMixin:
             visible = [fn for fn in self.embeddings.keys()
                        if (folder_path / fn).exists() and not hidden.get(fn, False) and fn not in cats]
         else:
+            manager = getattr(self, "_classes", None)
             visible = [fn for fn in self.embeddings.keys()
                        if (folder_path / fn).exists() and not hidden.get(fn, False)
-                       and fn in cats and cats[fn].get("class_name") == filter_text]
+                       and fn in cats and isinstance(cats[fn], dict)
+                       and displayed_class_name(
+                           manager, cats[fn].get("class_name", "")
+                       ) == filter_text]
 
         self.image_files = visible
         self.original_order = list(self.image_files)
@@ -328,7 +336,8 @@ class ClassUIMixin:
 
         if filename in cats:
             info = cats[filename]
-            cname = info.get("class_name", "Unknown")
+            stored = info.get("class_name", "Unknown")
+            cname = displayed_class_name(getattr(self, "_classes", None), stored)
             cid = info.get("class_id", "N/A")
             item.setToolTip(f"File: {display_name}\nClass: {cname} (ID: {cid})")
             item.setText(cname if show_labels else "")

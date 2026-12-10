@@ -5,15 +5,18 @@ No ``exec()``.
 """
 from pathlib import Path
 
+import numpy as np
 import yaml
-from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QDialog
+from PIL import Image
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QStandardItem
+from PySide6.QtWidgets import QApplication, QDialog
 
 from symsorter import keymap
 from symsorter.core.class_manager import ClassManager
 from symsorter.core.folder_flow import adopt_categories
 from symsorter.image_browser import ImageBrowser
-from symsorter.ui.class_editor import ClassEditorDialog
+from symsorter.ui.class_editor import ClassEditorDialog, apply_class_removals
 
 
 def _column(dialog, header):
@@ -195,18 +198,20 @@ def test_reorder_changes_number_keys(qapp):
     manager.add("surface")
     manager.add("deep")
     dialog = ClassEditorDialog(manager, "grid", lambda name: 0)
+    _set(dialog, 0, "Key", "q")
     before, _ = manager.bindings("grid")
-    assert before[0] == ("1",) and before[1] == ("2",)
+    assert before[0] == ("1", "Q") and before[1] == ("2",)
 
-    dialog.table.setCurrentCell(0, 0)
-    dialog.move_down()
+    dialog.table.setCurrentCell(1, 0)
+    dialog.move_up()
 
     after, warnings = manager.bindings("grid")
+    by_name = {name: after[idx] for idx, name in enumerate(manager.classes)}
     assert warnings == []
     assert manager.classes == ["deep", "surface"]
-    assert after[0] == ("1",) and after[1] == ("2",)
+    assert by_name["deep"] == ("1",)
+    assert by_name["surface"] == ("2", "Q")
     assert _names(dialog) == ["deep", "surface"]
-    assert manager.classes[0] == "deep"
 
 
 def test_classes_menu_edits_classes_without_a_shortcut(qapp, monkeypatch):
@@ -346,5 +351,277 @@ def test_save_without_class_file_asks_for_a_path(qapp, tmp_path, monkeypatch):
         assert window.classes == ["surface", "deep"]
         assert window.class_ids == {0: 3, 1: 4}
         assert seen["result"] == QDialog.Accepted
+    finally:
+        _close(window)
+
+
+def _removal_dialog(names, counts):
+    manager = ClassManager()
+    for name in names:
+        manager.add(name)
+    dialog = ClassEditorDialog(
+        manager, "grid", lambda name: counts.get(name, 0)
+    )
+    return manager, dialog
+
+
+def _apply(manager, categories, removals):
+    def class_id_of(target):
+        idx = manager.resolve(target)
+        if idx is None:
+            return None
+        return manager.get_persistent_id(idx)
+
+    return apply_class_removals(categories, removals, class_id_of)
+
+
+def test_move_then_clear_clears_items_from_both_classes(qapp, monkeypatch):
+    """A→B, then clear B: A's pending move follows B, so both sets are cleared."""
+    manager, dialog = _removal_dialog(("surface", "deep"), {"surface": 1, "deep": 1})
+    categories = {
+        "a.jpg": {"class_id": 0, "class_name": "surface"},
+        "b.jpg": {"class_id": 1, "class_name": "deep"},
+    }
+    answers = iter(["deep", None])
+    monkeypatch.setattr(dialog, "_ask_removal", lambda name, count, others: next(answers))
+
+    dialog.table.setCurrentCell(0, 0)
+    dialog.remove_class()
+    dialog.table.setCurrentCell(0, 0)
+    dialog.remove_class()
+
+    assert dialog.removals == {"surface": None, "deep": None}
+    assert _apply(manager, categories, dialog.removals) is True
+    assert categories == {}
+
+
+def test_move_then_move_lands_both_classes_on_the_final_target(qapp, monkeypatch):
+    """A→B, then B→C: items that were moved to B end on C with A's."""
+    manager, dialog = _removal_dialog(
+        ("surface", "deep", "kelp"), {"surface": 1, "deep": 1}
+    )
+    categories = {
+        "a.jpg": {"class_id": 0, "class_name": "surface"},
+        "b.jpg": {"class_id": 1, "class_name": "deep"},
+    }
+    answers = iter(["deep", "kelp"])
+    monkeypatch.setattr(dialog, "_ask_removal", lambda name, count, others: next(answers))
+
+    dialog.table.setCurrentCell(0, 0)
+    dialog.remove_class()
+    dialog.table.setCurrentCell(0, 0)
+    dialog.remove_class()
+
+    assert dialog.removals == {"surface": "kelp", "deep": "kelp"}
+    assert _apply(manager, categories, dialog.removals) is True
+    kelp_id = manager.get_persistent_id(manager.classes.index("kelp"))
+    assert categories["a.jpg"] == {"class_id": kelp_id, "class_name": "kelp"}
+    assert categories["b.jpg"] == {"class_id": kelp_id, "class_name": "kelp"}
+
+
+def _pending_row_text(dialog):
+    assert dialog.table.rowCount() == len(dialog.manager.classes) + 1
+    row = dialog.table.rowCount() - 1
+    return tuple(
+        dialog.table.item(row, col).text() for col in range(dialog.table.columnCount())
+    )
+
+
+def test_pending_add_row_survives_move_and_remove(qapp):
+    manager = ClassManager()
+    manager.add("surface")
+    manager.add("deep")
+    dialog = ClassEditorDialog(manager, "grid", lambda name: 0)
+    dialog.add_class()
+    pending = dialog.table.rowCount() - 1
+    _set(dialog, pending, "Key", "q")
+    _set(dialog, pending, "Colour", "blue")
+    _set(dialog, pending, "Description", "not yet")
+
+    dialog.table.setCurrentCell(1, 0)
+    dialog.move_up()
+    assert manager.classes == ["deep", "surface"]
+    assert _pending_row_text(dialog) == ("", "q", "blue", "not yet")
+
+    dialog.table.setCurrentCell(0, 0)
+    dialog.remove_class()
+    assert manager.classes == ["surface"]
+    assert _pending_row_text(dialog) == ("", "q", "blue", "not yet")
+    assert list(manager.class_keystrokes.values()) == []
+
+
+def test_unsaved_flag_tracks_whether_a_label_changed(qapp, tmp_path, monkeypatch):
+    """Save marks the grid dirty only when a removal actually changes a label."""
+    path = tmp_path / "classes.yaml"
+
+    def open_grid(categories):
+        window = ImageBrowser()
+        window._classes.add("surface")
+        window._classes.add("deep")
+        window._classes.save(path)
+        window.load_class_file(path)
+        window.image_categories = categories
+        window.has_unsaved_changes = False
+        return window
+
+    def save_rename(self):
+        _set(self, 0, "Name", "seafloor")
+        self.save_classes()
+        return self.result()
+
+    window = open_grid({"a.jpg": {"class_id": 0, "class_name": "surface"}})
+    try:
+        monkeypatch.setattr(ClassEditorDialog, "exec", save_rename)
+        window.edit_classes()
+        assert window.image_categories["a.jpg"]["class_name"] == "surface"
+        assert window.has_unsaved_changes is False
+    finally:
+        _close(window)
+
+    def remove_without_a_matching_label(self):
+        self.in_use = lambda name: 1 if name == "surface" else 0
+        self.table.setCurrentCell(0, 0)
+        self.remove_class()
+        self.save_classes()
+        return self.result()
+
+    window = open_grid({"a.jpg": {"class_id": 1, "class_name": "deep"}})
+    try:
+        monkeypatch.setattr(
+            ClassEditorDialog, "_ask_removal", lambda self, name, count, others: "deep"
+        )
+        monkeypatch.setattr(ClassEditorDialog, "exec", remove_without_a_matching_label)
+        window.edit_classes()
+        assert window.image_categories["a.jpg"]["class_name"] == "deep"
+        assert window.has_unsaved_changes is False
+    finally:
+        _close(window)
+
+    def move_surface(self):
+        self.table.setCurrentCell(0, 0)
+        self.remove_class()
+        self.save_classes()
+        return self.result()
+
+    window = open_grid(
+        {
+            "a.jpg": {"class_id": 0, "class_name": "surface"},
+            "b.jpg": {"class_id": 0, "class_name": "surface"},
+        }
+    )
+    try:
+        monkeypatch.setattr(ClassEditorDialog, "exec", move_surface)
+        window.edit_classes()
+        assert window.image_categories["a.jpg"]["class_name"] == "deep"
+        assert window.image_categories["b.jpg"]["class_name"] == "deep"
+        assert window.has_unsaved_changes is True
+    finally:
+        _close(window)
+
+
+def test_save_oserror_keeps_the_dialog_open_and_skips_removals(qapp, tmp_path, monkeypatch):
+    path = tmp_path / "classes.yaml"
+    window = ImageBrowser()
+    held = {}
+    try:
+        window._classes.add("surface")
+        window._classes.add("deep")
+        window._classes.save(path)
+        window.load_class_file(path)
+        window.image_categories = {
+            "a.jpg": {"class_id": 0, "class_name": "surface"},
+        }
+        window.has_unsaved_changes = False
+
+        def edit(self):
+            def boom(save_path):
+                raise OSError("read-only file system")
+
+            self.manager.save = boom
+            self.table.setCurrentCell(0, 0)
+            self.remove_class()
+            self.save_classes()
+            held["result"] = self.result()
+            held["message"] = self.clash_label.text()
+            return self.result()
+
+        monkeypatch.setattr(
+            ClassEditorDialog, "_ask_removal", lambda self, name, count, others: "deep"
+        )
+        monkeypatch.setattr(ClassEditorDialog, "exec", edit)
+        window.edit_classes()
+
+        assert held["result"] != QDialog.Accepted
+        assert held["message"] == "read-only file system"
+        assert window.image_categories["a.jpg"] == {
+            "class_id": 0,
+            "class_name": "surface",
+        }
+        assert window.has_unsaved_changes is False
+        saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert [row["name"] for row in saved["classes"]] == ["surface", "deep"]
+    finally:
+        _close(window)
+
+
+def _filter_class_names(window):
+    skip = {"All Images", "Unallocated"}
+    combo = window.class_filter_combo
+    return [combo.itemText(i) for i in range(combo.count()) if combo.itemText(i) not in skip]
+
+
+def test_grid_rename_shows_alias_labels_as_the_new_class(qapp, tmp_path, monkeypatch):
+    """Labels stay on the old name. The grid, filter, and menu show the new one."""
+    path = tmp_path / "classes.yaml"
+    for name in ("a.jpg", "b.jpg"):
+        Image.fromarray(np.zeros((8, 8, 3), dtype=np.uint8)).save(tmp_path / name)
+
+    window = ImageBrowser()
+    try:
+        window._classes.add("turtle_deep")
+        window._classes.save(path)
+        window.load_class_file(path)
+        window.folder = str(tmp_path)
+        window.embeddings = {
+            "a.jpg": np.ones(4, dtype=np.float32),
+            "b.jpg": np.ones(4, dtype=np.float32),
+        }
+        window.image_files = ["a.jpg", "b.jpg"]
+        window.image_categories = {
+            "a.jpg": {"class_id": 0, "class_name": "turtle_deep"},
+            "b.jpg": {"class_id": 0, "class_name": "turtle_deep"},
+        }
+        window.show_classification_labels = True
+        for filename in window.image_files:
+            item = QStandardItem()
+            item.setData(filename, Qt.UserRole)
+            window.model.appendRow(item)
+        window.update_model_with_categories()
+        assert window.model.item(0).text() == "turtle_deep"
+
+        def edit(self):
+            _set(self, 0, "Name", "deep")
+            self.save_classes()
+            return self.result()
+
+        monkeypatch.setattr(ClassEditorDialog, "exec", edit)
+        window.edit_classes()
+
+        assert window.image_categories["a.jpg"]["class_name"] == "turtle_deep"
+        assert window.image_categories["b.jpg"]["class_name"] == "turtle_deep"
+        assert window._classes.classes == ["deep"]
+        assert window._classes.resolve("turtle_deep") == window.classes.index("deep")
+        assert window.model.item(0).text() == "deep"
+        assert window.model.item(1).text() == "deep"
+        assert "Class: deep" in window.model.item(0).toolTip()
+        assert "turtle_deep" not in window.model.item(0).toolTip()
+        assert "Class: deep" in window.model.item(1).toolTip()
+        assert _class_action_texts(window) == ["1: deep"]
+
+        QApplication.processEvents()
+        assert _filter_class_names(window) == ["deep"]
+
+        window.apply_class_filter("deep")
+        assert window.image_files == ["a.jpg", "b.jpg"]
     finally:
         _close(window)
