@@ -2,6 +2,30 @@ from pathlib import Path
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 
+def yolo_class_indices(image_categories, manager, classes=None):
+    """``({filename: YOLO class index}, skipped)`` for an export.
+
+    The index is the label's CURRENT class's position in the class list, the
+    order ``classes.txt`` is written in, found by name (aliases included). The
+    stored ``class_id`` is never used. Labels whose class no longer exists
+    are skipped and counted.
+    """
+    names = list(manager.classes if manager is not None else (classes or []))
+    indices = {}
+    skipped = 0
+    for filename, info in image_categories.items():
+        stored = str(info.get("class_name", ""))
+        if manager is not None:
+            idx = manager.resolve(stored)
+        else:
+            idx = names.index(stored) if stored in names else None
+        if not isinstance(idx, int) or idx < 0 or idx >= len(names):
+            skipped += 1
+            continue
+        indices[filename] = idx
+    return indices, skipped
+
+
 class ExportDialogsMixin:
     def export_yolo_annotations(self):
         if not self.image_categories or not self.classes:
@@ -15,20 +39,25 @@ class ExportDialogsMixin:
         labels_dir = export_path / "labels"
         labels_dir.mkdir(exist_ok=True)
 
+        manager = getattr(self, "_classes", None)
+        class_names = list(manager.classes) if manager is not None else list(self.classes)
+        indices, skipped = yolo_class_indices(self.image_categories, manager, class_names)
         exported_count = 0
-        for filename, category_info in self.image_categories.items():
+        for filename, class_index in indices.items():
             txt_path = labels_dir / (Path(filename).stem + ".txt")
-            class_id = category_info['class_id']
             with open(txt_path, 'w') as f:
-                f.write(f"{class_id} 0.5 0.5 1.0 1.0\n")
+                f.write(f"{class_index} 0.5 0.5 1.0 1.0\n")
             exported_count += 1
 
         classes_file = export_path / "classes.txt"
         with open(classes_file, 'w') as f:
-            for class_name in self.classes:
+            for class_name in class_names:
                 f.write(f"{class_name}\n")
 
         print(f"Exported {exported_count} YOLO annotations to {export_path}")
+        if skipped:
+            noun = "label" if skipped == 1 else "labels"
+            print(f"Skipped {skipped} {noun} of removed classes")
         print(f"Classes file saved to {classes_file}")
 
     def export_classifications_json_dialog(self):

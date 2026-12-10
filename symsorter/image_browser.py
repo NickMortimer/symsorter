@@ -449,7 +449,8 @@ class ImageBrowser(QMainWindow,
                 info = self.image_categories[fn]
                 stored = info.get('class_name', '')
                 shown = displayed_class_name(getattr(self, "_classes", None), stored)
-                return (0, shown.lower(), info.get('class_id', 999), fn)
+                cid = info.get('class_id')
+                return (0, shown.lower(), 999 if cid is None else cid, fn)
             return (1, 'zzz_unclassified', 999, fn)
 
         self.image_files.sort(key=key_fn)

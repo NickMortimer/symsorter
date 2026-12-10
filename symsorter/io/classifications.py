@@ -80,6 +80,30 @@ def build_coco_data(folder,
         }
         data["categories"].append(ensure_json_serializable(cat))
 
+    used_ids = {c["id"] for c in data["categories"]}
+    removed_ids: dict[str, int] = {}
+
+    def category_for(cat) -> tuple[int, str]:
+        saved = _saved_category(cat, class_manager, classes, class_ids)
+        if saved is not None:
+            return saved
+        # A class that no longer exists: give its name a category of its own,
+        # never the stored id, which a newer class may now hold.
+        stored = str(cat["class_name"])
+        if stored not in removed_ids:
+            cid = max(used_ids, default=-1) + 1
+            used_ids.add(cid)
+            removed_ids[stored] = cid
+            data["categories"].append({
+                "id": cid,
+                "name": stored,
+                "supercategory": "object",
+                "description": "",
+                "keystroke": "",
+                "removed": True,
+            })
+        return removed_ids[stored], stored
+
     image_id = 0
     ann_id = 0
     folder_path = _Path(folder) if folder else _Path(".")
@@ -114,7 +138,7 @@ def build_coco_data(folder,
 
         if filename in image_categories:
             cat = image_categories[filename]
-            category_id, category_name = _saved_category(cat, class_manager)
+            category_id, category_name = category_for(cat)
             ann = {
                 "id": int(ann_id),
                 "image_id": int(image_id),
@@ -139,17 +163,25 @@ def build_coco_data(folder,
     return ensure_json_serializable(data)
 
 
-def _saved_category(cat, manager) -> tuple[int, str]:
-    """Current class id and name. An unresolved stored name is written as stored."""
+def _saved_category(cat, manager, classes, class_ids) -> tuple[int, str] | None:
+    """Current ``(id, name)`` of a label's class, or None if it is no class now.
+
+    Resolved by name (and alias) through ``manager``; without one, by exact
+    name in ``classes``. The stored ``class_id`` is never used: after a class
+    is removed, its id can belong to a class added later.
+    """
     stored = str(cat["class_name"])
-    cid = int(cat["class_id"])
-    if manager is None:
-        return cid, stored
-    idx = manager.resolve(stored)
-    classes = getattr(manager, "classes", None) or []
-    if not isinstance(idx, int) or idx < 0 or idx >= len(classes):
-        return cid, stored
-    return int(manager.get_persistent_id(idx)), str(classes[idx])
+    if manager is not None:
+        idx = manager.resolve(stored)
+        current = getattr(manager, "classes", None) or []
+        if not isinstance(idx, int) or idx < 0 or idx >= len(current):
+            return None
+        return int(manager.get_persistent_id(idx)), str(current[idx])
+    names = [str(n) for n in classes]
+    if stored not in names:
+        return None
+    idx = names.index(stored)
+    return int(class_ids.get(idx, idx)), stored
 
 
 def save_coco_json(npz_file_path: Path, coco_data: dict) -> str:

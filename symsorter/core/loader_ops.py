@@ -11,7 +11,7 @@ import os
 import math
 from PySide6.QtCore import QTimer, QSize, Qt
 from PySide6.QtWidgets import QListView
-from .class_manager import displayed_class_name
+from .class_manager import class_id_text, displayed_class_name
 from .image_worker import ImageLoadWorker
 
 
@@ -122,7 +122,7 @@ class LoaderOpsMixin:
                 info = self.image_categories[filename]
                 stored = info.get("class_name", "Unknown")
                 cname = displayed_class_name(getattr(self, "_classes", None), stored)
-                tip = f"File: {display_name}\nClass: {cname} (ID: {info['class_id']})"
+                tip = f"File: {display_name}\nClass: {cname} ({class_id_text(info.get('class_id'))})"
             else:
                 tip = f"File: {display_name}\nClass: Unallocated"
             item.setToolTip(tip)

@@ -6,6 +6,8 @@ from PySide6.QtCore import Qt, QSize
 import os
 import json
 
+from .class_manager import class_id_text
+
 
 def unknown_class_message(count: int) -> str:
     """One status-bar line for labels whose name is not a current class."""
@@ -48,7 +50,8 @@ def label_from_annotation(ann, categories_by_id, manager):
     alias becomes the current name. Use ``category_id`` only when the
     annotation has no ``category_name``, and then only through the file's own
     categories. Never ``classes[category_id]``. A name that resolves to no
-    current class is kept as stored and reported unresolved.
+    current class is kept as stored, reported unresolved, and gets class id
+    None: its stored id may now belong to another class.
     """
     cid = int(ann["category_id"])
     raw = ann.get("category_name")
@@ -57,15 +60,15 @@ def label_from_annotation(ann, categories_by_id, manager):
         resolved = _resolved_class(manager, stored)
         if resolved is not None:
             return resolved[0], resolved[1], False
-        return stored, cid, True
+        return stored, None, True
     name = categories_by_id.get(cid)
     if name is None:
-        return str(cid), cid, True
+        return str(cid), None, True
     name = str(name).strip()
     resolved = _resolved_class(manager, name)
     if resolved is not None:
         return resolved[0], resolved[1], False
-    return name, cid, True
+    return name, None, True
 
 
 def adopt_categories(manager, categories) -> None:
@@ -74,6 +77,8 @@ def adopt_categories(manager, categories) -> None:
     Number keys then come from ``bindings``, the same rules as a class file.
     Names are not run through ``add``: a classifications file may repeat a
     name, and ``add`` would refuse the second one and fail the whole load.
+    Categories marked ``removed`` hold labels of deleted classes; they are
+    not classes.
     """
     manager.classes = []
     manager.class_keystrokes = {}
@@ -83,6 +88,8 @@ def adopt_categories(manager, categories) -> None:
     manager.aliases = {}
     manager.colours = {}
     for cat in categories:
+        if cat.get("removed"):
+            continue
         idx = len(manager.classes)
         manager.classes.append(str(cat["name"]))
         raw = str(cat.get("keystroke") or "").strip()
@@ -159,7 +166,7 @@ class FolderFlowMixin:
             display_name = os.path.basename(file)
             if file in self.image_categories:
                 info = self.image_categories[file]
-                tip = f"File: {display_name}\nClass: {info['class_name']} (ID: {info['class_id']})"
+                tip = f"File: {display_name}\nClass: {info['class_name']} ({class_id_text(info.get('class_id'))})"
             else:
                 tip = f"File: {display_name}\nClass: Unallocated"
             item.setToolTip(tip)

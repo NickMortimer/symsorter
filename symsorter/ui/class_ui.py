@@ -4,7 +4,7 @@ from pathlib import Path
 import os
 
 from symsorter import keymap
-from symsorter.core.class_manager import ClassManager, displayed_class_name
+from symsorter.core.class_manager import ClassManager, class_id_text, displayed_class_name
 
 FILLER_ROLE = Qt.UserRole + 42
 
@@ -341,8 +341,9 @@ class ClassUIMixin:
             info = cats[filename]
             stored = info.get("class_name", "Unknown")
             cname = displayed_class_name(getattr(self, "_classes", None), stored)
-            cid = info.get("class_id", "N/A")
-            item.setToolTip(f"File: {display_name}\nClass: {cname} (ID: {cid})")
+            item.setToolTip(
+                f"File: {display_name}\nClass: {cname} ({class_id_text(info.get('class_id'))})"
+            )
             item.setText(cname if show_labels else "")
         else:
             item.setToolTip(f"File: {display_name}\nClass: Unallocated")

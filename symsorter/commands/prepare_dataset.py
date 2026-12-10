@@ -236,8 +236,15 @@ def prepare_dataset_command(
         typer.echo(f"Skipped JSON files: {skipped}")
 
 
-def _load_class_assignments(classifications_path: Path) -> dict[str, dict[str, Any]]:
-    """Load COCO classifications.json into thumb filename -> class info mapping."""
+def _load_class_assignments(
+    classifications_path: Path,
+) -> tuple[dict[str, dict[str, Any]], int]:
+    """Load COCO classifications.json into ``(thumb filename -> class info, skipped)``.
+
+    An annotation whose category is marked ``removed`` (its class was deleted)
+    or whose category_id has no category is skipped and counted, never given
+    another class.
+    """
     with classifications_path.open("r", encoding="utf-8") as f:
         data = json.load(f)
 
@@ -245,7 +252,11 @@ def _load_class_assignments(classifications_path: Path) -> dict[str, dict[str, A
     annotations = data.get("annotations") or []
     categories = data.get("categories") or []
 
-    id_to_name = {int(c.get("id")): str(c.get("name", "")) for c in categories if "id" in c}
+    id_to_name = {
+        int(c.get("id")): str(c.get("name", ""))
+        for c in categories
+        if "id" in c and not c.get("removed")
+    }
     id_to_file: dict[int, str] = {}
     for image in images:
         try:
@@ -257,6 +268,7 @@ def _load_class_assignments(classifications_path: Path) -> dict[str, dict[str, A
             id_to_file[image_id] = fname
 
     out: dict[str, dict[str, Any]] = {}
+    skipped = 0
     for ann in annotations:
         try:
             image_id = int(ann.get("image_id"))
@@ -266,11 +278,14 @@ def _load_class_assignments(classifications_path: Path) -> dict[str, dict[str, A
         fname = id_to_file.get(image_id)
         if not fname:
             continue
+        if class_id not in id_to_name:
+            skipped += 1
+            continue
         out[fname] = {
             "class_id": class_id,
-            "class_name": id_to_name.get(class_id, str(class_id)),
+            "class_name": id_to_name[class_id],
         }
-    return out
+    return out, skipped
 
 
 def update_json_from_symsorter_command(
@@ -302,7 +317,12 @@ def update_json_from_symsorter_command(
         typer.echo("Valid source root is required", err=True)
         raise typer.Exit(1)
 
-    assignments = _load_class_assignments(cls_path)
+    assignments, skipped_labels = _load_class_assignments(cls_path)
+    if skipped_labels:
+        if skipped_labels == 1:
+            typer.echo("1 label of a removed or unknown class skipped")
+        else:
+            typer.echo(f"{skipped_labels} labels of removed or unknown classes skipped")
     if not assignments:
         typer.echo("No assigned classes found in classifications.json")
         return

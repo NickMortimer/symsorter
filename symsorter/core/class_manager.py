@@ -338,6 +338,11 @@ class ClassManager:
                 self.aliases[idx] = list(row["aliases"])
 
 
+def class_id_text(class_id) -> str:
+    """Tooltip text for a label's class id; None means its class was removed."""
+    return "(removed class)" if class_id is None else f"ID: {class_id}"
+
+
 def displayed_class_name(manager, stored: str) -> str:
     """Current class name for a stored label.
 
