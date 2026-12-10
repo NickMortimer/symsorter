@@ -1,4 +1,6 @@
 """Class number keys, own keys, aliases, and save."""
+import os
+import stat
 import subprocess
 import sys
 
@@ -273,6 +275,7 @@ def test_save_omits_unset_fields(tmp_path):
 
 
 def test_failed_save_leaves_original_file_unchanged(tmp_path, monkeypatch):
+    """A failure after the temp file exists must not replace or leave that temp."""
     cm = ClassManager()
     cm.add("keep")
     path = tmp_path / "classes.yaml"
@@ -280,14 +283,49 @@ def test_failed_save_leaves_original_file_unchanged(tmp_path, monkeypatch):
     original = path.read_bytes()
     cm.add("extra")
 
-    def boom(*args, **kwargs):
-        raise yaml.YAMLError("disk full")
+    def boom(src, dst):
+        raise OSError("disk full")
 
-    monkeypatch.setattr(yaml, "safe_dump", boom)
-    with pytest.raises(yaml.YAMLError, match="disk full"):
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError, match="disk full"):
         cm.save(path)
     assert path.read_bytes() == original
     assert [p.name for p in tmp_path.iterdir()] == ["classes.yaml"]
+
+
+def test_save_keeps_mode_of_existing_file(tmp_path):
+    cm = ClassManager()
+    cm.add("surface")
+    path = tmp_path / "classes.yaml"
+    path.write_text("placeholder\n", encoding="utf-8")
+    os.chmod(path, 0o644)
+    before = stat.S_IMODE(path.stat().st_mode)
+    assert before == 0o644
+    # 0o077 would create a new file as 0o600, which is also mkstemp's mode.
+    # Staying at 0o644 means save copied this file's mode, not the umask.
+    previous = os.umask(0o077)
+    try:
+        cm.save(path)
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(path.stat().st_mode) == before
+    assert b"surface" in path.read_bytes()
+
+
+def test_save_new_file_uses_umask_mode(tmp_path):
+    cm = ClassManager()
+    cm.add("surface")
+    path = tmp_path / "classes.yaml"
+    assert not path.exists()
+    # 0o027 -> 0o640, which is neither mkstemp's 0o600 nor a hardcoded 0o644.
+    previous = os.umask(0o027)
+    try:
+        cm.save(path)
+        mode = stat.S_IMODE(path.stat().st_mode)
+    finally:
+        os.umask(previous)
+    assert mode == (0o666 & ~0o027)
+    assert b"surface" in path.read_bytes()
 
 
 def test_reload_clears_aliases_and_colours(tmp_path):

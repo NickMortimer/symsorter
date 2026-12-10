@@ -1,4 +1,5 @@
 import os
+import stat
 import tempfile
 from pathlib import Path
 
@@ -216,8 +217,10 @@ class ClassManager:
         """Write YAML ``classes:`` entries. Optional fields are omitted when unset.
 
         The text is written to a temporary file in the same directory, then
-        ``os.replace`` puts it in place. A failure leaves any existing file
-        as it was.
+        ``os.replace`` puts it in place. The temp file is chmod'd first:
+        an existing target keeps its mode, a new file gets ``0o666 & ~umask``.
+        ``mkstemp`` itself is ``0o600``, and replace would otherwise publish
+        that. A failure leaves any existing file as it was.
         """
         entries = []
         for idx, name in enumerate(self.classes):
@@ -245,12 +248,23 @@ class ClassManager:
             default_flow_style=False,
         )
         path = Path(path)
+        if path.exists():
+            mode = stat.S_IMODE(path.stat().st_mode)
+        else:
+            # Reading umask sets it. 0o777 makes a file created in this
+            # window mode 0, rather than world-writable from umask(0).
+            umask = os.umask(0o777)
+            try:
+                mode = 0o666 & ~umask
+            finally:
+                os.umask(umask)
         fd, tmp_name = tempfile.mkstemp(
             prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
         )
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(text)
+            os.chmod(tmp_name, mode)
             os.replace(tmp_name, path)
         except BaseException:
             try:
