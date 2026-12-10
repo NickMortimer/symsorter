@@ -349,6 +349,43 @@ The merge re-reads each thumb's JSON and only writes where the thumb still has n
 - Prefer clear surface (then clear deep) for the first cleaned batch; wave/double-flipper / heavy blur cases → leave unlocked or skip.
 - Lock (`K`) only when the outline is good enough that you do not want to redo it.
 
+## Scoring sealed surveys (stage 5)
+
+`scripts/blind/score_sealed.py` scores every frame of each survey in a surveys file with the frozen detector. It writes `<dets-dir>/<flight>.jsonl` and `manifest.json` (`symsorter.dets_manifest/1`: card and weights sha256, threshold, `scripts/blind/predict_fast.py` and its git commit, date, and per-flight frame and line counts). A non-zero predictor exit stops the run after that flight's current line count is recorded; the next run resumes it. The predictor's own output goes to `<dets-dir>/logs/<k>.log`. The wrapper prints counts only (`survey k/K: frames N, lines M, complete|incomplete`).
+
+It refuses to start when `weights.pt` beside the card does not match the card's `weights_sha256`, or when `scripts/blind/` or `symsorter/blind/scoring.py` has uncommitted changes. `--thr` defaults to 0.2 and `--exclude` to `*/GRAV/*`. `--limit N` scores at most N frames per flight and leaves that flight incomplete (smoke tests). A survey line that matches no root is counted as missing, the others still run, and the process exits non-zero. The predictor itself runs under `/home/mor582/proj/train/venv-rfdetr/bin/python`.
+
+```bash
+/home/mor582/code/symsorter/.venv/bin/python scripts/blind/score_sealed.py \
+  --surveys surveys.txt \
+  --survey-root ROOT \
+  --card ~/proj/models/frozen/r03c-266be6b17ab8/model.json \
+  --dets-dir DETS
+```
+
+## Blind skill slices
+
+`symsorter blind-slices` draws a probability sample of ground cells from drone surveys and writes a blind slice set for reviewers. Each reviewer folder contains only `project.json` and 752×752 JPEG slices (quality 92, no EXIF). The map from a slice back to its frame is a gpg-encrypted key. Never train on a blind set; score a final model against it once and append that use to `benchmark_uses.jsonl`.
+
+`--dry-run` stops after the strata are built and prints counts only (eligible cells per stratum, what `--budget` would take, frames left out); it writes nothing, not even `--out`. Frames the predictor marked unreadable (an `"error"` dets line) are left out and counted as `frames_unreadable`.
+
+Camera poses come from each survey's `*_survey_area_data.csv` (position from the `LatitudeMrk`/`LongitudeMrk` columns; `Model` and `FocalLength` from one exiftool read per survey). Frames the CSV lacks, and surveys without one, are read with exiftool. The report's `pose_rows` counts rows from each (`csv`, `exif`). `--poses exif` reads every frame with exiftool instead. On LAKE the two agree to within 4 mm of position (the CSV keeps 8 decimal places); 8 of 18,211 cells change stratum at the edges, and the stratum totals are the same.
+
+Do not point the command at a sealed survey. Sealed surveys are listed in `~/proj/slices/sealed_surveys.txt` (`manual=yes`). The default `--exclude '*/GRAV/*'` drops those survey lines without opening them. Development runs use a synthetic survey or the unsealed LAKE survey. `--out` must not already exist, and a dets manifest whose weights hash does not match `--predictor-card` is refused before anything is written.
+
+```bash
+symsorter blind-slices \
+  --surveys surveys.txt \
+  --survey-root ROOT \
+  --dets-dir DETS \
+  --golden-root ~/proj/review/golden \
+  --predictor-card model.json \
+  --gpg-recipient KEYID \
+  --out SET_DIR
+```
+
+`surveys.txt` is one `country/site/flight` per line (`#` starts a comment). The command prints counts and an effort table only: slice reviews, unique slices, doubles, and hours at 20 s and 30 s per reviewer.
+
 ## Slice review
 
 Review 624 px slices cut from full drone frames (a `marine_count` slice project) and mark each complete, rejected or skipped. File > **Open Slice Project...**, or `symsorter-gui --slice-project DIR [--survey-root ROOT ...]` (`--survey-root` is repeatable and replaces the project's saved roots, keeping the reviewer name). The first open asks for survey roots (prefilled from Set Survey Roots) and a reviewer name, saved in `project.local.json` (laptop only). Frames are found by flight + stem and must match `frame_wh`; a slice whose frame is missing or the wrong size shows the problem and cannot be saved.
@@ -376,6 +413,82 @@ rsync -av outlines.jsonl deepthinker:/home/mor582/proj/slices/
 rsync -av --exclude project.local.json deepthinker:/home/mor582/proj/slices/slices_r01/project.json ./slices_r01/
 rsync -av --exclude project.local.json ./slices_r01/review.jsonl deepthinker:/home/mor582/proj/slices/slices_r01/
 ```
+
+## Review session (view-once)
+
+Label a flight's detector candidates in one pass over every class we study (e.g. `turtle_deep`, `turtle_surface`, `waves`), seeing each animal once: candidates that are the same object in consecutive photos form a group, and each group is one tile. The grid's top-left cell shows the active reference from the golden libraries; a click on it opens every class's references. Work is split across two machines.
+
+**On deepthinker** (builds the data, run from a folder outside the repos):
+
+```bash
+# 1. Golden library: shortlist train-side thumbs, then pick in the normal grid, then finalise
+symsorter review-golden-shortlist --thumb-roi thumb_roi.csv --survey-root ROOT --out ~/proj/review/golden/turtle/shortlist_v1
+#    laptop: open shortlist_v1/grid.npz in the SymSorter grid, load classes.yaml, press 1 on the picks, save classifications.json
+symsorter review-golden-finalise ~/proj/review/golden/turtle/shortlist_v1 --out-root ~/proj/review/golden   # writes golden/turtle/v<N>
+# 2. Candidates and embeddings for one flight
+symsorter review-build dets.jsonl --flight FLIGHT --survey-id AU/SITE/FLIGHT --survey-root ROOT --out ~/proj/review/FLIGHT
+```
+
+`review-build` finds each frame in `dets.jsonl` by its stem under the `--survey-root` folders (repeatable), only in folders named for the flight: `ROOT/FLIGHT/images/`, `ROOT/FLIGHT/`, `ROOT/<country>/<site>/FLIGHT/`, or `ROOT/` itself when ROOT is the flight folder. It never searches a survey root recursively. An absolute frame path is used only if it exists in a folder named `FLIGHT`. Every frame is found before anything is archived or encoded; if any are missing it stops and lists the first few stems. It refuses a flight or `--survey-id` on the sealed list.
+
+**On the laptop** (runs the GUI): `scripts/review-sync pull`, then in `symsorter-gui` choose File > **Open Review Session...** and pick the flight folder. There is one window per flight, for all classes: the session loads the newest version of every `<flight>/../golden/<class>/v<N>/` (a flight already started reopens on the versions its log started with; a class added since is ignored for that flight). The first open asks for survey roots and a reviewer name (`review.local.json` beside the flight folders, laptop only). Decisions are appended to `<flight>/decisions.jsonl` on every screen; `<flight>/summary.json` is written beside it when the flight finishes. Then `scripts/review-sync push`. The v1 per-class logs (`<flight>/<class>/decisions.jsonl`) are not read by this session; move those `<class>/` folders aside (a v1 row in a log is refused with that advice).
+
+**References.** The grid's top-left cell is the **reference cell** (amber outline): it shows the active reference's picture (or the seed shown in its place, see below), its class and sort on top, and below the **label** clicks will stamp (the manifest item's `label`, else the class). It is never a candidate: clicks, `Shift`-ranges, `U`, `Delete` and ✕ skip it, and the other `rows × cols − 1` cells hold the candidate tiles. Click the cell to open the reference popup: one row per golden class (`turtle` first) with every reference thumb of the class, then the class's seed if one is showing, then the class's sort switch **high / low / look**. Click a thumb to make that reference active (the popup closes); click a seed to make its class active at its current reference, seed kept. `Esc` or a click outside closes the popup. If the screen on view has no marks yet (no stamp, unsure or ✕), a change of reference or sort re-ranks it at once; once anything is marked the screen stays and the change ranks the **next** screen after Enter. The first `turtle` reference is active when a session opens. A reference may have a detector-score range (`score_range: [lo, hi]` or `"auto"`; none unless the manifest sets one); while it is active only groups whose score is inside the range come up. If none are left the window says "Nothing left for <label> in its score range: click another reference." After a screen with stamps, the seed the session added for a label takes its class's place, captioned "seed · <label>" with the label clicks will stamp; picking another reference of that class drops the seed. Z puts references, seeds and sorts back as they were when the undone screen was shown.
+
+**Sort.** Each golden class ranks its screens one of three ways, set in the popup for every reference of the class for the rest of the session: **high** (detector score high first, blended with similarity to the active reference and its label's seeds), **low** (score low first, same blend), **look** (similarity alone, groups with and without a detector score together). With high and low, groups without a score come last. Each screen's row in `decisions.jsonl` records the sort that ranked it (`"sort"`), and resuming restores it.
+
+A golden `manifest.json` may set `"score_weight"` (0–1, default 0.8): how much high and low lean on the detector score versus similarity. It may also set `"sort"`: `"high"`, `"low"` or `"look"` (anything else is refused). Without it: `score_weight` 0 means `look`, the `turtle` class `high`, any other class `look`.
+
+Keys and clicks:
+
+| Action | How |
+|---|---|
+| stamp a tile with the brush (again: clear; stamped with another label or reject: restamp) | click |
+| stamp a range of tiles (reading order, from the last clicked) | `Shift`-click |
+| stamp the other animal while held (release: back) | hold `X` |
+| mark reject while held (clicks, `Shift`-ranges, `A`); sort unchanged | hold `C` |
+| paint unmarked tiles: drag across them after a click (they get what the click put on its tile; already marked tiles are skipped; a click that cleared its tile paints nothing) | click and drag (hold `C`: reject) |
+| fill every unmarked tile with the brush | `A` |
+| look at the whole group; mark single sightings ✕ "reject this sighting only" | right-click (two-finger click on a Mac) opens the group in photo order; click a sighting to toggle ✕; `Esc` or a click outside closes it |
+| mark the tile under the pointer unsure (again: clear) | `U` |
+| clear every stamp, reject mark, unsure mark and ✕ on the screen | `Delete` (`delete`/Backspace on a Mac) |
+| commit the screen (only when every tile is marked; it also commits by itself 1 s after the last tile is marked) | `Enter`, or double-click anywhere on the grid (the double-click's first click does not stamp) |
+| undo the last screen | `Z` |
+| show the detection box (yellow) and other candidates in the tile (dashed cyan) | hold `Space` |
+| centre zoom of the tiles (full context, 192, 128, 64 px) | `+` / `-` (or `Shift+Ctrl+=` / `Shift+Ctrl+-`) |
+| look closer | hover; the wheel over a tile sets how close (192 down to 32 px, remembered; display only, not logged) |
+
+**Brush.** Like the two colour swatches in Paint, the window has a **brush** and a **previous brush**: the last two animal labels used, each remembered with the reference it came with. The reference cell shows what a click stamps in its bottom band (red for reject) and the other swatch above it. Picking an animal reference sets the brush to its label; the old brush becomes previous. **Hold `X`** and clicks stamp the previous animal (e.g. turtle_deep while the brush is turtle_surface); let go and they stamp the brush again. Holding `X` never changes the brushes, the active reference or the sort, and letting go of the window (focus out) ends the hold. Reject is never one of the two: **hold `C`** (next to `X`) and clicks, `Shift`-click ranges and `A` mark reject; let go and clicks stamp the animal again. Holding `C` never changes the sort. A brush change never relabels tiles already stamped. The brushes are not logged; a session opens (or resumes) with the active reference's brush and no previous brush.
+
+**Hunting rejects.** `reject` is a reserved golden class (`golden/reject/v<N>/`, every item labelled `reject`; the label `reject` anywhere else, or any other label in it, is refused). Only animals are classes of their own; waves, benthic, ocean, beach and boats are all reject thumbs, so you never say what kind of reject a tile is. Pick a reject thumb in the popup to rank the flight by "looks like a reject": while it is active every click marks reject and `A` fills the screen with reject. Holding `X` stamps the other animal of the brush pair while it is down; let go and clicks mark reject again. A reject-marked tile is logged exactly as an unstamped one (its group rejected). When the session has reject references, each screen also adds a **reject seed** (logged in `seeds_added` under `reject`): of the tiles whose group was rejected outright, the one least like the reject references and earlier reject seeds, as for stamped labels. Logs started without a `reject` class get no reject seeds.
+
+**How each tile was decided** is logged per screen in the optional field `how` (shown id → `click`, `range`, `drag`, `fill` or `key` for `U`), for every stamped, reject-marked or unsure tile; replay ignores it. It lets you check later whether tiles filled with `A` or painted by a drag hide more misses than clicked ones.
+
+**Every tile must be marked** (stamped with any label, marked reject, or unsure) before a screen leaves. `Enter` or double-click on a screen with unmarked tiles does nothing except flash those tiles red and say "N tiles not marked". Once the last tile is marked the screen commits by itself after 1 second (while the mouse button is down after a click, it waits until you let go); any change in that second restarts the wait (or cancels it if a tile is unmarked again), and `Z` undoes an automatic commit as usual. A reject-marked tile (red ✕ and red frame) is logged exactly as an unstamped tile: its whole group is rejected.
+
+**Enter** commits: a stamped tile labels its whole group (the other sightings are recorded as carried), every unstamped tile rejects its whole group, an unsure tile marks its group unsure, and a ✕ rejects only that sighting (the rest of the group comes back later with its next-best sighting). A stamp and an unsure mark never sit on one tile: `U` on a stamped tile replaces the stamp, a click on an unsure tile stamps it, and a ✕ on the tile's own sighting clears both. A stamped tile shows a blue veil and its label in white capitals; under the pointer it shows plain. A tile whose group has a ✕ shows a small red ✕ badge (top right). A tile whose group has more than one sighting shows an amber ×N badge (N = all its sightings) at the bottom left; it stays visible under the pointer. The header shows the screen, the groups left and the turtle groups so far (groups stamped with a label of a `turtle` reference).
+
+`Enter` and double-click do nothing while any tile on the screen still shows "loading…" or the screen is empty; tiles marked "frame not found" or "frame unreadable" can be decided. If a screen cannot be saved (e.g. disk full) the window says so and keeps the screen.
+
+The screen grid (reference cell included) is fixed when the first screen is decided (tiles at least 160 px); until then it follows the window size, so maximising before the first key takes effect. Resuming on a smaller display is allowed while tiles stay at least 120 px; below that the window waits (and grows if it can) until the grid fits. A candidate set or golden library that changed since the log started is refused.
+
+Sync (run on the laptop; each file has one writer):
+
+```bash
+scripts/review-sync pull   # candidates.json, embeddings.npz, golden/** (manifest, embeddings, thumbs, shortlist.json, classes.yaml, grid.npz)
+scripts/review-sync push   # <flight>/decisions.jsonl, <flight>/summary.json, golden/*/shortlist_v*/classifications.json
+scripts/review-sync both
+```
+
+Several flight folders on the laptop: give the folder, e.g. `scripts/review-sync push ~/review_hybrid`; the deepthinker side is then `proj/review_hybrid` (unless `REVIEW_REMOTE` is set in the environment). Every run prints which folders it syncs.
+
+Settings stick with `scripts/review-sync config REVIEW_HOST=deep` (written to `~/.config/review-sync.conf`, or `REVIEW_SYNC_CONF`; `scripts/review-sync config` shows them). Environment variables still win over the file.
+
+Settings: `REVIEW_HOST` (default `deepthinker`; empty means a local path, then `REVIEW_REMOTE` must be absolute), `REVIEW_REMOTE` (default `proj/review`), `REVIEW_DIR` (default `~/review`), `REVIEW_PYTHON` (default `python3`; must be able to import `symsorter`, used by the push check). `_work/` and `old_v*/` never sync. Keep the golden library under `golden/` in that folder so it syncs with the flights.
+
+Pull keeps a `*.prev` copy of any pulled file it replaces (candidates, embeddings, manifest, `grid.npz`, thumbs too). Push first checks every `<flight>/decisions.jsonl` against its flight's `candidates.json` and aborts, listing the files, if a log was written for different candidates.
+
+**Rebuilding a flight** (`review-build --new-version` on deepthinker archives the reviewed output to `old_v<N>`). Finish with the laptop first: `scripts/review-sync push` the old decisions, rebuild, then on the laptop move `<flight>/decisions.jsonl` and `<flight>/summary.json` into `<flight>/old_v<N>/` (the same `N` deepthinker used) and only then `scripts/review-sync pull`. Pulling before that leaves the old log beside the new candidates, and push will refuse it.
 
 ## Dropcam (best frame per burst, per station)
 
@@ -466,6 +579,41 @@ sand
 - Classification state: `classifications.json` (COCO-style) beside NPZ
 - Prepared dataset map: `symsorter_prepare_map.json` in prepared output folder
 - YOLO export (GUI): `labels/*.txt` and `classes.txt`
+
+## SymSorter apps: full and min
+
+Two installable apps. **min** (the default) is SymSorter Review: dot review, adjudication, and review thumbs. **full** is SymSorter: the image browser, CLIP/DINO encode and sorting, outline slice review with SAM, review thumbs, and the blind tools.
+
+Model weights are not bundled. CLIP and DINO download into the user cache on first use. SAM weights are unchanged: the app looks for `sam_b.pt` the same way it does in a checkout.
+
+With no variant, `bash scripts/build_mac.sh` and `.\scripts\build_windows.ps1` build min. Pass `full` for SymSorter. `--print-plan` prints the variant, spec, and venv path, then exits. Each script makes a clean virtualenv (`build/venv` for min, `build/venv-full` for full), installs that variant's dependencies, installs this package with `--no-deps`, writes `symsorter/_build_info.py`, then runs PyInstaller. Linux and Windows full builds install torch and torchvision from the CPU wheel index (`https://download.pytorch.org/whl/cpu`) so the bundle has no CUDA libraries. The Mac full build uses the default wheels (MPS).
+
+Mac (the architecture of the machine you run it on):
+
+```bash
+bash scripts/build_mac.sh
+bash scripts/build_mac.sh full
+```
+
+Min produces `dist/SymSorter Review.app` and `dist/SymSorter-Review-<version>-<arch>.dmg`. Full produces `dist/SymSorter.app` and `dist/SymSorter-<version>-<arch>.dmg`.
+
+Windows (PowerShell):
+
+```powershell
+.\scripts\build_windows.ps1
+.\scripts\build_windows.ps1 -Variant full
+```
+
+Min produces `dist\SymSorter-Review-<version>-win64.zip`. If Inno Setup's `iscc` is on PATH, the min script also builds the installer from `packaging/symsorter_review.iss`. Full produces `dist\SymSorter-<version>-win64.zip`.
+
+Linux, as a smoke test of the same specs:
+
+```bash
+bash scripts/build_linux_smoke.sh
+bash scripts/build_linux_smoke.sh full
+```
+
+The builds are unsigned. On a Mac, first launch is right-click the app, then Open. On Windows, More info, then Run anyway.
 
 ## Development
 

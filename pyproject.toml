@@ -77,6 +77,7 @@ Documentation = "https://github.com/NickMortimer/symsorter#readme"
 symsorter = "symsorter.cli:main"
 symsorter-gui = "symsorter.gui:main"
 symsorter-encode = "symsorter.cli:encode_command"
+symsorter-review = "symsorter.review_app:main"
 
 [tool.setuptools]
 package-dir = {"" = "."}

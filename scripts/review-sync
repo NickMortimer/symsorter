@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Sync review-session files between this laptop and deepthinker.
+#
+#   review-sync pull   # deepthinker -> laptop: candidates, embeddings, golden library, shortlist grid + thumbs
+#   review-sync push   # laptop -> deepthinker: <flight>/decisions.jsonl, <flight>/summary.json, shortlist classifications.json
+#   review-sync both   # pull, then push
+#   review-sync push ~/review_hybrid   # use this laptop folder; the deepthinker folder is proj/review_hybrid
+#   review-sync config REVIEW_HOST=deep   # remember a setting (in ~/.config/review-sync.conf)
+#
+# Each file has one writer, so a direction only ever sends the files its side writes.
+# Pull keeps a *.prev copy of any pulled file it replaces (candidates, embeddings, manifest, grid.npz, thumbs...). Push refuses stale decision logs.
+# Frame images never cross; _work/ and old_v*/ folders never cross either way.
+#
+# Settings: environment variables, else ~/.config/review-sync.conf (KEY=VALUE lines; REVIEW_SYNC_CONF
+# names another file), else the defaults below. A folder argument sets REVIEW_DIR to it and, unless
+# REVIEW_REMOTE is set in the environment, REVIEW_REMOTE to proj/<folder name>.
+#   REVIEW_HOST    ssh host alias for deepthinker   (default: deepthinker; empty = local path, for tests)
+#   REVIEW_REMOTE  folder on deepthinker            (default: proj/review, relative to home)
+#   REVIEW_DIR     folder on this laptop            (default: ~/review)
+#   REVIEW_PYTHON  python that can import symsorter, runs the push check (default: python3)
+#   RSYNC_DRYRUN_ECHO=1  print the rsync command instead of running it (tests)
+set -euo pipefail
+
+conf="${REVIEW_SYNC_CONF:-$HOME/.config/review-sync.conf}"
+remote_in_env="${REVIEW_REMOTE+x}"   # before the config file can set it
+KEYS="REVIEW_HOST REVIEW_REMOTE REVIEW_DIR REVIEW_PYTHON"
+
+# Read KEY=VALUE lines from the config; the environment wins over the file. Not sourced, so the
+# file can only set these four names.
+if [ -f "$conf" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    key="${line%%=*}"; val="${line#*=}"
+    case " $KEYS " in *" $key "*) ;; *) echo "review-sync: ignoring unknown setting '$key' in $conf" >&2; continue ;; esac
+    val="${val/#\~/$HOME}"
+    if [ -z "${!key+x}" ]; then printf -v "$key" '%s' "$val"; fi
+  done < "$conf"
+fi
+
+config() {
+  [ $# -gt 0 ] || { [ -f "$conf" ] && cat "$conf"; exit 0; }
+  mkdir -p "$(dirname "$conf")"
+  touch "$conf"
+  for kv in "$@"; do
+    key="${kv%%=*}"
+    case "$kv" in *=*) ;; *) echo "review-sync: config needs KEY=VALUE, got '$kv'" >&2; exit 2 ;; esac
+    case " $KEYS " in *" $key "*) ;; *) echo "review-sync: unknown setting '$key' (one of: $KEYS)" >&2; exit 2 ;; esac
+    grep -v "^$key=" "$conf" > "$conf.tmp" || true
+    printf '%s\n' "$kv" >> "$conf.tmp"
+    mv "$conf.tmp" "$conf"
+  done
+  cat "$conf"
+}
+
+mode="${1:-}"
+if [ "$mode" = config ]; then shift; config "$@"; exit 0; fi
+
+if [ -n "${2:-}" ]; then
+  REVIEW_DIR="${2%/}"
+  [ -n "$remote_in_env" ] || REVIEW_REMOTE="proj/$(basename "$REVIEW_DIR")"
+fi
+
+host="${REVIEW_HOST-deepthinker}"
+remote="${REVIEW_REMOTE:-proj/review}"
+local_dir="${REVIEW_DIR:-$HOME/review}"
+if [ -n "$host" ]; then
+  remote_spec="$host:$remote"
+else
+  case "$remote" in
+    /*) remote_spec="$remote" ;;
+    *) echo "review-sync: with an empty REVIEW_HOST, REVIEW_REMOTE must be an absolute path" >&2; exit 1 ;;
+  esac
+fi
+
+# -a keep times, -z compress (the link is slow), -m skip empty dirs.
+# rsync writes to a temp file and renames it, so a reader never sees half a file.
+RSYNC=(rsync -azm --itemize-changes)
+
+run() {
+  if [ -n "${RSYNC_DRYRUN_ECHO:-}" ]; then echo "$@"; else "$@"; fi
+}
+
+pull() {
+  mkdir -p "$local_dir"
+  run "${RSYNC[@]}" \
+    --backup --suffix=.prev \
+    --exclude='_work/' \
+    --exclude='old_v*/' \
+    --include='*/' \
+    --include='candidates.json' \
+    --include='embeddings.npz' \
+    --include='manifest.json' \
+    --include='shortlist.json' \
+    --include='classes.yaml' \
+    --include='grid.npz' \
+    --include='golden/**/thumbs/*.jpg' \
+    --exclude='*' \
+    "$remote_spec/" "$local_dir/"
+}
+
+push() {
+  [ -d "$local_dir" ] || { echo "review-sync: $local_dir does not exist; run 'review-sync pull' first" >&2; exit 1; }
+  rc=0
+  stale=$("${REVIEW_PYTHON:-python3}" -m symsorter.review.syncguard "$local_dir") || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    echo "review-sync: push aborted. These decision logs do not match their flight's candidates.json" >&2
+    echo "(candidates were rebuilt; archive them into old_v<N>/ first, see README):" >&2
+    echo "$stale" >&2
+    exit 1
+  elif [ "$rc" -ne 0 ]; then
+    echo "review-sync: push check failed (see error above). If symsorter is not importable, set REVIEW_PYTHON to the venv python, e.g. REVIEW_PYTHON=~/code/symsorter/.venv/bin/python." >&2
+    exit 1
+  fi
+  run "${RSYNC[@]}" \
+    --exclude='_work/' \
+    --exclude='old_v*/' \
+    --include='*/' \
+    --include='/*/decisions.jsonl' \
+    --include='/*/summary.json' \
+    --include='/golden/*/shortlist_v*/classifications.json' \
+    --exclude='*' \
+    "$local_dir/" "$remote_spec/"
+}
+
+say() { echo "review-sync: $1 $local_dir $2 $remote_spec" >&2; }
+case "$mode" in
+  pull) say pull "<-"; pull ;;
+  push) say push "->"; push ;;
+  both) say sync "<->"; pull; push ;;
+  *) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

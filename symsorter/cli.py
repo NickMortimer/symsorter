@@ -494,6 +494,375 @@ def outline_merge_drafts(
     return outline_merge_drafts_command(zip_path=zip_path, thumbs=thumbs, redo_drafts=redo_drafts)
 
 
+@app.command(name="review-golden-shortlist")
+def review_golden_shortlist(
+    thumb_roi: Path = typer.Option(..., "--thumb-roi", help="thumb_roi.csv"),
+    out: Path = typer.Option(..., "--out", help="Shortlist folder to write"),
+    split: Path = typer.Option(Path("~/proj/slices/split.json").expanduser(), "--split", help="split.json"),
+    sealed: Path = typer.Option(Path("~/proj/slices/sealed_surveys.txt").expanduser(), "--sealed", help="Sealed survey ids"),
+    survey_root: List[Path] = typer.Option([], "--survey-root", help="Survey root holding <flight>/images (repeatable)"),
+    k: int = typer.Option(12, "--k", help="Number of clusters"),
+    exclude_site: List[str] = typer.Option(["GRAV"], "--exclude-site", help="Site to exclude (repeatable)"),
+):
+    """Shortlist golden-library candidates from train-side thumbs.
+
+Then, in the SymSorter grid, open OUT/grid.npz and load OUT/classes.yaml from the menu; mark the
+golden picks (key 1), then run review-golden-finalise OUT."""
+    from .review.encode import DinoEncoder
+    from .review.golden import shortlist
+    counts = shortlist(thumb_roi, split, sealed, list(survey_root), out, DinoEncoder(),
+                       k=k, exclude_sites=tuple(exclude_site))
+    typer.echo(json.dumps(counts))
+    typer.echo(f"Next: open {out / 'grid.npz'} in the SymSorter grid, load {out / 'classes.yaml'} "
+               f"from the menu, mark picks with key 1, then run: symsorter review-golden-finalise {out} --out-root DIR")
+
+
+@app.command(name="review-golden-finalise")
+def review_golden_finalise(
+    shortlist_dir: Path = typer.Argument(..., help="Shortlist folder with classifications.json"),
+    out_root: Path = typer.Option(..., "--out-root", help="Golden library root"),
+    cls: str = typer.Option("turtle", "--class", help="Class name"),
+):
+    """Write the picked thumbs as the next golden library version."""
+    from .review.golden import finalise
+    typer.echo(str(finalise(shortlist_dir, out_root, cls)))
+
+
+@app.command(name="review-build")
+def review_build(
+    dets: Path = typer.Argument(..., help="Detections JSONL (one line per frame: frame, dets)"),
+    flight: str = typer.Option(..., "--flight", help="Flight name"),
+    out: Path = typer.Option(..., "--out", help="Output folder"),
+    survey_id: Optional[str] = typer.Option(None, "--survey-id", help="Survey id (default: flight)"),
+    floor: float = typer.Option(0.2, "--floor", help="Score floor"),
+    sealed: Path = typer.Option(Path("~/proj/slices/sealed_surveys.txt").expanduser(), "--sealed", help="Sealed survey ids"),
+    extras: Optional[Path] = typer.Option(None, "--extras", help="Extra boxes JSONL (frame, box, source)"),
+    detector: str = typer.Option("", "--detector", help="Detector name"),
+    weights: str = typer.Option("", "--weights", help="Detector weights path"),
+    new_version: bool = typer.Option(False, "--new-version", help="Archive existing reviewed output to old_v<N>"),
+    survey_root: List[Path] = typer.Option([], "--survey-root", help="Survey root to find frames in by stem, folders named for the flight only (repeatable)"),
+    pose: Optional[Path] = typer.Option(None, "--pose", help="Pose CSV: fills ground position, line, frame index and groups"),
+    gate: float = typer.Option(4.0, "--gate", help="Grouping gate in metres (with --pose)"),
+    max_gap: int = typer.Option(1, "--max-gap", help="Photos a sighting may skip and still link (with --pose)"),
+):
+    """Build review candidates and embeddings for one flight."""
+    from .review.build import build_flight
+    from .review.encode import DinoEncoder
+    try:
+        c = build_flight(dets, out, flight, DinoEncoder(), sealed=sealed, survey_id=survey_id,
+                         floor=floor, detector=detector, weights=weights, extras=extras,
+                         new_version=new_version, survey_roots=list(survey_root),
+                         pose=pose, gate=gate, max_gap=max_gap)
+    except (ValueError, FileExistsError) as exc:
+        typer.echo(f"review-build: {exc}", err=True)
+        raise typer.Exit(1)
+    frames = len({i.frame_stem for i in c.items})
+    typer.echo(f"{len(c.items)} candidates in {frames} frames")
+    typer.echo(f"{out / 'candidates.json'}\n{out / 'embeddings.npz'}")
+
+
+reviewer_app = typer.Typer(help="Permanent reviewer ids. Names stay in the registry.")
+app.add_typer(reviewer_app, name="reviewer")
+
+
+def _registry_path(path: Optional[Path]):
+    from .blind.reviewers import DEFAULT_REGISTRY
+    return DEFAULT_REGISTRY if path is None else path
+
+
+@reviewer_app.command("add")
+def reviewer_add(
+    name: str = typer.Argument(..., help="Name kept in the registry"),
+    registry: Optional[Path] = typer.Option(None, "--registry", help="Registry jsonl"),
+):
+    """Issue a permanent reviewer id and print it."""
+    from .blind.reviewers import add_reviewer
+    typer.echo(add_reviewer(_registry_path(registry), name))
+
+
+@reviewer_app.command("list")
+def reviewer_list(
+    registry: Optional[Path] = typer.Option(None, "--registry", help="Registry jsonl"),
+):
+    """Print id and name, one reviewer per line."""
+    from .blind.reviewers import load_registry
+    for rid, person in load_registry(_registry_path(registry)).items():
+        typer.echo(f"{rid}\t{person}")
+
+
+@reviewer_app.command("rename")
+def reviewer_rename(
+    rid: str = typer.Argument(..., help="Reviewer id"),
+    name: str = typer.Argument(..., help="New name"),
+    registry: Optional[Path] = typer.Option(None, "--registry", help="Registry jsonl"),
+):
+    """Append a new name for an existing id. The last line wins."""
+    from .blind.reviewers import rename_reviewer
+    try:
+        rename_reviewer(_registry_path(registry), rid, name)
+    except KeyError:
+        typer.echo(f"unknown reviewer id: {rid}", err=True)
+        raise typer.Exit(1)
+
+
+def _echo_blind(report: dict) -> None:
+    """Counts and the effort table. No survey names, paths or frame names."""
+    typer.echo(f"surveys_used {report['surveys_used']}")
+    typer.echo(f"surveys_excluded {report['surveys_excluded']}")
+    typer.echo(f"surveys_refused {report['surveys_refused']}")
+    strata = report["strata"]
+    typer.echo(f"strata M {strata['M']} N {strata['N']} R {strata['R']}")
+    typer.echo(f"excluded_land {report['excluded_land']}")
+    typer.echo(f"uncovered {report['uncovered']}")
+    typer.echo(f"animals {report['animals']}")
+    typer.echo(f"animals_split {report['animals_split']}")
+    typer.echo(f"frames_without_labelme {report['frames_without_labelme']}")
+    typer.echo(f"frames_without_pose {report['frames_without_pose']}")
+    source = report["pose_source"]
+    typer.echo(f"pose_dewarp {source['dewarp']} pose_nominal {source['nominal']}")
+    if report.get("took_all"):
+        typer.echo("budget exceeds population; every eligible cell taken")
+    effort = report["effort"]
+    typer.echo(f"slice_reviews {effort['slice_reviews']}")
+    typer.echo(f"unique {effort['unique']}")
+    typer.echo(f"doubles {effort['doubles']}")
+    for row in effort["per_reviewer"]:
+        typer.echo(
+            f"reviewer {row['reviewer_id']}: {row['slices']} slices, "
+            f"{row['hours_20s']:.2f} h at 20 s, {row['hours_30s']:.2f} h at 30 s"
+        )
+
+
+@app.command(name="blind-slices")
+def blind_slices(
+    surveys: Path = typer.Option(..., "--surveys", help="Survey list: lines country/site/flight, # comments"),
+    survey_root: List[Path] = typer.Option(..., "--survey-root", help="Survey root (repeatable); first that contains the survey wins"),
+    dets_dir: Path = typer.Option(..., "--dets-dir", help="Directory of <flight>.jsonl dets plus manifest.json"),
+    golden_root: Path = typer.Option(..., "--golden-root", help="Golden library root (reject kinds for land exclusion)"),
+    out: Path = typer.Option(..., "--out", help="New output directory; must not already exist"),
+    budget: int = typer.Option(1900, "--budget", help="Unique slices to draw"),
+    shares: str = typer.Option("0.25,0.25,0.50", "--shares", help="M,N,R stratum shares"),
+    lam: float = typer.Option(0.3, "--lam", help="Defensive uniform share in the weights"),
+    eps: float = typer.Option(0.01, "--eps", help="Score floor so every inclusion probability is positive"),
+    reviewers: str = typer.Option("a,b,c,d", "--reviewers", help="Comma-separated reviewer ids"),
+    registry: Optional[Path] = typer.Option(None, "--registry", help="Reviewer registry jsonl"),
+    double: float = typer.Option(0.25, "--double", help="Fraction of slices given to two reviewers"),
+    exclude: List[str] = typer.Option(["*/GRAV/*"], "--exclude", help="Glob matched against the survey line (repeatable)"),
+    height_offsets: Optional[Path] = typer.Option(None, "--height-offsets", help="CSV survey,offset; overrides the fitted height"),
+    gpg_recipient: str = typer.Option(..., "--gpg-recipient", help="gpg key id; the frame map is encrypted to this key"),
+    predictor_card: Path = typer.Option(..., "--predictor-card", help="Frozen model.json; dets manifest weights must match"),
+    device: Optional[str] = typer.Option(None, "--device", help="Torch device for the exclusion encoder"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Count cells per stratum and what --budget would take; write nothing"),
+    poses: str = typer.Option("csv", "--poses", help="csv: read poses from each survey's *_survey_area_data.csv, exiftool for frames it lacks; exif: exiftool for every frame"),
+):
+    """Draw a blind skill-review slice set.
+
+    Each reviewer folder has only project.json and JPEG slices (no EXIF, no
+    survey names). The map from slice to frame is gpg-encrypted. Refuses to
+    start unless the recipient exists and the dets manifest matches the
+    predictor card, and refuses to write into an existing --out. The default
+    --exclude drops every */GRAV/* survey line. Do not point this at a sealed
+    survey; development runs use a synthetic survey or the unsealed LAKE survey.
+    """
+    from .blind.pipeline import BlindOptions, run
+    opts = BlindOptions(
+        surveys=surveys,
+        survey_roots=tuple(survey_root),
+        dets_dir=dets_dir,
+        golden_root=golden_root,
+        out=out,
+        gpg_recipient=gpg_recipient,
+        predictor_card=predictor_card,
+        budget=budget,
+        shares=shares,
+        lam=lam,
+        eps=eps,
+        reviewers=reviewers,
+        double=double,
+        exclude=tuple(exclude),
+        height_offsets=height_offsets,
+        device=device,
+        registry=_registry_path(registry),
+        dry_run=dry_run,
+        poses=poses,
+    )
+    try:
+        report = run(opts)
+        if dry_run:
+            typer.echo(json.dumps(report, indent=2))
+            return
+    except Exception as exc:
+        message = str(exc)
+        if "/" in message or "\\" in message:
+            typer.echo(f"blind-slices: {type(exc).__name__}", err=True)
+        else:
+            typer.echo(f"blind-slices: {type(exc).__name__}: {message}", err=True)
+        raise typer.Exit(1)
+    _echo_blind(report)
+
+
+@app.command(name="adjudication-build")
+def adjudication_build(
+    set_dir: Path = typer.Option(..., "--set", help="Blind set directory (key.jsonl.gpg)"),
+    reviews: List[Path] = typer.Option(..., "--reviews", help="Reviewer folder (repeatable)"),
+    dets_dir: Path = typer.Option(..., "--dets-dir", help="Directory of <flight>.jsonl detections"),
+    thr_floor: float = typer.Option(0.3, "--thr-floor", help="Detection score floor"),
+    judge: str = typer.Option(..., "--judge", help="Registry id recorded on the adjudication"),
+    out: Path = typer.Option(..., "--out", help="New adjudication directory; must not already exist"),
+    gpg_recipient: str = typer.Option(..., "--gpg-recipient", help="gpg key id for the points key"),
+    registry: Optional[Path] = typer.Option(None, "--registry", help="Reviewer registry jsonl"),
+):
+    """Build a source-blind adjudication folder. Prints counts only."""
+    from .blind.adjudicate import build_adjudication
+    from .blind.reviewers import check_ids
+    try:
+        check_ids(_registry_path(registry), [judge])
+        report = build_adjudication(
+            set_dir, list(reviews), dets_dir, thr_floor, judge, out, gpg_recipient,
+        )
+    except Exception as exc:
+        message = str(exc)
+        if "/" in message or "\\" in message:
+            typer.echo(f"adjudication-build: {type(exc).__name__}", err=True)
+        else:
+            typer.echo(f"adjudication-build: {type(exc).__name__}: {message}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"points {report['points']}")
+    typer.echo(f"disputed {report['disputed']}")
+    typer.echo(f"control {report['control']}")
+    typer.echo(f"slices_unreviewed {report['slices_unreviewed']}")
+    for name, count in report["patterns"].items():
+        typer.echo(f"pattern {name} {count}")
+
+
+def _echo_blind_error(command: str, exc: BaseException) -> None:
+    message = str(exc)
+    if "/" in message or "\\" in message:
+        typer.echo(f"{command}: {type(exc).__name__}", err=True)
+    else:
+        typer.echo(f"{command}: {type(exc).__name__}: {message}", err=True)
+
+
+@app.command(name="adjudication-subset")
+def adjudication_subset(
+    adjudication: Path = typer.Option(..., "--adjudication", help="Parent adjudication directory"),
+    set_dir: Path = typer.Option(..., "--set", help="Blind set directory (slice images)"),
+    reviewer_dir: Path = typer.Option(..., "--reviewer-dir", help="Reviewer folder to draw a subset for"),
+    n: int = typer.Option(25, "--n", help="How many disputed points to draw"),
+    judge: str = typer.Option(..., "--judge", help="Registry id recorded on the subset"),
+    out: Path = typer.Option(..., "--out", help="New adjudication directory; must not already exist"),
+    gpg_recipient: str = typer.Option(..., "--gpg-recipient", help="gpg key id for the points key"),
+    registry: Optional[Path] = typer.Option(None, "--registry", help="Reviewer registry jsonl"),
+):
+    """Draw a source-blind subset for one reviewer. Prints the point count only."""
+    from .blind.adjudicate import build_subset
+    from .blind.reviewers import check_ids
+    try:
+        check_ids(_registry_path(registry), [judge])
+        project = build_subset(
+            adjudication, set_dir, reviewer_dir, n, judge, out, gpg_recipient,
+        )
+    except Exception as exc:
+        _echo_blind_error("adjudication-subset", exc)
+        raise typer.Exit(1)
+    typer.echo(f"points {len(project.points)}")
+
+
+@app.command(name="adjudication-agreement")
+def adjudication_agreement(
+    adjudication: Path = typer.Option(..., "--adjudication", help="Nick's adjudication directory"),
+    subset: List[Path] = typer.Option(..., "--subset", help="Reviewer subset directory (repeatable)"),
+    gpg_recipient_home: Optional[Path] = typer.Option(
+        None,
+        "--gpg-recipient-home",
+        help="GNUPGHOME used to decrypt points keys",
+    ),
+):
+    """Compare subset answers with Nick. Prints counts and writes agreement.json."""
+    import os
+    from .blind.adjudicate import agreement_report
+    previous = os.environ.get("GNUPGHOME")
+    if gpg_recipient_home is not None:
+        os.environ["GNUPGHOME"] = str(gpg_recipient_home)
+    try:
+        try:
+            report = agreement_report(adjudication, list(subset))
+        except Exception as exc:
+            _echo_blind_error("adjudication-agreement", exc)
+            raise typer.Exit(1)
+    finally:
+        if gpg_recipient_home is not None:
+            if previous is None:
+                os.environ.pop("GNUPGHOME", None)
+            else:
+                os.environ["GNUPGHOME"] = previous
+    controls = report["controls"]
+    typer.echo(
+        f"controls animal {controls['animal']} total {controls['total']} "
+        f"consistency {controls['consistency']}"
+    )
+    for block in report["subsets"]:
+        typer.echo(
+            f"judge {block['judge']} n {block['n']} "
+            f"agreement {block['agreement']} pooled {block['turtle_pooled']} "
+            f"deep {block['turtle_deep']} surface {block['turtle_surface']}"
+        )
+        for name, value in block["by_class"].items():
+            typer.echo(f"class {name} {value}")
+
+
+@app.command(name="review-simulate")
+def review_simulate(
+    flight_dir: Path = typer.Argument(..., help="Built flight folder (candidates.json, embeddings.npz)"),
+    golden_root: Path = typer.Option(..., "--golden-root", help="Golden root (one folder per class)"),
+    truth: Path = typer.Option(..., "--truth", help="JSON {candidate id: label}"),
+    tiles: int = typer.Option(48, "--tiles", help="Tiles per screen"),
+    label_map: List[str] = typer.Option(
+        [], "--map", help="Rename a truth label to a reference label, TRUTH=LABEL (repeatable)"),
+):
+    """Perfect-reviewer dry run: print screens needed to find 50/80/95/100 % of turtle groups and sightings. Writes nothing."""
+    import numpy as np
+    from .review.contract import combined, load_candidates, load_embeddings
+    from .review.engine import ReviewEngine
+    from .review.references import (
+        check_encoders, is_turtle, label_is_turtle, load_references, ref_specs,
+    )
+    from .review.simulate import simulate
+    c = load_candidates(flight_dir / "candidates.json")
+    ids, tight, context, enc = load_embeddings(flight_dir / "embeddings.npz")
+    if ids != [i.id for i in c.items]:
+        raise typer.BadParameter("embeddings.npz ids do not match candidates.json")
+    refs, used = load_references(golden_root)
+    if not refs:
+        raise typer.BadParameter(f"no golden references under {golden_root}")
+    try:
+        check_encoders(c.encoder, enc, golden_root, used)
+    except ValueError as e:
+        raise typer.BadParameter(str(e))
+    renames = {}
+    for m in label_map:
+        k, sep, v = m.partition("=")
+        if not sep:
+            raise typer.BadParameter(f"--map expects TRUTH=LABEL, got {m!r}")
+        renames[k] = v
+    t = {i: renames.get(lb, lb) for i, lb in json.loads(Path(truth).read_text(encoding="utf-8")).items()}
+    known = {r.label for r in refs}
+    turtle_labels = {r.label for r in refs if is_turtle(r)}
+    for lb in sorted({lb for lb in t.values() if label_is_turtle(lb, turtle_labels, known)}
+                     - known):
+        typer.echo(f"warning: truth label {lb!r} has no reference; its tiles are never stamped",
+                   err=True)
+    emb = combined(tight, context)
+    scores = np.array([np.nan if i.score is None else i.score for i in c.items])
+    specs = ref_specs(refs, emb, scores)
+    ref_for_label = {}
+    for r in refs:
+        ref_for_label.setdefault(r.label, r.id)
+    eng = ReviewEngine(ids, [i.score for i in c.items], emb, [i.group for i in c.items], specs,
+                       tiles, (next((r for r in refs if is_turtle(r)), refs[0])).id)
+    typer.echo(json.dumps(simulate(eng, t, ref_for_label, turtle_labels)))
+
+
 @app.command(name="remap-npz")
 def remap_npz(
     thumbs: Path = typer.Option(

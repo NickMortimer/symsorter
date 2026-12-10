@@ -246,6 +246,13 @@ class ImageBrowser(QMainWindow,
         self._slice_review = open_slice_project_dialog(self, project_dir, survey_roots)
         return self._slice_review
 
+    def open_review_session(self, flight_dir=None):
+        """Open the Review session window for a flight folder (candidates.json + embeddings.npz)."""
+        from .ui.review_window import open_review_session_dialog
+
+        self._review_session = open_review_session_dialog(self, flight_dir)
+        return self._review_session
+
     def open_dropcam(self, folder=None):
         """Open the Dropcam window (pick the best bottom frame per station)."""
         from .ui.dropcam import open_dropcam_dialog

@@ -135,7 +135,7 @@ def _first_named(directory: Path, stem: str) -> Path | None:
     matches = [
         path
         for path in directory.iterdir()
-        if path.is_file() and path.stem == stem and _is_image_name(path.name)
+        if path.stem == stem and _is_image_name(path.name) and path.is_file()
     ]
     if not matches:
         return None
@@ -157,11 +157,21 @@ def _survey_match(root: Path, flight: str, stem: str) -> Path | None:
     return None
 
 
+def _flight_spots(root: Path, flight: str) -> list[Path]:
+    """``{root}/{flight}/images`` then ``{root}/{flight}``: folders named for the flight."""
+    return [root / flight / "images", root / flight]
+
+
 class FrameResolver:
     """Locate an original frame under survey roots; the first match wins."""
 
     def __init__(self, roots: Sequence[Path], *, strict: bool = False) -> None:
-        """``strict=True`` disables the recursive stem-index fallback."""
+        """``strict=True`` disables the recursive stem-index fallback.
+
+        Strict lookups only open folders named for the flight: ``{root}/{flight}/images``,
+        ``{root}/{flight}``, ``{root}/*/{site}/{flight}``, and ``{root}`` itself when the
+        root is the flight folder.
+        """
         self._strict = strict
         self._roots = [Path(root) for root in roots]
         self._by_root: dict[Path, dict[str, Path]] = {}
@@ -171,9 +181,14 @@ class FrameResolver:
         for root in self._roots:
             if not root.is_dir():
                 continue
-            found = _first_named(root / flight / "images", stem)
-            if found is not None:
-                return found
+            for spot in _flight_spots(root, flight):
+                found = _first_named(spot, stem)
+                if found is not None:
+                    return found
+            if root.name == flight:  # root is the flight folder itself: check it before scanning its entries
+                found = _first_named(root, stem)
+                if found is not None:
+                    return found
             found = _survey_match(root, flight, stem)
             if found is not None:
                 return found

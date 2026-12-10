@@ -10,7 +10,20 @@ __version__ = "0.1.0"
 __author__ = "Nick Mortimer"
 __email__ = "nick.mortimer@csiro.au"
 
-from .image_browser import ImageBrowser
-from .clip_encode import load_existing_embeddings
-
 __all__ = ["ImageBrowser", "load_existing_embeddings"]
+
+
+def __getattr__(name):
+    # Lazy: ``import symsorter.review_app`` must not load torch or ImageBrowser.
+    # ``from symsorter import ImageBrowser`` still resolves here.
+    if name == "ImageBrowser":
+        from .image_browser import ImageBrowser
+
+        globals()["ImageBrowser"] = ImageBrowser
+        return ImageBrowser
+    if name == "load_existing_embeddings":
+        from .clip_encode import load_existing_embeddings
+
+        globals()["load_existing_embeddings"] = load_existing_embeddings
+        return load_existing_embeddings
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -37,16 +37,16 @@ class LocalSettings:
     reviewer: str
 
 
-def load_local(project_dir: Path) -> Optional[LocalSettings]:
-    p = Path(project_dir) / LOCAL_NAME
+def load_local(project_dir: Path, name: str = LOCAL_NAME) -> Optional[LocalSettings]:
+    p = Path(project_dir) / name
     if not p.exists():
         return None
     d = json.loads(p.read_text(encoding="utf-8"))
     return LocalSettings([Path(r) for r in d.get("survey_roots", [])], str(d.get("reviewer", "")))
 
 
-def save_local(project_dir: Path, s: LocalSettings) -> None:
-    p = Path(project_dir) / LOCAL_NAME
+def save_local(project_dir: Path, s: LocalSettings, name: str = LOCAL_NAME) -> None:
+    p = Path(project_dir) / name
     p.write_text(json.dumps({"survey_roots": [str(r) for r in s.survey_roots],
                              "reviewer": s.reviewer}, indent=2) + "\n", encoding="utf-8")
 

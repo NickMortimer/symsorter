@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import getpass
+import json
 import math
 import tempfile
 from collections import OrderedDict
@@ -602,10 +603,56 @@ def _ask_settings(parent, roots: list, reviewer: Optional[str] = None) -> Option
 _OPEN: dict = {}  # resolved project dir -> its review dialog (one session per review.jsonl)
 
 
+def _old_blind_schema(project_dir: Path) -> Optional[str]:
+    """The schema string of a dot / adjudication folder from an older version, else None.
+    Without this such a folder falls through to the outline window's survey-root dialog."""
+    path = Path(project_dir) / "project.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    schema = data.get("schema") if isinstance(data, dict) else None
+    if isinstance(schema, str) and schema.startswith(
+            ("symsorter.dot_project/", "symsorter.adjudication_project/")):
+        return schema
+    return None
+
+
+def _is_dot_project(project_dir: Path) -> bool:
+    path = Path(project_dir) / "project.json"
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    from symsorter.blind.dots import PROJECT_SCHEMA
+    return data.get("schema") == PROJECT_SCHEMA
+
+
+def _is_adjudication_project(project_dir: Path) -> bool:
+    path = Path(project_dir) / "project.json"
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    from symsorter.blind.adjudication_files import PROJECT_SCHEMA
+    return data.get("schema") == PROJECT_SCHEMA
+
+
 def open_slice_project_dialog(parent, project_dir: Optional[Path] = None,
-                              survey_roots: Optional[List[Path]] = None) -> Optional[SliceReviewDialog]:
-    """Open the Slice review window. ``survey_roots`` (e.g. from the command line) replace the
-    project's saved roots and are saved; on a first open they prefill the settings dialog."""
+                              survey_roots: Optional[List[Path]] = None) -> Optional[QDialog]:
+    """Open the Slice review window, the dot review window when ``project.json``
+    is the current dot project schema, or the adjudication window for the current
+    adjudication schema. An older dot / adjudication schema is refused with a message. ``survey_roots`` (e.g. from the command line)
+    replace the project's saved roots and are saved; on a first open they prefill the
+    settings dialog."""
     if project_dir is None:
         chosen = QFileDialog.getExistingDirectory(parent, "Open slice project")
         if not chosen:
@@ -618,6 +665,34 @@ def open_slice_project_dialog(parent, project_dir: Optional[Path] = None,
         existing.raise_()
         existing.activateWindow()
         return existing
+    if _is_dot_project(project_dir):
+        try:
+            from symsorter.ui.dot_review import DotReviewDialog
+            dlg = DotReviewDialog(project_dir, parent)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(parent, "Cannot open slice project", str(exc))
+            return None
+        _OPEN[key] = dlg
+        dlg.show()
+        return dlg
+    if _is_adjudication_project(project_dir):
+        try:
+            from symsorter.ui.adjudication import AdjudicationDialog
+            dlg = AdjudicationDialog(project_dir, parent)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(parent, "Cannot open slice project", str(exc))
+            return None
+        _OPEN[key] = dlg
+        dlg.show()
+        return dlg
+    old = _old_blind_schema(project_dir)
+    if old is not None:
+        QMessageBox.warning(
+            parent, "Cannot open slice project",
+            f"This folder was made by an older version ({old}). Blind folders are now "
+            "symsorter.dot_project/2 / symsorter.adjudication_project/2: pull a new copy "
+            "(SymSorter Review → Pull…) or ask for one.")
+        return None
     try:
         local = load_local(project_dir)
         fresh = local is None
