@@ -193,17 +193,18 @@ the merges. Nothing is pushed or merged into `main` without Nick.
 - How the grid marks proposed goldens and seen/unseen items, within the existing overlay style.
 - The layout-safe key for crop zoom.
 
-## Open questions for Nick
+## Questions for Nick (1–2 decided)
 
 1. **Letter keys in existing class files.** Numbers 1–9 become the classes, in file order, on every screen.
    Existing `classes.yaml` files may give a class a letter (`keystroke: p`), which can clash with tool keys.
    Proposed: a class's own `keystroke` stays as an **extra** key only if it is free in the keymap; a clashing one
    is ignored with a warning naming the clash, and the file still loads. Classes after the ninth are reached by
-   their own key or the class menu.
+   their own key or the class menu. **Decided (Nick, 10 December): yes.**
 2. **Seal check when an item's survey is unknown** (a plain folder, or no `survey` in `items.json`). Proposed:
    **refuse** to save it as a golden, with "survey unknown: add items.json with survey to use these as goldens".
    Safe, but blocks goldens from plain folders until they carry survey names. The sealed/dropped/locked lists
-   stay at `~/proj/slices/` by default, as a setting, injectable for tests.
+   stay at `~/proj/slices/` by default, as a setting, injectable for tests. **Decided (Nick, 10 December):
+   refuse.**
 3. **Reviewer in plain folders:** take it from `review.json` in the folder when present, else from the app's
    reviewer setting (as the review app does)? *(Proposed: yes.)*
 4. **Collapsed sightings in the grid:** show the highest-score look *(proposed)*, or the sharpest?
