@@ -404,6 +404,9 @@ class LoaderOpsMixin:
 
     # Optional: keep COCO builder here if you want it out of ImageBrowser
     def build_coco_data(self):
+        from ..reviewer import resolve_reviewer
+        folder = getattr(self, "folder", None) or ""
+        reviewer = resolve_reviewer(Path(folder)) if folder else None
         return io_build_coco(
             self.folder,
             self.embeddings,
@@ -415,4 +418,5 @@ class LoaderOpsMixin:
             getattr(self, 'embedding_metadata', {}),
             getattr(self, 'cached_dimensions', {}),
             getattr(self, 'class_ids', {}),
+            reviewer=reviewer,
         )

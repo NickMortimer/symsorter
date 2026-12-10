@@ -181,7 +181,11 @@ class FolderFlowMixin:
                     continue
                 cid = int(ann['category_id'])
                 cname = cats.get(cid, self.classes[cid] if cid < len(self.classes) else str(cid))
-                self.image_categories[filename] = {'class_id': cid, 'class_name': cname}
+                entry = {'class_id': cid, 'class_name': cname}
+                label_time = ann.get('time')
+                if label_time is not None and str(label_time).strip():
+                    entry['time'] = str(label_time).strip()
+                self.image_categories[filename] = entry
             print(f"Loaded from JSON: {len(self.image_categories)} classifications, {sum(1 for v in self.hidden_flags.values() if v)} hidden images")
             return True
         except Exception as e:

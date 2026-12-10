@@ -2,6 +2,8 @@ import bisect
 import os
 from PySide6.QtCore import Qt
 
+import symsorter.reviewer as reviewer_mod
+
 
 class AssignmentOpsMixin:
     def assign_class_to_selected(self, class_idx):
@@ -18,13 +20,15 @@ class AssignmentOpsMixin:
         class_name = self.classes[class_idx]
         persistent_id = int(self.class_ids.get(class_idx, class_idx))
         assigned_count = 0
+        label_time = reviewer_mod.utc_now_z()
 
         for index in indexes:
             filename = index.data(Qt.UserRole)
             if filename:
                 self.image_categories[filename] = {
                     'class_id': persistent_id,
-                    'class_name': class_name
+                    'class_name': class_name,
+                    'time': label_time,
                 }
                 assigned_count += 1
 

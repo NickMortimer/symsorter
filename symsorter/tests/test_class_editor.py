@@ -19,6 +19,11 @@ from symsorter.image_browser import ImageBrowser
 from symsorter.ui.class_editor import ClassEditorDialog, apply_class_removals
 
 
+def _without_time(info):
+    """Class identity only. A move also records ``time``."""
+    return {key: value for key, value in info.items() if key != "time"}
+
+
 def _column(dialog, header):
     for col in range(dialog.table.columnCount()):
         item = dialog.table.horizontalHeaderItem(col)
@@ -272,9 +277,16 @@ def test_grid_save_moves_categories_and_reloads(qapp, tmp_path, monkeypatch):
 
         deep_id = window.class_ids[window.classes.index("deep")]
         assert deep_id == 1
-        assert window.image_categories["a.jpg"] == {"class_id": 1, "class_name": "deep"}
-        assert window.image_categories["b.jpg"] == {"class_id": 1, "class_name": "deep"}
+        assert _without_time(window.image_categories["a.jpg"]) == {
+            "class_id": 1,
+            "class_name": "deep",
+        }
+        assert _without_time(window.image_categories["b.jpg"]) == {
+            "class_id": 1,
+            "class_name": "deep",
+        }
         assert window.image_categories["c.jpg"]["class_name"] == "deep"
+        assert "time" not in window.image_categories["c.jpg"]
         assert window.has_unsaved_changes is True
         assert window.classes == ["deep"]
         assert _class_action_texts(window) == ["1: deep"]
@@ -415,8 +427,8 @@ def test_move_then_move_lands_both_classes_on_the_final_target(qapp, monkeypatch
     assert dialog.removals == {"surface": "kelp", "deep": "kelp"}
     assert _apply(manager, categories, dialog.removals) is True
     kelp_id = manager.get_persistent_id(manager.classes.index("kelp"))
-    assert categories["a.jpg"] == {"class_id": kelp_id, "class_name": "kelp"}
-    assert categories["b.jpg"] == {"class_id": kelp_id, "class_name": "kelp"}
+    assert _without_time(categories["a.jpg"]) == {"class_id": kelp_id, "class_name": "kelp"}
+    assert _without_time(categories["b.jpg"]) == {"class_id": kelp_id, "class_name": "kelp"}
 
 
 def _pending_row_text(dialog):
@@ -700,11 +712,11 @@ def test_move_onto_empty_class_then_choose_another_class(
             ("deep", 2, ["kelp"]),
         ]
         kelp_id = window.class_ids[window.classes.index("kelp")]
-        assert window.image_categories["a.jpg"] == {
+        assert _without_time(window.image_categories["a.jpg"]) == {
             "class_id": kelp_id,
             "class_name": "kelp",
         }
-        assert window.image_categories["b.jpg"] == {
+        assert _without_time(window.image_categories["b.jpg"]) == {
             "class_id": kelp_id,
             "class_name": "kelp",
         }

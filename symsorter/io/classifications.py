@@ -40,7 +40,8 @@ def build_coco_data(folder,
                     image_categories,
                     embedding_metadata=None,
                     cached_dimensions=None,
-                    class_ids=None):
+                    class_ids=None,
+                    reviewer=None):
     # class_ids: dict[index -> persistent id], if None fallback to index
     try:
         from PIL import Image
@@ -122,10 +123,16 @@ def build_coco_data(folder,
                 "iscrowd": 0,
                 "segmentation": []
             }
+            label_time = cat.get("time") if isinstance(cat, dict) else None
+            if label_time is not None and str(label_time).strip():
+                ann["time"] = str(label_time).strip()
             data["annotations"].append(ensure_json_serializable(ann))
             ann_id += 1
 
         image_id += 1
+
+    if reviewer and (reviewer[0] or reviewer[1]):
+        data["reviewer"] = {"id": reviewer[0], "name": reviewer[1]}
 
     return ensure_json_serializable(data)
 

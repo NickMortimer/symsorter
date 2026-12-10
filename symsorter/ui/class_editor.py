@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+import symsorter.reviewer as reviewer_mod
 from symsorter.core.class_manager import ClassManager
 
 COL_NAME = 0
@@ -146,6 +147,7 @@ def apply_class_removals(categories: dict, removals: dict, class_id_of) -> bool:
             continue
         info["class_name"] = target
         info["class_id"] = class_id
+        info["time"] = reviewer_mod.utc_now_z()
         changed = True
     return changed
 
