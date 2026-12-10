@@ -561,6 +561,41 @@ def review_build(
     typer.echo(f"{out / 'candidates.json'}\n{out / 'embeddings.npz'}")
 
 
+@app.command(name="review-export-thumbs")
+def review_export_thumbs(
+    flight: Path = typer.Argument(
+        ..., help="Flight folder with candidates.json and embeddings.npz"
+    ),
+    survey_root: List[Path] = typer.Option(
+        ...,
+        "--survey-root",
+        help="Survey root to find frames in by stem, folders named for the flight only (repeatable)",
+    ),
+):
+    """Write context-crop thumbs so the grid can open this flight."""
+    from .outline.frames import FrameResolver
+    from .review.contract import ContractError, load_candidates
+    from .review.export_thumbs import export_thumbs
+
+    flight = Path(flight)
+    try:
+        cands = load_candidates(flight / "candidates.json")
+        resolver = FrameResolver(list(survey_root), strict=True)
+
+        def frame_path(cand):
+            return resolver.find(cands.flight, cand.frame_stem)
+
+        written = export_thumbs(flight, frame_path)
+    except (ContractError, OSError) as exc:
+        typer.echo(f"review-export-thumbs: {exc}", err=True)
+        raise typer.Exit(1)
+    skipped = len(cands.items) - written
+    typer.echo(f"{written} thumbs")
+    if skipped:
+        typer.echo(f"{skipped} candidates skipped (frame not found)")
+    typer.echo(str(flight / "thumbs"))
+
+
 reviewer_app = typer.Typer(help="Permanent reviewer ids. Names stay in the registry.")
 app.add_typer(reviewer_app, name="reviewer")
 
