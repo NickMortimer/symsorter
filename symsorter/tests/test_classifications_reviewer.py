@@ -8,6 +8,7 @@ from PIL import Image
 from PySide6.QtCore import QItemSelectionModel, QSettings as _RealQSettings
 
 from symsorter.image_browser import ImageBrowser
+from symsorter.ui.class_editor import ClassEditorDialog
 
 TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 KNOWN_TIME = "2026-12-10T05:12:33Z"
@@ -294,5 +295,296 @@ def test_backup_restore_does_not_invent_time(qapp):
             "class_name": "turtle",
         }
         assert window.image_categories["b.jpg"]["time"] == KNOWN_TIME
+    finally:
+        window.close()
+
+
+def _arm_classes(window, names, ids, aliases=None):
+    manager = window._classes
+    manager.classes = list(names)
+    manager.class_ids = dict(ids)
+    manager.id_to_index = {cid: idx for idx, cid in ids.items()}
+    manager.aliases = dict(aliases or {})
+    window.classes = manager.classes
+    window.class_ids = manager.class_ids
+
+
+def _write_classifications(folder, document):
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "classifications.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+def _open_for_load(folder):
+    window = ImageBrowser()
+    window.folder = str(folder)
+    window.npz_file_path = folder / "embeddings.npz"
+    return window
+
+
+def test_load_keeps_removed_class_when_its_id_is_reused(qapp, tmp_path):
+    """category_name wins over a category id that now belongs to another class."""
+    folder = tmp_path / "set"
+    _write_classifications(
+        folder,
+        {
+            "categories": [{"id": 0, "name": "newt"}],
+            "images": [
+                {"id": 0, "file_name": "a.jpg"},
+                {"id": 1, "file_name": "b.jpg"},
+            ],
+            "annotations": [
+                {"id": 0, "image_id": 0, "category_id": 0, "category_name": "C"},
+                {"id": 1, "image_id": 1, "category_id": 0, "category_name": "C"},
+            ],
+        },
+    )
+    window = _open_for_load(folder)
+    seen = []
+    window.statusBar().showMessage = lambda text, timeout=0: seen.append(text)
+    try:
+        _arm_classes(window, ["newt"], {0: 0})
+        assert window.load_classifications_json() is True
+        assert window.image_categories["a.jpg"]["class_name"] == "C"
+        assert window.image_categories["b.jpg"]["class_name"] == "C"
+        assert seen == [
+            "2 labels use a class name that is not in the current class list"
+        ]
+    finally:
+        window.close()
+
+
+def test_load_resolves_alias_to_the_current_name(qapp, tmp_path):
+    folder = tmp_path / "set"
+    _write_classifications(
+        folder,
+        {
+            "categories": [{"id": 0, "name": "newt"}],
+            "images": [{"id": 0, "file_name": "a.jpg"}],
+            "annotations": [
+                {"id": 0, "image_id": 0, "category_id": 0, "category_name": "surface"}
+            ],
+        },
+    )
+    window = _open_for_load(folder)
+    try:
+        _arm_classes(window, ["seafloor"], {0: 7}, aliases={0: ["surface"]})
+        assert window.load_classifications_json() is True
+        assert window.image_categories["a.jpg"]["class_name"] == "seafloor"
+        assert window.image_categories["a.jpg"]["class_id"] == 7
+        assert "not in the current class list" not in window.statusBar().currentMessage()
+    finally:
+        window.close()
+
+
+def test_old_id_only_file_loads_through_its_own_categories(qapp, tmp_path):
+    """No category_name: the id is the file's category id, not a class-list index."""
+    folder = tmp_path / "set"
+    _write_classifications(
+        folder,
+        {
+            "categories": [{"id": 4, "name": "turtle"}],
+            "images": [{"id": 0, "file_name": "a.jpg"}],
+            "annotations": [{"id": 0, "image_id": 0, "category_id": 4}],
+        },
+    )
+    window = _open_for_load(folder)
+    try:
+        # Index 4 is not turtle. The file's categories say id 4 is turtle.
+        _arm_classes(window, ["newt", "turtle"], {0: 0, 1: 4})
+        assert window.load_classifications_json() is True
+        assert window.image_categories["a.jpg"]["class_name"] == "turtle"
+        assert window.image_categories["a.jpg"]["class_id"] == 4
+        assert "not in the current class list" not in window.statusBar().currentMessage()
+    finally:
+        window.close()
+
+
+def test_load_does_not_relabel_by_class_list_index(qapp, tmp_path):
+    folder = tmp_path / "set"
+    _write_classifications(
+        folder,
+        {
+            "categories": [{"id": 5, "name": "turtle"}],
+            "images": [{"id": 0, "file_name": "a.jpg"}],
+            "annotations": [{"id": 0, "image_id": 0, "category_id": 0}],
+        },
+    )
+    window = _open_for_load(folder)
+    seen = []
+    window.statusBar().showMessage = lambda text, timeout=0: seen.append(text)
+    try:
+        _arm_classes(window, ["newt"], {0: 0})
+        assert window.load_classifications_json() is True
+        assert "a.jpg" in window.image_categories
+        assert window.image_categories["a.jpg"]["class_name"] != "newt"
+        assert window.image_categories["a.jpg"]["class_name"] == "0"
+        assert seen == [
+            "1 label uses a class name that is not in the current class list"
+        ]
+    finally:
+        window.close()
+
+
+def test_rename_then_save_writes_the_current_category_name(qapp, tmp_path, monkeypatch):
+    folder = tmp_path / "set"
+    folder.mkdir()
+    Image.fromarray(np.zeros((8, 8, 3), dtype=np.uint8)).save(folder / "a.jpg")
+    _ini_settings(monkeypatch, tmp_path / "settings.ini", {})
+    classes = folder / "classes.yaml"
+    window = ImageBrowser()
+    try:
+        window._classes.add("surface")
+        window._classes.save(classes)
+        window.load_class_file(classes)
+        window.folder = str(folder)
+        window.npz_file_path = folder / "embeddings.npz"
+        window.embeddings = {"a.jpg": np.ones(4, dtype=np.float32)}
+        window.hidden_flags = {}
+        window.cached_dimensions = {}
+        window.image_categories = {
+            "a.jpg": {"class_id": window.class_ids[0], "class_name": "surface"},
+        }
+
+        def edit(self):
+            for col in range(self.table.columnCount()):
+                item = self.table.horizontalHeaderItem(col)
+                if item is not None and item.text() == "Name":
+                    self.table.item(0, col).setText("seafloor")
+                    break
+            self.save_classes()
+            return self.result()
+
+        monkeypatch.setattr(ClassEditorDialog, "exec", edit)
+        window.edit_classes()
+        assert window.image_categories["a.jpg"]["class_name"] == "surface"
+        window.save_classifications_json()
+        saved = json.loads((folder / "classifications.json").read_text(encoding="utf-8"))
+        assert saved["annotations"][0]["category_name"] == "seafloor"
+        assert saved["annotations"][0]["category_id"] == window.class_ids[0]
+    finally:
+        window.close()
+
+
+def test_resave_keeps_reviewer_loaded_from_classifications(qapp, tmp_path, monkeypatch):
+    """No review.json and no settings: the reviewer already in the file stays."""
+    folder = tmp_path / "set"
+    folder.mkdir()
+    Image.fromarray(np.zeros((8, 8, 3), dtype=np.uint8)).save(folder / "a.jpg")
+    _ini_settings(monkeypatch, tmp_path / "settings.ini", {})
+    document = {
+        "categories": [{"id": 0, "name": "turtle"}],
+        "images": [{"id": 0, "file_name": "a.jpg"}],
+        "annotations": [
+            {"id": 0, "image_id": 0, "category_id": 0, "category_name": "turtle"}
+        ],
+        "reviewer": {"id": "R-1", "name": "Ada"},
+    }
+    path = folder / "classifications.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    window = ImageBrowser()
+    window.folder = str(folder)
+    window.npz_file_path = folder / "embeddings.npz"
+    window.embeddings = {"a.jpg": np.ones(4, dtype=np.float32)}
+    window.classes = []
+    window.hidden_flags = {}
+    window.cached_dimensions = {}
+    try:
+        assert window.load_classifications_json() is True
+        window.save_classifications_json()
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["reviewer"] == {"id": "R-1", "name": "Ada"}
+    finally:
+        window.close()
+
+
+def test_missing_file_does_not_keep_a_previous_reviewer(qapp, tmp_path, monkeypatch):
+    """Loading a folder with no classifications.json drops the reviewer from the last one."""
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    Image.fromarray(np.zeros((8, 8, 3), dtype=np.uint8)).save(first / "a.jpg")
+    Image.fromarray(np.zeros((8, 8, 3), dtype=np.uint8)).save(second / "b.jpg")
+    _ini_settings(monkeypatch, tmp_path / "settings.ini", {})
+    (first / "classifications.json").write_text(
+        json.dumps(
+            {
+                "categories": [{"id": 0, "name": "turtle"}],
+                "images": [{"id": 0, "file_name": "a.jpg"}],
+                "annotations": [
+                    {
+                        "id": 0,
+                        "image_id": 0,
+                        "category_id": 0,
+                        "category_name": "turtle",
+                    }
+                ],
+                "reviewer": {"id": "R-1", "name": "Ada"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    window = ImageBrowser()
+    window.folder = str(first)
+    window.npz_file_path = first / "embeddings.npz"
+    window.embeddings = {"a.jpg": np.ones(4, dtype=np.float32)}
+    window.classes = []
+    window.hidden_flags = {}
+    window.cached_dimensions = {}
+    try:
+        assert window.load_classifications_json() is True
+        window.folder = str(second)
+        window.npz_file_path = second / "embeddings.npz"
+        window.embeddings = {"b.jpg": np.ones(4, dtype=np.float32)}
+        assert window.load_classifications_json() is False
+        window.save_classifications_json()
+        saved = json.loads((second / "classifications.json").read_text(encoding="utf-8"))
+        assert "reviewer" not in saved
+    finally:
+        window.close()
+
+
+def test_settings_reviewer_beats_the_one_stored_in_the_file(qapp, tmp_path, monkeypatch):
+    folder = tmp_path / "set"
+    folder.mkdir()
+    Image.fromarray(np.zeros((8, 8, 3), dtype=np.uint8)).save(folder / "a.jpg")
+    _ini_settings(
+        monkeypatch,
+        tmp_path / "settings.ini",
+        {"reviewer/id": "R-9", "reviewer/name": "Grace"},
+    )
+    path = folder / "classifications.json"
+    path.write_text(
+        json.dumps(
+            {
+                "categories": [{"id": 0, "name": "turtle"}],
+                "images": [{"id": 0, "file_name": "a.jpg"}],
+                "annotations": [
+                    {
+                        "id": 0,
+                        "image_id": 0,
+                        "category_id": 0,
+                        "category_name": "turtle",
+                    }
+                ],
+                "reviewer": {"id": "R-1", "name": "Ada"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    window = ImageBrowser()
+    window.folder = str(folder)
+    window.npz_file_path = folder / "embeddings.npz"
+    window.embeddings = {"a.jpg": np.ones(4, dtype=np.float32)}
+    window.classes = []
+    window.hidden_flags = {}
+    window.cached_dimensions = {}
+    try:
+        assert window.load_classifications_json() is True
+        window.save_classifications_json()
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["reviewer"] == {"id": "R-9", "name": "Grace"}
     finally:
         window.close()

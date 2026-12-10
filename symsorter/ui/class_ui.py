@@ -1,7 +1,6 @@
 from PySide6.QtGui import QAction, QKeySequence, QShortcutEvent
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from pathlib import Path
-import json
 import os
 
 from symsorter import keymap
@@ -52,6 +51,16 @@ def canonical_key(sequence):
         return keymap.normalise_key(text)
     except ValueError:
         return text
+
+
+def note_class_file_redirect(window, original, written) -> None:
+    """Status bar: a text class file was left in place and YAML was written beside it."""
+    bar = window.statusBar() if hasattr(window, "statusBar") else None
+    if bar is None or written is None:
+        return
+    bar.showMessage(
+        f"Saved classes to {Path(written).name}; left {Path(original).name} unchanged"
+    )
 
 
 def show_binding_warnings(window, warnings):
@@ -189,10 +198,13 @@ class ClassUIMixin:
         )
         if dialog.removals and changed:
             self.has_unsaved_changes = True
+        redirected = getattr(dialog, "redirected_from", None)
         path = self._classes.class_file_path
         if path:
             self.load_class_file(path)
         self.update_model_with_categories()
+        if redirected is not None:
+            note_class_file_redirect(self, redirected, self._classes.class_file_path)
 
     def watch_ambiguous_shortcuts(self):
         """Report an ambiguous shortcut on every grid QAction, including classes."""
@@ -257,29 +269,13 @@ class ClassUIMixin:
         combo.addItem("All Images")
         combo.addItem("Unallocated")
 
-        json_cats = []
-        folder = getattr(self, "folder", "")
-        if folder:
-            jpath = Path(folder) / "classifications.json"
-            if jpath.exists():
-                try:
-                    with open(jpath, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                    json_cats = [c["name"] for c in data.get("categories", []) if "name" in c]
-                except Exception:
-                    pass
-
-        file_classes = getattr(self, "classes", []) or []
-
-        merged = []
-        for n in json_cats:
-            if n not in merged:
-                merged.append(n)
-        for n in file_classes:
-            if n not in merged:
-                merged.append(n)
-
-        for name in sorted(merged):
+        # Current class names only. A classifications.json category list still
+        # has the name from before a rename, and that is not a class anymore.
+        file_classes = []
+        for name in getattr(self, "classes", []) or []:
+            if name not in file_classes:
+                file_classes.append(name)
+        for name in sorted(file_classes):
             combo.addItem(name)
 
         idx = combo.findText(current)

@@ -159,6 +159,7 @@ class ClassEditorDialog(QDialog):
         self.screen = screen
         self.in_use = in_use
         self.removals: dict[str, str | None] = {}
+        self.redirected_from = None
         self._snapshot = clone_state(manager)
         self._filling = False
 
@@ -272,11 +273,12 @@ class ClassEditorDialog(QDialog):
             path = chosen
         path = Path(path)
         try:
-            self.manager.save(path)
+            written = Path(self.manager.save(path))
         except OSError as exc:
             self.clash_label.setText(str(exc))
             return
-        self.manager.class_file_path = path
+        self.manager.class_file_path = written
+        self.redirected_from = path if written != path else None
         self.accept()
 
     def _ask_save_path(self) -> str:

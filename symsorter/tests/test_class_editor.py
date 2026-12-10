@@ -3,6 +3,7 @@
 The dialog is driven headless: slots are called and cells are set directly.
 No ``exec()``.
 """
+import json
 from pathlib import Path
 
 import numpy as np
@@ -757,3 +758,63 @@ def test_apply_class_removals_never_leaves_a_missing_class_name():
     assert "a.jpg" not in categories
     assert "b.jpg" not in categories
     assert categories["c.jpg"] == {"class_id": kelp_id, "class_name": "kelp"}
+
+
+def test_text_class_file_saves_sibling_yaml(qapp, tmp_path, monkeypatch):
+    """A .txt class file is left untouched; the edit is written to <stem>.yaml."""
+    original = b"turtle\ndugong\n"
+    path = tmp_path / "classes.txt"
+    path.write_bytes(original)
+    window = ImageBrowser()
+    try:
+        window.load_class_file(path)
+        assert window.classes == ["turtle", "dugong"]
+
+        def edit(self):
+            self.add_class()
+            _set(self, self.table.rowCount() - 1, "Name", "kelp")
+            self.save_classes()
+            return self.result()
+
+        monkeypatch.setattr(ClassEditorDialog, "exec", edit)
+        window.edit_classes()
+
+        assert path.read_bytes() == original
+        yaml_path = tmp_path / "classes.yaml"
+        loaded = ClassManager()
+        assert loaded.load(yaml_path)
+        assert loaded.classes == ["turtle", "dugong", "kelp"]
+        assert Path(window.class_file_path) == yaml_path
+        assert window.statusBar().currentMessage() == (
+            "Saved classes to classes.yaml; left classes.txt unchanged"
+        )
+        assert _class_action_texts(window) == ["1: turtle", "2: dugong", "3: kelp"]
+    finally:
+        _close(window)
+
+
+def test_filter_combo_drops_old_name_after_rename(qapp, tmp_path, monkeypatch):
+    """Save rebuilds the filter from current class names, not the JSON categories."""
+    path = tmp_path / "classes.yaml"
+    (tmp_path / "classifications.json").write_text(
+        json.dumps({"categories": [{"id": 0, "name": "turtle_deep"}]}),
+        encoding="utf-8",
+    )
+    window = ImageBrowser()
+    try:
+        window._classes.add("turtle_deep")
+        window._classes.save(path)
+        window.folder = str(tmp_path)
+        window.load_class_file(path)
+
+        def edit(self):
+            _set(self, 0, "Name", "deep")
+            self.save_classes()
+            return self.result()
+
+        monkeypatch.setattr(ClassEditorDialog, "exec", edit)
+        window.edit_classes()
+        QApplication.processEvents()
+        assert _filter_class_names(window) == ["deep"]
+    finally:
+        _close(window)

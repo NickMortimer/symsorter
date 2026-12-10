@@ -25,10 +25,12 @@ def export_thumbs(
 ) -> int:
     """Write thumbs, ``items.json`` and the grid npz. Returns thumbs written.
 
-    JPEGs are the context crop. Vectors are ``combined(tight, context)`` from
-    the flight's ``embeddings.npz`` (no re-encode). ``#`` in a candidate id
-    becomes ``~`` in the file name; ``items.json`` keeps the real id. A missing
-    or unreadable frame is skipped.
+    An existing ``thumbs/`` loses the previous export's ``*.jpg``,
+    ``items.json`` and ``encoding_*.npz`` first. Other files in that folder
+    stay. JPEGs are the context crop. Vectors are ``combined(tight, context)``
+    from the flight's ``embeddings.npz`` (no re-encode). ``#`` in a candidate
+    id becomes ``~`` in the file name; ``items.json`` keeps the real id. A
+    missing or unreadable frame is skipped.
     """
     flight_dir = Path(flight_dir)
     candidates = load_candidates(flight_dir / "candidates.json")
@@ -49,6 +51,7 @@ def export_thumbs(
         raise ContractError("thumb filenames collide after replacing '#'")
 
     thumbs = flight_dir / "thumbs"
+    _clear_previous_export(thumbs)
     saved: list[tuple[Candidate, str]] = []
     tight_rows = []
     context_rows = []
@@ -91,6 +94,20 @@ def export_thumbs(
             model_type="dinov3",
         )
     return len(saved)
+
+
+def _clear_previous_export(thumbs: Path) -> None:
+    """Drop the files this export writes, and nothing else."""
+    if not thumbs.is_dir():
+        return
+    for path in list(thumbs.iterdir()):
+        if not path.is_file():
+            continue
+        name = path.name
+        if name.endswith(".jpg") or name == "items.json" or (
+            name.startswith("encoding_") and name.endswith(".npz")
+        ):
+            path.unlink()
 
 
 def _thumb_name(candidate_id: str) -> str:

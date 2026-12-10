@@ -7,6 +7,67 @@ import os
 import json
 
 
+def unknown_class_message(count: int) -> str:
+    """One status-bar line for labels whose name is not a current class."""
+    if count == 1:
+        return "1 label uses a class name that is not in the current class list"
+    return f"{count} labels use a class name that is not in the current class list"
+
+
+def reviewer_from_coco(coco) -> tuple | None:
+    """``(id, name)`` stored on a classifications file, or None."""
+    rev = coco.get("reviewer") if isinstance(coco, dict) else None
+    if not isinstance(rev, dict):
+        return None
+    rid = rev.get("id")
+    name = rev.get("name")
+    rid = str(rid).strip() if rid is not None else ""
+    name = str(name).strip() if name is not None else ""
+    if not rid and not name:
+        return None
+    return (rid or None, name or None)
+
+
+def _resolved_class(manager, name: str):
+    """``(current name, persistent id)`` or None when ``name`` is not a class or alias."""
+    if manager is None or not name:
+        return None
+    idx = manager.resolve(name)
+    if not isinstance(idx, int):
+        return None
+    classes = getattr(manager, "classes", None) or []
+    if idx < 0 or idx >= len(classes):
+        return None
+    return classes[idx], int(manager.get_persistent_id(idx))
+
+
+def label_from_annotation(ann, categories_by_id, manager):
+    """``(class_name, class_id, unresolved)`` for one COCO annotation.
+
+    Prefer ``category_name``, mapped through ``ClassManager.resolve`` so an
+    alias becomes the current name. Use ``category_id`` only when the
+    annotation has no ``category_name``, and then only through the file's own
+    categories. Never ``classes[category_id]``. A name that resolves to no
+    current class is kept as stored and reported unresolved.
+    """
+    cid = int(ann["category_id"])
+    raw = ann.get("category_name")
+    stored = str(raw).strip() if raw is not None else ""
+    if stored:
+        resolved = _resolved_class(manager, stored)
+        if resolved is not None:
+            return resolved[0], resolved[1], False
+        return stored, cid, True
+    name = categories_by_id.get(cid)
+    if name is None:
+        return str(cid), cid, True
+    name = str(name).strip()
+    resolved = _resolved_class(manager, name)
+    if resolved is not None:
+        return resolved[0], resolved[1], False
+    return name, cid, True
+
+
 def adopt_categories(manager, categories) -> None:
     """Replace ``manager``'s classes with COCO categories, keeping category ids.
 
@@ -153,6 +214,7 @@ class FolderFlowMixin:
         return str(json_path)
 
     def load_classifications_json(self, json_path=None):
+        self._loaded_reviewer = None
         if json_path is None:
             json_path = self.get_classifications_json_path()
         if not json_path or not json_path.exists():
@@ -175,17 +237,25 @@ class FolderFlowMixin:
                 if 'hidden' in img:
                     self.hidden_flags[img['file_name']] = bool(img['hidden'])
             cats = {c['id']: c['name'] for c in coco.get('categories', [])}
+            manager = getattr(self, "_classes", None)
+            unknown = 0
             for ann in coco.get('annotations', []):
                 filename = next((fn for fn, iid in id_by_filename.items() if iid == ann['image_id']), None)
                 if not filename:
                     continue
-                cid = int(ann['category_id'])
-                cname = cats.get(cid, self.classes[cid] if cid < len(self.classes) else str(cid))
+                cname, cid, unresolved = label_from_annotation(ann, cats, manager)
+                if unresolved:
+                    unknown += 1
                 entry = {'class_id': cid, 'class_name': cname}
                 label_time = ann.get('time')
                 if label_time is not None and str(label_time).strip():
                     entry['time'] = str(label_time).strip()
                 self.image_categories[filename] = entry
+            self._loaded_reviewer = reviewer_from_coco(coco)
+            if unknown:
+                bar = self.statusBar() if hasattr(self, "statusBar") else None
+                if bar is not None:
+                    bar.showMessage(unknown_class_message(unknown))
             print(f"Loaded from JSON: {len(self.image_categories)} classifications, {sum(1 for v in self.hidden_flags.values() if v)} hidden images")
             return True
         except Exception as e:

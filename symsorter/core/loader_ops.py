@@ -407,6 +407,8 @@ class LoaderOpsMixin:
         from ..reviewer import resolve_reviewer
         folder = getattr(self, "folder", None) or ""
         reviewer = resolve_reviewer(Path(folder)) if folder else None
+        if not reviewer or not (reviewer[0] or reviewer[1]):
+            reviewer = getattr(self, "_loaded_reviewer", None)
         return io_build_coco(
             self.folder,
             self.embeddings,
@@ -419,4 +421,5 @@ class LoaderOpsMixin:
             getattr(self, 'cached_dimensions', {}),
             getattr(self, 'class_ids', {}),
             reviewer=reviewer,
+            class_manager=getattr(self, "_classes", None),
         )

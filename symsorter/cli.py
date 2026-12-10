@@ -594,6 +594,11 @@ def review_export_thumbs(
     if skipped:
         typer.echo(f"{skipped} candidates skipped (frame not found)")
     typer.echo(str(flight / "thumbs"))
+    typer.echo(
+        "Labels made in the grid on this export are saved to "
+        "thumbs/classifications.json and are not yet written to the "
+        "flight's audit.jsonl."
+    )
 
 
 reviewer_app = typer.Typer(help="Permanent reviewer ids. Names stay in the registry.")

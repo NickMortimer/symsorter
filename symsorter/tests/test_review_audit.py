@@ -17,7 +17,17 @@ TIME = "2026-12-10T05:12:33Z"
 TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 
-def _row(screen, labels, *, undo=None, single_rejects=(), carried=None, key=None):
+def _row(
+    screen,
+    labels,
+    *,
+    undo=None,
+    single_rejects=(),
+    carried=None,
+    key=None,
+    shown=None,
+    unsure=(),
+):
     if key is None:
         key = "Z" if undo is not None else "Enter"
     return DecisionRow(
@@ -32,9 +42,9 @@ def _row(screen, labels, *, undo=None, single_rejects=(), carried=None, key=None
         key=key,
         active_ref="g1",
         active_range=None,
-        shown=tuple(labels),
+        shown=tuple(labels) if shown is None else tuple(shown),
         labels=dict(labels),
-        unsure=(),
+        unsure=tuple(unsure),
         single_rejects=tuple(single_rejects),
         carried={} if carried is None else dict(carried),
         seeds_added={},
@@ -78,7 +88,12 @@ def test_audit_overrides_decision(tmp_path):
         single_rejects=("c9",),
         carried={"c8": "turtle"},
     )
-    assert current_labels(tmp_path) == {"c0": "turtle", "c1": "waves"}
+    assert current_labels(tmp_path) == {
+        "c0": "turtle",
+        "c1": "waves",
+        "c8": "turtle",
+        "c9": "reject",
+    }
     append_audit(tmp_path, AuditRow("c0", "dugong", "nick", TIME))
     append_audit(tmp_path, AuditRow("c0", "deep", "ada", TIME, "grid"))
     append_audit(tmp_path, AuditRow("c3", "seagrass", "ada", TIME))
@@ -86,6 +101,8 @@ def test_audit_overrides_decision(tmp_path):
         "c0": "deep",
         "c1": "waves",
         "c3": "seagrass",
+        "c8": "turtle",
+        "c9": "reject",
     }
     rows, problems = load_audit(tmp_path)
     assert problems == []
@@ -111,6 +128,55 @@ def test_audit_clear_label(tmp_path):
     append_audit(tmp_path, AuditRow("c0", None, "nick", TIME))
     assert current_labels(tmp_path) == {"c0": None, "c1": "waves"}
     assert "c2" not in current_labels(tmp_path)
+
+
+def test_carried_single_reject_and_implicit_reject(tmp_path):
+    """Other looks follow carried; rejects are ``reject``; unsure stays out."""
+    from symsorter.review.audit import AuditRow, append_audit, current_labels
+    from symsorter.review.contract import append_decision
+
+    append_decision(
+        tmp_path / "decisions.jsonl",
+        _row(
+            1,
+            {"c0": "turtle"},
+            single_rejects=("c9",),
+            carried={"c8": "turtle", "c7": "rejected", "c6": "unsure"},
+            shown=("c0", "c1", "c2"),
+            unsure=("c2",),
+        ),
+    )
+    assert current_labels(tmp_path) == {
+        "c0": "turtle",
+        "c1": "reject",
+        "c7": "reject",
+        "c8": "turtle",
+        "c9": "reject",
+    }
+    assert "c2" not in current_labels(tmp_path)
+    assert "c6" not in current_labels(tmp_path)
+    append_audit(tmp_path, AuditRow("c9", "dugong", "nick", TIME))
+    append_audit(tmp_path, AuditRow("c1", None, "nick", TIME))
+    got = current_labels(tmp_path)
+    assert got["c9"] == "dugong"
+    assert got["c1"] is None
+    assert got["c0"] == "turtle"
+
+
+def test_undo_drops_carried_and_implicit_rejects(tmp_path):
+    from symsorter.review.audit import current_labels
+
+    _commit(
+        tmp_path,
+        1,
+        {"c0": "turtle"},
+        carried={"c8": "turtle"},
+        shown=("c0", "c1"),
+    )
+    assert current_labels(tmp_path)["c1"] == "reject"
+    assert current_labels(tmp_path)["c8"] == "turtle"
+    _undo(tmp_path, 1)
+    assert current_labels(tmp_path) == {}
 
 
 def test_undo_removes_that_screens_labels(tmp_path):
@@ -533,6 +599,59 @@ def test_review_window_break_lock_takes_over(qapp, tmp_path, monkeypatch):
     finally:
         held.release()
         _close_review(window)
+
+
+def test_quit_with_review_window_open_releases_lock(qapp, tmp_path, monkeypatch):
+    """aboutToQuit drops the lock while the window is still open, and is idempotent."""
+    fd, _gd = flight(tmp_path)
+    monkeypatch.setattr(
+        rw, "_settings_for", lambda parent, root: (local(tmp_path), False)
+    )
+    monkeypatch.setattr(
+        rw, "_ask_break_lock", lambda *a, **k: pytest.fail("asked"), raising=True
+    )
+    monkeypatch.setattr(QMessageBox, "exec", lambda *a, **k: pytest.fail("modal"))
+    window = rw.open_review_session_dialog(None, fd)
+    try:
+        assert window is not None
+        assert (fd / ".symsorter.lock").is_file()
+        qapp.aboutToQuit.emit()
+        assert not (fd / ".symsorter.lock").exists()
+        qapp.aboutToQuit.emit()
+        assert not (fd / ".symsorter.lock").exists()
+        window.close()
+        assert not (fd / ".symsorter.lock").exists()
+    finally:
+        _close_review(window)
+
+
+def test_refused_lock_does_not_build_a_session(qapp, tmp_path, monkeypatch):
+    from symsorter.review.flightlock import acquire
+
+    fd, _gd = flight(tmp_path)
+    held = acquire(fd, "Ada", "grid")
+    built = []
+    real = rw.ReviewSession
+
+    def spy(*args, **kwargs):
+        built.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rw, "ReviewSession", spy)
+    monkeypatch.setattr(
+        rw, "_settings_for", lambda parent, root: (local(tmp_path), False)
+    )
+    monkeypatch.setattr(rw, "_ask_break_lock", lambda parent, info: False)
+    monkeypatch.setattr(QMessageBox, "exec", lambda *a, **k: pytest.fail("modal"))
+    try:
+        window = rw.open_review_session_dialog(None, fd)
+        assert window is None
+        assert built == []
+        still = json.loads((fd / ".symsorter.lock").read_text(encoding="utf-8"))
+        assert still["holder"] == "Ada"
+    finally:
+        held.release()
+        _close_review(None)
 
 
 def test_ask_break_lock_names_the_holder(qapp, monkeypatch):

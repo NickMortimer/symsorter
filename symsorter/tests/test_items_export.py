@@ -198,3 +198,59 @@ def test_cli_prints_skipped_frames(tmp_path):
     assert "1 candidates skipped (frame not found)" in res.output
     assert (flight / "thumbs" / "fr0~0.jpg").is_file()
     assert not (flight / "thumbs" / "gone~0.jpg").exists()
+    assert (
+        "Labels made in the grid on this export are saved to "
+        "thumbs/classifications.json and are not yet written to the "
+        "flight's audit.jsonl."
+    ) in res.output
+
+
+def test_items_docstring_states_box_score_kind_and_filenames():
+    import symsorter.items as items
+
+    for text in (items.__doc__ or "", items.Item.__doc__ or ""):
+        folded = text.lower()
+        assert "source-frame" in folded
+        assert "[x1, y1, x2, y2]" in folded
+        assert "candidates.json" in text
+        assert "null" in folded and "omit" in folded
+        assert "score_kind" in text
+        assert "#" in text and "~" in text
+
+
+def test_reexport_removes_previous_jpg_items_and_encoding(tmp_path):
+    frames = tmp_path / "frames"
+    red = _save_frame(frames, "fr0", (255, 0, 0))
+    green = _save_frame(frames, "fr1", (0, 255, 0))
+    keep = Candidate(make_id("fr0", 0), "fr0", (180, 180, 220, 220), 0.5)
+    drop = Candidate(make_id("fr1", 0), "fr1", (180, 180, 220, 220), 0.25)
+    rng = np.random.default_rng(3)
+    tight = rng.normal(size=(2, 4)).astype(np.float32)
+    context = rng.normal(size=(2, 4)).astype(np.float32)
+    flight = tmp_path / "flight"
+    flight.mkdir()
+    _write_flight(flight, (keep, drop), [keep.id, drop.id], tight, context)
+
+    assert export_thumbs(flight, lambda c: {"fr0": red, "fr1": green}[c.frame_stem]) == 2
+    thumbs = flight / "thumbs"
+    (thumbs / "stale.jpg").write_bytes(b"old")
+    (thumbs / "encoding_dinov3_009.npz").write_bytes(b"old-encoding")
+    (thumbs / "encoding_notes.txt").write_text("keep", encoding="utf-8")
+    (thumbs / "notes.txt").write_text("keep", encoding="utf-8")
+    (thumbs / "classifications.json").write_text('{"keep": true}', encoding="utf-8")
+
+    n = export_thumbs(flight, lambda c: red if c.frame_stem == "fr0" else None)
+    assert n == 1
+    names = {p.name for p in thumbs.iterdir() if p.is_file()}
+    assert "stale.jpg" not in names
+    assert "fr1~0.jpg" not in names
+    assert "encoding_dinov3_009.npz" not in names
+    assert "fr0~0.jpg" in names
+    assert "items.json" in names
+    assert "encoding_dinov3_000.npz" in names
+    assert "notes.txt" in names
+    assert "encoding_notes.txt" in names
+    assert (thumbs / "classifications.json").read_text(encoding="utf-8") == '{"keep": true}'
+    loaded, _, _ = load_items(thumbs)
+    assert list(loaded) == ["fr0~0.jpg"]
+    assert loaded["fr0~0.jpg"].id == keep.id

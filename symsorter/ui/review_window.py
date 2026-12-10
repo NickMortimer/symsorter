@@ -16,8 +16,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
-    QRadioButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QMessageBox, QRadioButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from symsorter.review.brush import REJECT, Brush, brush_name, uncovered
@@ -552,6 +552,9 @@ class ReviewWindow(QDialog):
     def __init__(self, session: ReviewSession, parent=None, *, load_async: bool = True) -> None:
         super().__init__(parent)
         self._flight_lock = None  # set by open_review_session_dialog; released on close
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._release_flight_lock)
         self.session, self._load_async = session, load_async
         self.setWindowTitle(f"Review session - {session.candidates.flight}")
         self.resize(1300, 900)
@@ -1466,6 +1469,7 @@ class ReviewWindow(QDialog):
             self._release_flight_lock()
 
     def _release_flight_lock(self) -> None:
+        """Drop this window's flight lock. Safe to call more than once."""
         lock = self._flight_lock
         self._flight_lock = None
         if lock is not None:
@@ -1552,18 +1556,18 @@ def open_review_session_dialog(parent, flight_dir: Optional[Path] = None) -> Opt
         if got_local is None:
             return None
         local, save = got_local
+        lock = _take_flight_lock(parent, flight_dir, local.reviewer)
+        if lock is None:
+            return None
         holder: dict = {}
         session = ReviewSession(flight_dir, root / "golden", local,
                                 tiles_for=lambda: grid_for(
                                     holder["w"].grid_area_size().width(),
                                     holder["w"].grid_area_size().height()) if "w" in holder
                                 else (1, 1))
-        lock = _take_flight_lock(parent, flight_dir, session.local.reviewer)
-        if lock is None:
-            return None
         win = ReviewWindow(session, parent)
         win._flight_lock = lock
-        lock = None  # closeEvent releases it
+        lock = None  # closeEvent and aboutToQuit release it
         holder["w"] = win
         if save:
             save_review_local(root, local)

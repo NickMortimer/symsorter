@@ -2,7 +2,12 @@
 
 ``items.json`` (schema ``symsorter.items/1``) sits beside the images and the
 grid npz. Every field except ``file`` is optional, so a plain image folder
-still loads.
+still loads. Null fields are omitted. ``score_kind`` is top-level on the
+document, not on each item.
+
+``box`` is ``[x1, y1, x2, y2]`` in source-frame pixels, the same rectangle
+``candidates.json`` stores. Exported file names replace ``#`` with ``~``;
+``id`` keeps the real id.
 """
 from __future__ import annotations
 
@@ -20,6 +25,14 @@ _NAME = "items.json"
 
 @dataclass(frozen=True)
 class Item:
+    """One thumb in ``items.json``.
+
+    ``box`` is ``[x1, y1, x2, y2]`` in source-frame pixels (as in
+    ``candidates.json``). Null fields are omitted. ``score_kind`` is
+    top-level on the document. Exported file names replace ``#`` with ``~``
+    while ``id`` keeps the real id.
+    """
+
     file: str
     id: str | None = None
     survey: str | None = None

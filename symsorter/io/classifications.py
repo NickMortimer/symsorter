@@ -41,7 +41,8 @@ def build_coco_data(folder,
                     embedding_metadata=None,
                     cached_dimensions=None,
                     class_ids=None,
-                    reviewer=None):
+                    reviewer=None,
+                    class_manager=None):
     # class_ids: dict[index -> persistent id], if None fallback to index
     try:
         from PIL import Image
@@ -113,11 +114,12 @@ def build_coco_data(folder,
 
         if filename in image_categories:
             cat = image_categories[filename]
+            category_id, category_name = _saved_category(cat, class_manager)
             ann = {
                 "id": int(ann_id),
                 "image_id": int(image_id),
-                "category_id": int(cat['class_id']),
-                "category_name": str(cat['class_name']),
+                "category_id": category_id,
+                "category_name": category_name,
                 "bbox": [0, 0, int(width), int(height)],
                 "area": int(width * height),
                 "iscrowd": 0,
@@ -135,6 +137,19 @@ def build_coco_data(folder,
         data["reviewer"] = {"id": reviewer[0], "name": reviewer[1]}
 
     return ensure_json_serializable(data)
+
+
+def _saved_category(cat, manager) -> tuple[int, str]:
+    """Current class id and name. An unresolved stored name is written as stored."""
+    stored = str(cat["class_name"])
+    cid = int(cat["class_id"])
+    if manager is None:
+        return cid, stored
+    idx = manager.resolve(stored)
+    classes = getattr(manager, "classes", None) or []
+    if not isinstance(idx, int) or idx < 0 or idx >= len(classes):
+        return cid, stored
+    return int(manager.get_persistent_id(idx)), str(classes[idx])
 
 
 def save_coco_json(npz_file_path: Path, coco_data: dict) -> str:

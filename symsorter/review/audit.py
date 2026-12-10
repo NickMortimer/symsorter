@@ -105,12 +105,62 @@ def load_audit(flight_dir: Path) -> tuple[list[AuditRow], list[str]]:
     return rows, problems
 
 
-def _decision_labels(flight_dir: Path) -> dict[str, str | None]:
-    """Labels from committed screens. An undo row drops that screen's labels.
+_UNSURE = "unsure"
+_REJECT = "reject"
+_REJECT_FATES = frozenset({"reject", "rejected"})
 
-    Same rule as session replay: the undo names a screen number, and that
-    screen's ``labels`` no longer count. A later commit of the same number
-    counts again. Only ``labels`` are read.
+
+def _fate_label(fate: str) -> str | None:
+    """A carried fate as a grid label. ``unsure`` is not a label."""
+    if fate == _UNSURE:
+        return None
+    if fate in _REJECT_FATES:
+        return _REJECT
+    return fate
+
+
+def _screen_labels(row) -> dict[str, str]:
+    """Labels one committed screen contributes. Unsure ids are absent.
+
+    Stamped ``labels`` keep their class name. ``carried`` is the fate of the
+    other looks of a sighting (``unsure`` stays out; ``rejected`` is
+    ``reject``). ``single_rejects`` are ``reject``. A shown id that is not
+    stamped and not unsure is ``reject``.
+    """
+    marked: dict[str, str] = {}
+    for sid, name in row.labels.items():
+        marked[sid] = name
+    for sid, fate in row.carried.items():
+        label = _fate_label(fate)
+        if label is None:
+            marked.pop(sid, None)
+        else:
+            marked[sid] = label
+    for sid in row.single_rejects:
+        marked[sid] = _REJECT
+    unsure = set(row.unsure)
+    stamped = set(row.labels)
+    for sid in row.shown:
+        if sid not in stamped and sid not in unsure:
+            marked[sid] = _REJECT
+    for sid in unsure:
+        marked.pop(sid, None)
+    return marked
+
+
+def _decision_labels(flight_dir: Path) -> dict[str, str | None]:
+    """Labels implied by committed screens, after undo.
+
+    An undo names a screen number. That screen no longer counts. A later
+    commit of the same number counts again.
+
+    For each screen that still counts, in order:
+    - ``labels``: the stamped class name
+    - ``carried``: other looks of a sighting take that fate. ``unsure`` is
+      not a label. ``rejected`` and ``reject`` are the label ``reject``
+    - ``single_rejects``: the label ``reject``
+    - a shown id that is not stamped and not in ``unsure``: the label ``reject``
+    - an id in ``unsure`` stays unlabelled
     """
     stack: list[tuple[int, dict]] = []
     for row in load_decisions(Path(flight_dir) / "decisions.jsonl"):
@@ -120,7 +170,7 @@ def _decision_labels(flight_dir: Path) -> dict[str, str | None]:
                     del stack[index]
                     break
             continue
-        stack.append((row.screen, dict(row.labels)))
+        stack.append((row.screen, _screen_labels(row)))
     labels: dict[str, str | None] = {}
     for _screen, marked in stack:
         labels.update(marked)
@@ -128,9 +178,13 @@ def _decision_labels(flight_dir: Path) -> dict[str, str | None]:
 
 
 def current_labels(flight_dir: Path) -> dict[str, str | None]:
-    """Decision labels, then the latest audit row per id (``None`` clears).
+    """Each id's label: the decision-log replay, then the latest audit row.
 
-    An id in neither file is absent.
+    The decision log contributes, after undo, stamped ``labels``, ``carried``
+    fates of the other looks (``unsure`` stays unlabelled; ``rejected`` is
+    ``reject``), ``single_rejects`` as ``reject``, and shown ids that are not
+    stamped and not unsure as ``reject``. An audit row replaces that label;
+    ``None`` clears it. An id in neither file is absent.
     """
     flight_dir = Path(flight_dir)
     labels = _decision_labels(flight_dir)

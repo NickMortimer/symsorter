@@ -7,6 +7,21 @@ import yaml
 
 from symsorter import keymap
 
+_YAML_SUFFIXES = {".yaml", ".yml"}
+
+
+def class_yaml_path(path: Path) -> Path:
+    """Path a class list is written to.
+
+    ``.yaml`` and ``.yml`` are written in place. Any other suffix, including
+    ``.txt`` and ``.names``, is left untouched and the YAML is written to the
+    sibling ``<stem>.yaml``.
+    """
+    path = Path(path)
+    if path.suffix.lower() in _YAML_SUFFIXES:
+        return path
+    return path.with_suffix(".yaml")
+
 
 class ClassManager:
     def __init__(self, class_file=None):
@@ -213,8 +228,12 @@ class ClassManager:
         rows.insert(new_idx, row)
         self._set_rows(rows)
 
-    def save(self, path: Path) -> None:
+    def save(self, path: Path) -> Path:
         """Write YAML ``classes:`` entries. Optional fields are omitted when unset.
+
+        Returns the path written. A ``.txt`` or ``.names`` path is not modified;
+        the YAML goes to the sibling from ``class_yaml_path``, and
+        ``class_file_path`` becomes that path.
 
         The text is written to a temporary file in the same directory, then
         ``os.replace`` puts it in place. The temp file is chmod'd first:
@@ -247,7 +266,7 @@ class ClassManager:
             allow_unicode=True,
             default_flow_style=False,
         )
-        path = Path(path)
+        path = class_yaml_path(path)
         if path.exists():
             mode = stat.S_IMODE(path.stat().st_mode)
         else:
@@ -272,6 +291,8 @@ class ClassManager:
             except OSError:
                 pass
             raise
+        self.class_file_path = path
+        return path
 
     def _refuse_name(self, name: str) -> None:
         if not name:
