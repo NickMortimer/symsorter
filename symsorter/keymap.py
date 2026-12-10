@@ -269,7 +269,7 @@ _NAMED_KEYS = {
 }
 
 
-def _normalise_key(key: str) -> str:
+def normalise_key(key: str) -> str:
     """Fold ``key`` to the canonical ``+``-joined form. No Qt objects."""
     text = key.strip()
     if text == "+":
@@ -312,7 +312,7 @@ def keys_for(screen: str, action: str) -> tuple[str, ...]:
 def reserved(screen: str) -> set[str]:
     """Every key on the screen, in canonical form."""
     return {
-        _normalise_key(key)
+        normalise_key(key)
         for binding in SCREENS[screen]
         for key in binding.keys
     }
@@ -323,7 +323,7 @@ def duplicates(screen: str) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     for binding in SCREENS[screen]:
         for key in binding.keys:
-            found.setdefault(_normalise_key(key), []).append(binding.action)
+            found.setdefault(normalise_key(key), []).append(binding.action)
     return {key: actions for key, actions in found.items() if len(actions) > 1}
 
 
