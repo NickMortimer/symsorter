@@ -625,3 +625,123 @@ def test_grid_rename_shows_alias_labels_as_the_new_class(qapp, tmp_path, monkeyp
         assert window.image_files == ["a.jpg", "b.jpg"]
     finally:
         _close(window)
+
+
+def _window_with_two_surface_labels(tmp_path):
+    """Surface (A) has two labels. Deep (B) and kelp (C) have none."""
+    path = tmp_path / "classes.yaml"
+    window = ImageBrowser()
+    window._classes.add("surface")
+    window._classes.add("deep")
+    window._classes.add("kelp")
+    window._classes.save(path)
+    window.load_class_file(path)
+    surface_id = window.class_ids[window.classes.index("surface")]
+    window.image_categories = {
+        "a.jpg": {"class_id": surface_id, "class_name": "surface"},
+        "b.jpg": {"class_id": surface_id, "class_name": "surface"},
+    }
+    window.has_unsaved_changes = False
+    return window
+
+
+def _move_surface_onto_deep_then_remove_deep(monkeypatch, window, second_choice):
+    prompts = []
+
+    def ask(self, name, count, others):
+        prompts.append((name, count, list(others)))
+        if name == "surface":
+            return "deep"
+        return second_choice
+
+    def edit(self):
+        self.table.setCurrentCell(0, 0)
+        self.remove_class()
+        self.table.setCurrentCell(0, 0)
+        self.remove_class()
+        self.save_classes()
+        return self.result()
+
+    monkeypatch.setattr(ClassEditorDialog, "_ask_removal", ask)
+    monkeypatch.setattr(ClassEditorDialog, "exec", edit)
+    window.edit_classes()
+    return prompts
+
+
+def test_move_onto_empty_class_then_clear_prompts_for_pending_items(
+    qapp, tmp_path, monkeypatch
+):
+    """Move A→B when B has no labels, then remove B and clear.
+
+    The prompt shows A's 2 items. Clear leaves them with no label.
+    """
+    window = _window_with_two_surface_labels(tmp_path)
+    try:
+        prompts = _move_surface_onto_deep_then_remove_deep(monkeypatch, window, None)
+        assert prompts == [
+            ("surface", 2, ["deep", "kelp"]),
+            ("deep", 2, ["kelp"]),
+        ]
+        assert "a.jpg" not in window.image_categories
+        assert "b.jpg" not in window.image_categories
+    finally:
+        _close(window)
+
+
+def test_move_onto_empty_class_then_choose_another_class(
+    qapp, tmp_path, monkeypatch
+):
+    """Move A→B when B has no labels, then remove B and choose C. Both items end on C."""
+    window = _window_with_two_surface_labels(tmp_path)
+    try:
+        prompts = _move_surface_onto_deep_then_remove_deep(monkeypatch, window, "kelp")
+        assert prompts == [
+            ("surface", 2, ["deep", "kelp"]),
+            ("deep", 2, ["kelp"]),
+        ]
+        kelp_id = window.class_ids[window.classes.index("kelp")]
+        assert window.image_categories["a.jpg"] == {
+            "class_id": kelp_id,
+            "class_name": "kelp",
+        }
+        assert window.image_categories["b.jpg"] == {
+            "class_id": kelp_id,
+            "class_name": "kelp",
+        }
+    finally:
+        _close(window)
+
+
+def test_apply_class_removals_never_leaves_a_missing_class_name():
+    """A target that is not a current class or alias is not written onto an item.
+
+    Surface's two items are still labelled surface, and the pending move still
+    says surface → deep, but both classes are already gone. Those labels are
+    dropped. Kelp is an alias of weed and is also pointed at deep; the alias
+    still resolves, so that label is left as kelp instead of being cleared or
+    rewritten to deep.
+    """
+    manager = ClassManager()
+    manager.add("surface")
+    manager.add("deep")
+    manager.add("kelp")
+    kelp_id = manager.get_persistent_id(manager.classes.index("kelp"))
+    manager.rename(manager.classes.index("kelp"), "weed")
+    surface_id = manager.get_persistent_id(manager.classes.index("surface"))
+    categories = {
+        "a.jpg": {"class_id": surface_id, "class_name": "surface"},
+        "b.jpg": {"class_id": surface_id, "class_name": "surface"},
+        "c.jpg": {"class_id": kelp_id, "class_name": "kelp"},
+    }
+    manager.remove(manager.classes.index("surface"))
+    manager.remove(manager.classes.index("deep"))
+    assert manager.classes == ["weed"]
+    assert manager.resolve("kelp") == 0
+
+    _apply(manager, categories, {"surface": "deep", "kelp": "deep"})
+
+    for info in categories.values():
+        assert manager.resolve(info["class_name"]) is not None, info
+    assert "a.jpg" not in categories
+    assert "b.jpg" not in categories
+    assert categories["c.jpg"] == {"class_id": kelp_id, "class_name": "kelp"}

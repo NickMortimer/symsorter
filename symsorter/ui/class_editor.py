@@ -89,12 +89,35 @@ def key_warning(manager: ClassManager, screen: str, idx: int, keystroke: str) ->
     return None
 
 
+def count_in_use(categories, name, removals) -> int:
+    """Labels stored as ``name``, plus labels a pending removal moves onto it.
+
+    The removal key is the stored class. ``remove_class`` records the current
+    name and each alias that has labels as its own key. The class is already
+    gone when a later removal asks, so the stored name is the source.
+    """
+    if not categories:
+        return 0
+    removals = removals or {}
+    total = 0
+    for info in categories.values():
+        if not isinstance(info, dict):
+            continue
+        label = info.get("class_name")
+        if label == name or (label in removals and removals[label] == name):
+            total += 1
+    return total
+
+
 def apply_class_removals(categories: dict, removals: dict, class_id_of) -> bool:
     """Move or clear labelled items. ``None`` deletes the entry.
 
     One pass over the labels as they are now. ``ClassEditorDialog`` points an
     earlier removal at the later choice before this runs, so each stored name
-    already maps at the final target. Returns whether any entry changed.
+    already maps at the final target. A target that is not a current class or
+    alias is not written. When the stored name is not one either, the label is
+    dropped, so a deleted class name is never what remains. Returns whether
+    any entry changed.
     """
     if not removals or not categories:
         return False
@@ -112,13 +135,17 @@ def apply_class_removals(categories: dict, removals: dict, class_id_of) -> bool:
         if not isinstance(info, dict):
             continue
         class_id = class_id_of(target)
+        if class_id is None:
+            if class_id_of(info.get("class_name")) is None:
+                if categories.pop(filename, None) is not None:
+                    changed = True
+            continue
         name_changed = info.get("class_name") != target
-        id_changed = class_id is not None and info.get("class_id") != class_id
+        id_changed = info.get("class_id") != class_id
         if not name_changed and not id_changed:
             continue
         info["class_name"] = target
-        if class_id is not None:
-            info["class_id"] = class_id
+        info["class_id"] = class_id
         changed = True
     return changed
 

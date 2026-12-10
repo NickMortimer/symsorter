@@ -147,13 +147,13 @@ class ClassUIMixin:
         manager.last_used_class_idx = kept
 
     def class_in_use_count(self, name: str) -> int:
-        """How many grid labels currently use this class name."""
+        """How many grid labels use this class, including pending moves onto it."""
+        from symsorter.ui.class_editor import count_in_use
+
         cats = getattr(self, "image_categories", None) or {}
-        return sum(
-            1
-            for info in cats.values()
-            if isinstance(info, dict) and info.get("class_name") == name
-        )
+        dialog = getattr(self, "_class_editor", None)
+        removals = getattr(dialog, "removals", None) if dialog is not None else None
+        return count_in_use(cats, name, removals)
 
     def edit_classes(self):
         """Open the class editor. On Save, move or clear labelled items and reload."""
@@ -164,7 +164,14 @@ class ClassUIMixin:
         previous_classes = list(self.classes)
         previous_idx = self.last_used_class_idx
         dialog = ClassEditorDialog(self._classes, "grid", self.class_in_use_count, self)
-        if dialog.exec() != QDialog.Accepted:
+        # remove_class asks class_in_use_count, which has to see this dialog's
+        # pending removals while the user is still choosing.
+        self._class_editor = dialog
+        try:
+            accepted = dialog.exec() == QDialog.Accepted
+        finally:
+            self._class_editor = None
+        if not accepted:
             # remove/move replace the manager's lists; point the window at them again.
             self.apply_class_manager(previous_classes, previous_idx)
             self.update_classes_menu()
