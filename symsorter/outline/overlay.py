@@ -10,6 +10,8 @@ from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
 
 from symsorter.outline.export_labelme import (
     OUTLINE_LABELS,
+    _centroid,
+    _point_in_poly,
     extract_polygons,
     labelme_path_for_thumb,
     load_labelme_json,
@@ -21,6 +23,39 @@ def load_polygons_for_thumb(thumb_path: str | Path) -> list[dict[str, Any]]:
     path = Path(thumb_path)
     data = load_labelme_json(labelme_path_for_thumb(path))
     return extract_polygons(data, labels=OUTLINE_LABELS)
+
+
+DETECTION_THUMB_PX = 224
+
+
+def is_detection_thumb(source_width: int, source_height: int) -> bool:
+    """A 224 x 224 image is a detection thumb: one crop cut round one animal."""
+    return source_width == DETECTION_THUMB_PX and source_height == DETECTION_THUMB_PX
+
+
+def judged_polygon(
+    polygons: list[dict[str, Any]], source_width: int, source_height: int
+) -> list[dict[str, Any]]:
+    """The one polygon of the animal a detection thumb was cut for.
+
+    A thumb is centred on its detection, so that is the polygon over the image
+    centre, else the one whose centroid is nearest to it. Neighbouring animals
+    in the same crop are left out. A thumb cut at a frame edge is not centred
+    on its detection; with two animals in it the nearer outline is shown.
+    """
+    usable = [p for p in polygons if len(p.get("points") or []) >= 3]
+    if len(usable) <= 1:
+        return usable
+    cx, cy = source_width / 2.0, source_height / 2.0
+    for poly in usable:
+        if _point_in_poly(cx, cy, poly["points"]):
+            return [poly]
+
+    def distance(poly: dict[str, Any]) -> float:
+        px, py = _centroid(poly["points"])
+        return (px - cx) ** 2 + (py - cy) ** 2
+
+    return [min(usable, key=distance)]
 
 
 def draw_polygons_on_pixmap(
@@ -103,17 +138,22 @@ def apply_outline_overlay_if_present(
     outline_only: bool = True,
     crop_xyxy: tuple[int, int, int, int] | None = None,
     selected_index: int | None = None,
+    judged_only: bool = False,
 ) -> QPixmap:
     """If sibling LabelMe has polygons, draw them on a copy of ``pixmap``.
 
     ``crop_xyxy`` is ``(left, top, right, bottom)`` in full-thumb pixels when the
     pixmap is a center crop — polygons are shifted into crop space first.
+    ``judged_only`` draws only the outline of the animal the thumb was cut for
+    (see ``judged_polygon``); it needs ``source_width`` and ``source_height``.
     """
     if pixmap is None or pixmap.isNull():
         return pixmap
     polygons = load_polygons_for_thumb(thumb_path)
     if not polygons:
         return pixmap
+    if judged_only and source_width is not None and source_height is not None:
+        polygons = judged_polygon(polygons, source_width, source_height)
     if crop_xyxy is not None:
         left, top, right, bottom = crop_xyxy
         polygons = shift_polygons(polygons, dx=float(left), dy=float(top))

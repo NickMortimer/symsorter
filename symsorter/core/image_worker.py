@@ -4,7 +4,7 @@ import os
 from typing import Optional
 
 from symsorter.core.cache_manager import Master
-from symsorter.outline.overlay import apply_outline_overlay_if_present
+from symsorter.outline.overlay import apply_outline_overlay_if_present, is_detection_thumb
 
 MASTER_SIZE = 336  # largest grid size; every smaller size is scaled from this
 
@@ -46,6 +46,7 @@ def icon_from_master(master: Master, icon_size: int, file_path, overlay: bool) -
         pm = apply_outline_overlay_if_present(
             pm, file_path, source_width=master.source_w, source_height=master.source_h,
             outline_only=True, crop_xyxy=master.crop_xyxy,
+            judged_only=is_detection_thumb(master.source_w, master.source_h),
         )
     return QIcon(pm)
 
