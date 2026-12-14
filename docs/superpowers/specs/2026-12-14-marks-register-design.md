@@ -46,6 +46,16 @@ and Nick only looks at what is not already there.
   first plan built and tests. To be done in the next plan as optional row
   fields: easting, northing, coordinate system and method; a better georeference
   is a new row. Positions stay out of command output, reports and the board.
+- **Only corrected positions go in** (Nick, 2026-12-14: "import only the
+  corrected positions"). The eastings and northings in the existing tables
+  (`PointEasting`, `PointNorthing`, the matching tables) come from the old
+  processing with the drone's relative altitude and are never imported. Each
+  position is computed fresh from the mark's pixel position with the corrected
+  height for its flight, and the row records the height used, the offset applied
+  and the method. Each flight has its own offset (3 to 12 m found so far; about
+  7 m on LAKE). A flight with no corrected height gets no position. The
+  correction is not final (a drift remains, cause open, board 2026-12-09), so
+  positions are provisional and are recomputed as new rows when it improves.
 
 ## Goals
 
