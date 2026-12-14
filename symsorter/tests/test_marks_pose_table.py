@@ -131,6 +131,7 @@ def test_corrected_photo_has_no_distortion_terms():
     assert cam["k1"] == cam["k2"] == cam["k3"] == 0.0
     assert cam["fx"] == 3600.0
     assert cam["calibration_source"] == "dewarp_data"
+    assert "tangential" not in cam
     assert rows[0]["image_mode"] == "corrected" and report.corrected == 1
 
 
@@ -305,3 +306,99 @@ def test_pose_error_messages_hold_no_values(tmp_path):
     with pytest.raises(PoseError) as e:
         read_pose_table(path, OPEN)
     assert "656921" not in str(e.value)
+
+
+S2 = S.replace("_0042", "_0043")
+
+
+def test_retire_rows_for_photos_that_lose_their_pose():
+    first, _ = _build(records={S: _rec(), S2: _rec()})
+    rows, report = _build(records={S: _rec(), S2: _rec()}, offset=8.0,
+                          cals={"uncorrected": _cal(width=4000, height=3000)},
+                          existing=first, now=LATER)
+    assert report.calibration_size_mismatch == 2
+    assert report.retired == 2 and report.written == 2
+    assert rows == [
+        {"image": S, "pose_version": 2, "retired": True,
+         "reason": "calibration_size_mismatch"},
+        {"image": S2, "pose_version": 2, "retired": True,
+         "reason": "calibration_size_mismatch"}]
+    assert latest_poses(first + rows) == {}
+
+
+def test_one_photo_losing_its_inputs_is_retired_while_its_neighbour_moves_on():
+    first, _ = _build(records={S: _rec(), S2: _rec()})
+    rows, report = _build(records={S: _rec(), S2: _rec(RelativeAltitude=None)},
+                          offset=8.0, existing=first, now=LATER)
+    by = {r["image"]: r for r in rows}
+    assert by[S]["height_offset_m"] == 8.0 and by[S]["pose_version"] == 2
+    assert by[S2] == {"image": S2, "pose_version": 2, "retired": True,
+                      "reason": "incomplete"}
+    assert report.retired == 1 and report.incomplete == 1
+    assert list(latest_poses(first + rows)) == [S.casefold()]
+
+
+def test_photo_no_longer_in_the_run_is_retired():
+    first, _ = _build(records={S: _rec(), S2: _rec()})
+    rows, report = _build(records={S: _rec()}, existing=first, now=LATER)
+    assert rows == [{"image": S2, "pose_version": 2, "retired": True,
+                     "reason": "incomplete"}]
+    assert report.unchanged == 1
+
+
+def test_after_an_offset_change_every_live_pose_has_the_new_offset():
+    recs = {S: _rec(), S2: _rec(), S.replace("_0042", "_0044"): _rec()}
+    first, _ = _build(records=recs)
+    recs[S2] = _rec(DewarpFlag="2")
+    second, _ = _build(records=recs, offset=8.0, existing=first, now=LATER)
+    live = latest_poses(first + second)
+    assert len(live) == 2
+    assert all(r["height_offset_m"] == 8.0 for r in live.values())
+
+
+def test_retired_photo_can_be_posed_again():
+    first, _ = _build()
+    retired, _ = _build(_rec(RelativeAltitude=None), existing=first, now=LATER)
+    assert retired[0]["retired"] is True
+    again, report = _build(existing=first + retired, now=LATER)
+    assert len(again) == 1 and report.retired == 0
+    assert again[0]["pose_version"] == 3 and "retired" not in again[0]
+    assert latest_poses(first + retired + again)[S]["pose_version"] == 3
+
+
+def test_unchanged_rerun_after_retire_writes_nothing():
+    first, _ = _build()
+    retired, _ = _build(_rec(RelativeAltitude=None), existing=first, now=LATER)
+    rows, report = _build(_rec(RelativeAltitude=None),
+                          existing=first + retired, now=LATER)
+    assert rows == [] and report.retired == 0 and report.incomplete == 1
+
+
+def test_same_calibration_by_another_path_is_unchanged():
+    import dataclasses
+    cal = _cal()
+    first, _ = _build(cals={"uncorrected": cal})
+    other = dataclasses.replace(cal, path="../x/./calibration_uncorrected.json")
+    rows, report = _build(cals={"uncorrected": other}, existing=first, now=LATER)
+    assert rows == [] and report.unchanged == 1
+    changed = dataclasses.replace(cal, sha256="b" * 64)
+    rows, _ = _build(cals={"uncorrected": changed}, existing=first, now=LATER)
+    assert len(rows) == 1 and rows[0]["calibration"] == cal.path
+
+
+def test_read_pose_table_accepts_retire_rows_and_refuses_partial_rows(tmp_path):
+    path = tmp_path / "marks_pose.jsonl"
+    first, _ = _build()
+    retired, _ = _build(_rec(RelativeAltitude=None), existing=first, now=LATER)
+    append_pose_rows(path, OPEN, first)
+    append_pose_rows(path, OPEN, retired)
+    assert len(read_pose_table(path, OPEN)) == 2
+    for broken in ({k: v for k, v in first[0].items() if k != "camera"},
+                   {"image": S, "pose_version": 3, "retired": True},
+                   {"image": S, "pose_version": 3, "retired": "yes",
+                    "reason": "incomplete"}):
+        path.write_text(json.dumps({"schema": POSE_SCHEMA, "survey": OPEN}) + "\n"
+                        + json.dumps(broken) + "\n")
+        with pytest.raises(PoseError) as e:
+            read_pose_table(path, OPEN)
+        assert str(e.value) == "marks_pose.jsonl line 2 is not a pose row"

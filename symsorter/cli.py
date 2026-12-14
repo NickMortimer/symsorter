@@ -1060,12 +1060,14 @@ def marks_pose(
     calibration_uncorrected: Optional[Path] = typer.Option(None, "--calibration-uncorrected", help="Calibration JSON for uncorrected photos (default: calibration_uncorrected.json in the survey folder, if any)"),
     calibration_corrected: Optional[Path] = typer.Option(None, "--calibration-corrected", help="Calibration JSON for corrected photos (default: calibration_corrected.json in the survey folder, if any)"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Report only; append nothing"),
+    retire: bool = typer.Option(False, "--retire", help="Write retire rows for photos that had a pose and can no longer be posed (otherwise such a run is refused)"),
 ):
     """Append each photo's pose to marks_pose.jsonl beside the register (append-only)."""
     return marks_pose_command(
         survey=survey, sealed=sealed, height_offsets=height_offsets,
         calibration_uncorrected=calibration_uncorrected,
-        calibration_corrected=calibration_corrected, dry_run=dry_run)
+        calibration_corrected=calibration_corrected, dry_run=dry_run,
+        retire=retire)
 
 
 if __name__ == "__main__":

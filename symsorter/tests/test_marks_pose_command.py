@@ -208,3 +208,63 @@ def test_pose_bad_offsets_file_is_one_line(tmp_path, monkeypatch):
     assert len(r.output.strip().splitlines()) == 1
     assert "more than one row" in r.output
     assert not (survey / "marks_pose.jsonl").exists()
+
+
+def _rows(survey):
+    return [json.loads(x) for x in
+            (survey / "marks_pose.jsonl").read_text().splitlines()[1:]]
+
+
+def _second_run_loses_every_pose(tmp_path, monkeypatch):
+    survey, sealed, off = _setup(tmp_path, monkeypatch)
+    assert _cli(survey, sealed, off).exit_code == 0
+    off.write_text("flight,offset_m,method\n%s,8,new fix\n" % OPEN)
+    cal = _cal(survey / "calibration_uncorrected.json")
+    data = json.loads(cal.read_text())
+    data["width"] = 4000
+    cal.write_text(json.dumps(data))
+    return survey, sealed, off
+
+
+def test_run_that_would_drop_posed_photos_is_refused(tmp_path, monkeypatch):
+    survey, sealed, off = _second_run_loses_every_pose(tmp_path, monkeypatch)
+    before = (survey / "marks_pose.jsonl").read_bytes()
+    r = _cli(survey, sealed, off)
+    assert r.exit_code == 1
+    assert ("2 photos that have a pose would lose it; fix the inputs or pass "
+            "--retire") in r.output
+    assert len(r.output.strip().splitlines()) == 1
+    assert (survey / "marks_pose.jsonl").read_bytes() == before
+    r = _cli(survey, sealed, off, "--dry-run")
+    assert r.exit_code == 1
+    assert "dry run" in r.output and "retired: 2" in r.output
+    assert "calibration_size_mismatch: 2" in r.output
+    assert "would lose it" in r.output
+    assert (survey / "marks_pose.jsonl").read_bytes() == before
+
+
+def test_retire_writes_marker_rows_and_latest_has_no_pose(tmp_path, monkeypatch):
+    from symsorter.marks.pose_table import latest_poses, read_pose_table
+    survey, sealed, off = _second_run_loses_every_pose(tmp_path, monkeypatch)
+    r = _cli(survey, sealed, off, "--retire")
+    assert r.exit_code == 0, r.output
+    assert "retired: 2" in r.output and "written: 2" in r.output
+    new = _rows(survey)[2:]
+    assert sorted(r["image"] for r in new) == STEMS
+    assert all(set(r) == {"image", "pose_version", "retired", "reason"}
+               and r["pose_version"] == 2
+               and r["reason"] == "calibration_size_mismatch" for r in new)
+    assert latest_poses(read_pose_table(survey / "marks_pose.jsonl", OPEN)) == {}
+    r = _cli(survey, sealed, off)
+    assert r.exit_code == 0, r.output
+    assert "written: 0" in r.output and "retired: 0" in r.output
+
+
+def test_pose_names_unreadable_offset_rows_when_the_flight_has_none(tmp_path, monkeypatch):
+    survey, sealed, off = _setup(tmp_path, monkeypatch,
+                                 offsets=(("garbage", "7", "x"),))
+    r = _cli(survey, sealed, off)
+    assert r.exit_code == 2
+    assert ("no height offset for this flight (1 rows in the offsets file "
+            "have a flight name that could not be read)") in r.output
+    assert not (survey / "marks_pose.jsonl").exists()

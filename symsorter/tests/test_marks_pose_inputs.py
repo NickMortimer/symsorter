@@ -221,3 +221,15 @@ def test_load_calibration(tmp_path):
     p.write_text("not json")
     with pytest.raises(CalibrationError):
         load_calibration(p, "uncorrected")
+
+
+def test_offsets_rows_with_an_unreadable_flight_are_counted_but_sealed_rows_are_not(tmp_path, seal):
+    from symsorter.marks.pose_inputs import read_offsets
+    p = _write_csv(tmp_path / "o.csv", ["flight", "offset_m", "method"],
+                   [["garbage", "1", "x"], ["", "2", "y"], [SEALED, "5", "s"],
+                    ["ZZZC_20200101T0900", "3", "other"]])
+    assert read_offsets(p, OPEN, seal) == (None, 2)
+    p = _write_csv(tmp_path / "o.csv", ["flight", "offset_m", "method"],
+                   [["garbage", "1", "x"], [OPEN, "7", "fix"]])
+    assert read_offsets(p, OPEN, seal) == ((7.0, "fix"), 1)
+    assert read_height_offset(p, OPEN, seal) == (7.0, "fix")

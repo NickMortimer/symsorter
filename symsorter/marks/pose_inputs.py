@@ -144,24 +144,39 @@ def finite(text: Any) -> Optional[float]:
 
 def read_height_offset(path: Path, flight: str,
                        seal: Seal) -> Optional[Tuple[float, str]]:
-    """(offset_m, method) for the flight, or None when it has no row.
+    """(offset_m, method) for the flight, or None when it has no row."""
+    return read_offsets(path, flight, seal)[0]
 
-    Sealed rows are dropped, reading only their flight cell, before any
-    offset or method is read.
+
+def read_offsets(path: Path, flight: str,
+                 seal: Seal) -> Tuple[Optional[Tuple[float, str]], int]:
+    """((offset_m, method) or None, rows whose flight name could not be read).
+
+    Each row's flight cell is read first. A row whose flight does not parse
+    is counted and dropped; sealed rows are dropped silently, uncounted.
+    No offset or method is read before that.
     """
     want = flight.strip().casefold()
+    unreadable = 0
     with open(path, newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         missing = [c for c in ("flight", "offset_m", "method")
                    if c not in (reader.fieldnames or [])]
         if missing:
+            missing_columns = ", ".join(missing)
             raise PoseError(
-                "offsets file lacks column(s) %s" % ", ".join(missing))
-        found = [row for row in open_rows(reader, seal, flight_key="flight",
+                "offsets file lacks column(s) %s" % missing_columns)
+        readable = []
+        for row in reader:
+            if site_day_of_flight(_cell(row, "flight")) is None:
+                unreadable += 1
+                continue
+            readable.append(row)
+        found = [row for row in open_rows(readable, seal, flight_key="flight",
                                           stem_key=None)
                  if _cell(row, "flight").casefold() == want]
     if not found:
-        return None
+        return None, unreadable
     if len(found) > 1:
         raise PoseError("the flight has more than one row in the offsets file")
     offset = finite(_cell(found[0], "offset_m"))
@@ -171,7 +186,7 @@ def read_height_offset(path: Path, flight: str,
     method = _cell(found[0], "method")
     if not method:
         raise PoseError("method of the flight's row in the offsets file is empty")
-    return offset, method
+    return (offset, method), unreadable
 
 
 @dataclass(frozen=True)
@@ -213,8 +228,7 @@ def load_calibration(path: Path, image_mode: str) -> Calibration:
         raise CalibrationError(
             "%s does not have schema %s" % (what, CALIBRATION_SCHEMA))
     if obj.get("image_mode") != image_mode:
-        raise CalibrationError(
-            "%s is not for %s photos" % (what, image_mode))
+        raise CalibrationError("%s is for another image mode" % what)
     size = {}
     for key in ("width", "height"):
         value = _json_number(obj.get(key))

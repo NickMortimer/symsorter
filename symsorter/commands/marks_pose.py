@@ -16,13 +16,15 @@ from symsorter.commands.marks import (
     CommandError, _guarded, _in_sealed_folder, _load_seal)
 from symsorter.marks import pose_inputs
 from symsorter.marks.pose_inputs import (
-    REQUIRED_TAGS, exif_records, load_calibration, read_height_offset,
+    REQUIRED_TAGS, exif_records, load_calibration, read_offsets,
     stem_of_this_survey, table_records)
 from symsorter.marks.pose_table import (
     PoseReport, append_pose_rows, build_pose_rows, pose_path, read_pose_table)
 from symsorter.outline.frames import IMAGE_EXTS
 
 NO_OFFSET = "no height offset for this flight: no pose rows written"
+NO_OFFSET_UNREADABLE = ("no height offset for this flight (%d rows in the "
+                        "offsets file have a flight name that could not be read)")
 
 
 def _print_report(report: PoseReport) -> None:
@@ -64,7 +66,7 @@ def _calibrations(survey: Path, uncorrected, corrected):
 def marks_pose_command(survey: Path, sealed: Path, height_offsets: Path,
                        calibration_uncorrected: Optional[Path] = None,
                        calibration_corrected: Optional[Path] = None,
-                       dry_run: bool = False) -> None:
+                       dry_run: bool = False, retire: bool = False) -> None:
     survey = Path(survey)
     flight = survey.name
     seal = _load_seal(sealed, flight)
@@ -79,11 +81,11 @@ def marks_pose_command(survey: Path, sealed: Path, height_offsets: Path,
     if not Path(height_offsets).is_file():
         raise CommandError("cannot read --height-offsets")
     try:
-        offset = read_height_offset(Path(height_offsets), flight, seal)
+        offset, unreadable = read_offsets(Path(height_offsets), flight, seal)
     except (OSError, UnicodeDecodeError):
         raise CommandError("cannot read --height-offsets") from None
     if offset is None:
-        typer.echo(NO_OFFSET)
+        typer.echo(NO_OFFSET_UNREADABLE % unreadable if unreadable else NO_OFFSET)
         typer.echo("written: 0")
         raise typer.Exit(2)
     offset_m, method = offset
@@ -118,8 +120,15 @@ def marks_pose_command(survey: Path, sealed: Path, height_offsets: Path,
     rows, report = build_pose_rows(records, sources, offset_m, method,
                                    calibrations, existing, now)
     report.not_this_survey = not_this_survey
+    lost = report.retired
     if dry_run:
         typer.echo("dry run: nothing written; written counts the rows a run would add")
-    else:
-        report.written = append_pose_rows(table_path, flight, rows)
+        _print_report(report)
+    if lost and not retire:
+        raise CommandError(
+            "%d photos that have a pose would lose it; fix the inputs or "
+            "pass --retire" % lost)
+    if dry_run:
+        return
+    report.written = append_pose_rows(table_path, flight, rows)
     _print_report(report)

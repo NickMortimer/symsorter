@@ -2,9 +2,9 @@
 
 Every command is wrapped so that any failure prints one fixed line to stderr
 and exits 1. Only messages written by this package (RegisterError, RowError,
-SealedError, CsvError and the commands' own) are shown; the text of any other
-exception is never printed, since it can carry file content, which may come
-from a sealed row of a mixed table.
+SealedError, CsvError, QueueError, PoseError and the commands' own) are
+shown; the text of any other exception is never printed, since it can carry
+file content, which may come from a sealed row of a mixed table.
 """
 from __future__ import annotations
 
@@ -35,6 +35,9 @@ class CommandError(Exception):
 from symsorter.marks.queue import QueueError  # noqa: E402
 from symsorter.marks.pose_inputs import PoseError  # noqa: E402
 
+# Messages of these types (and CommandError) are printed: they must never
+# carry a value read from data (a position, height, offset, label or path
+# inside a survey), only counts, line numbers, key and option names.
 _SHOWN = (RegisterError, RowError, SealedError, CsvError, QueueError, PoseError)
 
 

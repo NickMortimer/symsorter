@@ -2,6 +2,8 @@
 
 Line 1 is a header {"schema", "survey"}; every later line is one photo's pose.
 A changed pose is a new row with a higher pose_version; nothing is rewritten.
+A photo that had a pose and can no longer be posed gets a retire row
+{"image", "pose_version", "retired": true, "reason"}: it then has no pose.
 Task 7 reads this table only through read_pose_table and latest_poses.
 """
 from __future__ import annotations
@@ -21,7 +23,16 @@ from symsorter.marks.utm import to_utm, utm_zone
 POSE_SCHEMA = "symsorter.marks_pose/1"
 POSE_FILE = "marks_pose.jsonl"
 _MODES = ("uncorrected", "corrected")
-_UNVERSIONED = ("pose_version", "written")
+# Not compared when deciding whether a pose changed: the calibration file is
+# compared by calibration_sha256, not by the path it was given as.
+_UNVERSIONED = ("pose_version", "written", "calibration")
+POSE_KEYS = frozenset((
+    "image", "pose_version", "written", "source", "lat", "lon", "easting",
+    "northing", "crs", "position_source", "rtk_flag", "absolute_altitude_m",
+    "height_raw_m", "height_offset_m", "height_method", "height_m",
+    "heading_deg", "flight_yaw_deg", "gimbal", "image_mode", "image_wh",
+    "calibration", "calibration_sha256", "camera", "photo_time"))
+RETIRE_KEYS = frozenset(("image", "pose_version", "retired", "reason"))
 
 
 def pose_path(survey_dir: Path) -> Path:
@@ -59,19 +70,26 @@ def read_pose_table(path: Path, flight: str) -> List[dict]:
                         raise PoseError(
                             "line 1: pose table is for a different survey")
                     continue
-                if not isinstance(obj, dict):
-                    raise PoseError("line %d: not a JSON object" % n)
-                if not isinstance(obj.get("image"), str) or not obj["image"]:
-                    raise PoseError("line %d: key image missing" % n)
-                version = obj.get("pose_version")
-                if isinstance(version, bool) or not isinstance(version, int) \
-                        or version < 1:
-                    raise PoseError(
-                        "line %d: key pose_version is not a whole number from 1" % n)
+                if not _is_pose_row(obj):
+                    raise PoseError("%s line %d is not a pose row" % (POSE_FILE, n))
                 rows.append(obj)
     except UnicodeDecodeError:
         raise PoseError("pose table is not valid UTF-8") from None
     return rows
+
+
+def _is_pose_row(obj: object) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    if not isinstance(obj.get("image"), str) or not obj["image"]:
+        return False
+    version = obj.get("pose_version")
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        return False
+    if obj.get("retired") is not None or "reason" in obj:
+        return set(obj) == RETIRE_KEYS and obj["retired"] is True \
+            and isinstance(obj["reason"], str)
+    return POSE_KEYS <= set(obj)
 
 
 def append_pose_rows(path: Path, flight: str, rows: List[dict]) -> int:
@@ -81,9 +99,9 @@ def append_pose_rows(path: Path, flight: str, rows: List[dict]) -> int:
         return 0
     data = path.read_bytes() if path.exists() else b""
     if data and not data.endswith(b"\n"):
+        line = data.count(b"\n") + 1
         raise PoseError(
-            "line %d: last line has no newline; refusing to append"
-            % (data.count(b"\n") + 1))
+            "line %d: last line has no newline; refusing to append" % line)
     lines = []
     if data:
         first = data.split(b"\n", 1)[0]
@@ -106,14 +124,17 @@ def append_pose_rows(path: Path, flight: str, rows: List[dict]) -> int:
 
 
 def latest_poses(rows: List[dict]) -> Dict[str, dict]:
-    """Case-folded image stem -> that photo's row with the highest pose_version."""
+    """Case-folded image stem -> that photo's row with the highest pose_version.
+
+    A photo whose highest-version row is a retire row has no pose.
+    """
     out: Dict[str, dict] = {}
     for row in rows:
         key = str(row["image"]).casefold()
         have = out.get(key)
         if have is None or row["pose_version"] > have["pose_version"]:
             out[key] = row
-    return out
+    return {k: r for k, r in out.items() if r.get("retired") is not True}
 
 
 def _flag(value) -> Optional[int]:
@@ -166,9 +187,10 @@ def camera_for(mode: str, record: dict,
                   "calibration_source": "file"}
         return cal.path, cal.sha256, camera
     if calibrations:
+        other = _other(mode)
         raise CalibrationError(
             "photos in %s mode but only the %s calibration was supplied; refused"
-            % (mode, _other(mode)))
+            % (mode, other))
     width = finite(record.get("ImageWidth"))
     height = finite(record.get("ImageHeight"))
     if width is None or height is None:
@@ -180,7 +202,9 @@ def camera_for(mode: str, record: dict,
             k1 = k2 = k3 = 0.0
         camera = {"fx": fx, "fy": fy, "cx": width / 2.0 + cx_off,
                   "cy": height / 2.0 + cy_off, "k1": k1, "k2": k2, "k3": k3,
-                  "calibration_source": "dewarp_data", "tangential": "dropped"}
+                  "calibration_source": "dewarp_data"}
+        if mode == "uncorrected":
+            camera["tangential"] = "dropped"
     elif mode == "corrected":
         focal = finite(record.get("CalibratedFocalLength"))
         cx = finite(record.get("CalibratedOpticalCenterX"))
@@ -212,6 +236,7 @@ class PoseReport:
     gnss: int = 0
     uncorrected: int = 0
     corrected: int = 0
+    retired: int = 0
 
 
 def _whole(value: Optional[float]) -> Optional[int]:
@@ -253,9 +278,14 @@ def build_pose_rows(records: Dict[str, dict], sources: Dict[str, str],
     `records` is keyed by picture stem (the row's image). Raises
     CalibrationError, and builds nothing, when a photo's mode has no
     calibration file but the other mode has one.
+
+    A photo with a live pose that gets no pose this run (or is not in
+    `records` at all, reason "incomplete") gets a retire row; report.retired
+    counts them. The caller refuses to write those unless told to retire.
     """
     report = PoseReport()
     latest = latest_poses(existing_rows)
+    reasons: Dict[str, str] = {}  # case-folded stem -> why it got no pose
     candidates = []  # (stem, record, parsed, mode)
     for stem in sorted(records):
         record = records[stem]
@@ -267,23 +297,28 @@ def build_pose_rows(records: Dict[str, dict], sources: Dict[str, str],
         parsed = _required(record)
         if parsed is None:
             report.incomplete += 1
+            reasons[stem.casefold()] = "incomplete"
             continue
         mode = image_mode(record.get("DewarpFlag"))
         if mode is None:
             report.unknown_image_mode += 1
+            reasons[stem.casefold()] = "unknown_image_mode"
             continue
         candidates.append((stem, record, parsed, mode))
     zone = utm_zone(candidates[0][2]["GPSLongitude"]) if candidates else None
     built = []
+    posed = set()
     for stem, record, parsed, mode in candidates:
         cal = calibrations.get(mode)
         if cal is not None and (cal.width, cal.height) != (
                 parsed["ImageWidth"], parsed["ImageHeight"]):
             report.calibration_size_mismatch += 1
+            reasons[stem.casefold()] = "calibration_size_mismatch"
             continue
         got = camera_for(mode, record, calibrations)
         if got is None:
             report.no_calibration += 1
+            reasons[stem.casefold()] = "no_calibration"
             continue
         calibration, sha, camera = got
         lat, lon = parsed["GPSLatitude"], parsed["GPSLongitude"]
@@ -319,11 +354,18 @@ def build_pose_rows(records: Dict[str, dict], sources: Dict[str, str],
         }
         setattr(report, source, getattr(report, source) + 1)
         setattr(report, mode, getattr(report, mode) + 1)
+        posed.add(stem.casefold())
         old = latest.get(stem.casefold())
         if old is not None and _comparable(old) == _comparable(row):
             report.unchanged += 1
             continue
         built.append(row)
+    for key in sorted(latest):
+        if key not in posed:
+            built.append({"image": latest[key]["image"], "pose_version": 0,
+                          "retired": True,
+                          "reason": reasons.get(key, "incomplete")})
+            report.retired += 1
     version = 1 + max((r["pose_version"] for r in existing_rows), default=0)
     for row in built:
         row["pose_version"] = version
