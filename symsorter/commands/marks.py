@@ -115,7 +115,8 @@ def marks_import_command(source: str, survey: Path, sealed: Path,
                          no_survey_marks: bool = False,
                          labels: Optional[Path] = None,
                          queue: Optional[Path] = None,
-                         reviewer: Optional[str] = None) -> None:
+                         reviewer: Optional[str] = None,
+                         allow_unstamped: bool = False) -> None:
     survey = Path(survey)
     flight = survey.name
     seal_obj = _load_seal(sealed, flight)
@@ -123,10 +124,12 @@ def marks_import_command(source: str, survey: Path, sealed: Path,
         raise CommandError("unknown --source %s" % source)
     if source == "grid_label":
         return _import_grid_label(survey, flight, seal_obj, roi_csv, dry_run,
-                                  no_survey_marks, labels, queue, reviewer)
-    if labels is not None or queue is not None or reviewer is not None:
+                                  no_survey_marks, labels, queue, reviewer,
+                                  allow_unstamped)
+    if allow_unstamped or labels is not None or queue is not None or reviewer is not None:
         raise CommandError(
-            "--labels, --queue and --reviewer are only for --source grid_label")
+            "--labels, --queue, --reviewer and --allow-unstamped are only for "
+            "--source grid_label")
     if source == "sorted_thumb" and roi_csv is None:
         raise CommandError("--roi-csv is required for --source sorted_thumb")
     if source == "survey_mark" and no_survey_marks:
@@ -181,7 +184,7 @@ def marks_import_command(source: str, survey: Path, sealed: Path,
 
 
 def _import_grid_label(survey, flight, seal, roi_csv, dry_run,
-                       no_survey_marks, labels, queue, reviewer):
+                       no_survey_marks, labels, queue, reviewer, allow_unstamped):
     from symsorter.blind.reviewers import ID_RE
     from symsorter.marks.importers.grid_label import (
         grid_label_rows, read_grid_labels)
@@ -193,7 +196,7 @@ def _import_grid_label(survey, flight, seal, roi_csv, dry_run,
     if roi_csv is not None or no_survey_marks:
         raise CommandError(
             "--roi-csv and --no-survey-marks are not for --source grid_label")
-    if not ID_RE.match(reviewer):
+    if not ID_RE.fullmatch(reviewer):
         raise CommandError("--reviewer must be a registered reviewer id (R-XXXX)")
     for option, path in (("--labels", labels), ("--queue", queue)):
         if _in_sealed_folder(seal, path):
@@ -208,9 +211,14 @@ def _import_grid_label(survey, flight, seal, roi_csv, dry_run,
     if table.get("reviewer") != reviewer:
         raise CommandError("the queue was made for a different reviewer")
     answers, saved_by = read_grid_labels(labels)
+    if saved_by is None and not allow_unstamped:
+        raise CommandError("the labels were saved without a reviewer id; "
+                           "refused (pass --allow-unstamped to accept them)")
     if saved_by is not None and saved_by != reviewer:
         raise CommandError("the labels were saved by a different reviewer; refused")
     reg = register_path(survey)
+    if not reg.exists():
+        raise CommandError("no register for this survey")
     _, existing = read_open_register(reg, flight, seal)
     _require_valid(existing)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -218,12 +226,13 @@ def _import_grid_label(survey, flight, seal, roi_csv, dry_run,
         flight, answers, table, reviewer, existing, now, seal)
     appended = 0
     if not dry_run:
-        appended = append_rows(reg, flight, rows)
+        appended = append_rows(reg, flight, rows, dedup=False)
     typer.echo("built: %d" % report.built)
     typer.echo("appended: %d" % appended)
     typer.echo("not_judged: %d" % report.not_judged)
     typer.echo("not_in_queue: %d" % report.not_in_queue)
     typer.echo("entry_gone: %d" % report.entry_gone)
+    typer.echo("image_mismatch: %d" % report.image_mismatch)
     for name, n in sorted(report.unknown_class.items()):
         typer.echo("unknown_class %s: %d" % (name, n))
     if report.unknown_class:

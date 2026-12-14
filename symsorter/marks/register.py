@@ -76,8 +76,13 @@ def _decision_key(row: dict) -> str:
          row.get("view"), row.get("source_label"), row["shape"], row["points"]])
 
 
-def append_rows(path: Path, survey: str, rows: list[dict]) -> int:
-    """Append rows not already present; return how many were written."""
+def append_rows(path: Path, survey: str, rows: list[dict], *,
+                dedup: bool = True) -> int:
+    """Append rows; return how many were written.
+
+    With dedup (the default) a row whose decision key is already present is
+    skipped; with dedup=False the caller has already decided what is new.
+    """
     path = Path(path)
     for r in rows:
         validate_row(r)
@@ -99,7 +104,7 @@ def append_rows(path: Path, survey: str, rows: list[dict]) -> int:
     written = 0
     for r in rows:
         key = _decision_key(r)
-        if key in seen:
+        if dedup and key in seen:
             continue
         seen.add(key)
         lines.append(json.dumps(r))

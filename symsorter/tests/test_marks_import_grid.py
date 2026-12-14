@@ -220,3 +220,51 @@ def test_two_reviewers_disagreeing_is_a_conflict():
     rows = _import_as("R-BBBB", "waves", rows)
     (e,) = current_entries(rows)
     assert e.conflict is True and e.certainty == "unsure"
+
+
+def _again(base, rows, cls, reviewer="R-AAAA", time=None):
+    labels = {"a.jpg": cls}
+    got, _ = read_grid_labels_from(labels, {"a.jpg": time} if time else None,
+                                   True)
+    return grid_label_rows(OPEN, got, _table(("a.jpg", "e-1")), reviewer,
+                           base + rows, NOW, SEAL)
+
+
+def test_answer_changed_back_to_an_earlier_one_is_appended():
+    base, rows = [_entry_row("e-1")], []
+    for cls, t in (("turtle_deep", "2026-12-01T00:00:00Z"),
+                   ("waves", "2026-12-02T00:00:00Z"),
+                   ("turtle_deep", "2026-12-03T00:00:00Z")):
+        new, _ = _again(base, rows, cls, time=t)
+        assert len(new) == 1
+        rows += new
+    (e,) = current_entries(base + rows)
+    assert e.label == "turtle" and e.view == "deep"
+    new, _ = _again(base, rows, "turtle_deep", time="2026-12-03T00:00:00Z")
+    assert new == []
+
+
+def test_same_unsure_answer_is_not_duplicated_when_the_call_changes():
+    base = [_entry_row("e-1")]
+    new, _ = _again(base, [], "unsure", time="2026-12-01T00:00:00Z")
+    other = _entry_row("e-1", label="waves", view=None, false_positive=True,
+                       certainty="checked", by="R-BBBB", kind="grid_label",
+                       time="2026-12-02T00:00:00+00:00")
+    again, _ = _again(base, new + [other], "unsure")
+    assert again == []
+
+
+def test_same_answer_is_not_duplicated_when_the_shape_changes():
+    base = [_entry_row("e-1")]
+    new, _ = _again(base, [], "turtle_deep", time="2026-12-01T00:00:00Z")
+    poly = _entry_row("e-1", shape="polygon", kind="other",
+                      time="2026-12-02T00:00:00+00:00")
+    again, _ = _again(base, new + [poly], "turtle_deep")
+    assert again == []
+
+
+def test_image_mismatch_is_counted_not_imported():
+    t = _table(("a.jpg", "e-1"))
+    rows, rep = _run({"a.jpg": "waves"}, t,
+                     [_entry_row("e-1", image=STEM.replace("0042", "0043"))])
+    assert rows == [] and rep.image_mismatch == 1 and rep.built == 0

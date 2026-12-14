@@ -176,4 +176,8 @@ def read_queue(folder):
     if not isinstance(data, dict) or data.get("schema") != QUEUE_SCHEMA \
             or not isinstance(data.get("items"), list):
         raise QueueError("%s is not a validation queue" % TABLE_NAME)
+    for it in data["items"]:
+        if not isinstance(it, dict) or not all(
+                isinstance(it.get(k), str) for k in ("file", "entry_id", "image")):
+            raise QueueError("%s is not a validation queue" % TABLE_NAME)
     return data

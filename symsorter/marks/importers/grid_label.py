@@ -30,6 +30,7 @@ class GridReport:
     not_judged: int = 0
     not_in_queue: int = 0
     entry_gone: int = 0
+    image_mismatch: int = 0
     unknown_class: dict = field(default_factory=dict)
 
 
@@ -90,13 +91,31 @@ def _row_time(text, now):
     return now, True
 
 
+def _latest_answers(rows, reviewer):
+    """{entry_id: source_label} of the reviewer's latest live grid_label row."""
+    best = {}
+    for pos, r in enumerate(rows):
+        if r.get("retracted") or r["by"] != reviewer \
+                or r["source"].get("kind") != SOURCE_KIND:
+            continue
+        key = (parse_time(r["time"]), pos)
+        if r["entry_id"] not in best or key > best[r["entry_id"]][0]:
+            best[r["entry_id"]] = (key, r.get("source_label"))
+    return {k: v[1] for k, v in best.items()}
+
+
 def grid_label_rows(flight, labels, table, reviewer, existing_rows, now,
                     seal: Seal):
-    """(rows, report): one row per judged thumbnail, on its queue entry_id."""
+    """(rows, report): a row per judged thumbnail whose answer changed.
+
+    built counts the answers read; only those that differ from the
+    reviewer's latest grid_label answer on the entry become rows.
+    """
     seal.refuse(flight)
     report = GridReport()
     want = site_day_of_flight(flight)
     entries = {e.entry_id: e for e in current_entries(existing_rows)}
+    latest = _latest_answers(existing_rows, reviewer)
     in_table = {item["file"] for item in table["items"]}
     rows = []
     for item in table["items"]:
@@ -115,6 +134,12 @@ def grid_label_rows(flight, labels, table, reviewer, existing_rows, now,
         if entry is None:
             report.entry_gone += 1
             continue
+        if entry.image.casefold() != image.casefold():
+            report.image_mismatch += 1
+            continue
+        report.built += 1
+        if latest.get(entry.entry_id) == cls:
+            continue  # same answer as this reviewer's latest: nothing new
         if cls == "unsure":
             label, view, fp, certainty = (
                 entry.label, entry.view, entry.false_positive, "unsure")
@@ -132,6 +157,5 @@ def grid_label_rows(flight, labels, table, reviewer, existing_rows, now,
             source_label=cls)
         validate_row(row)
         rows.append(row)
-        report.built += 1
     report.not_in_queue = len(set(labels) - in_table)
     return rows, report

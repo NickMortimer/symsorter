@@ -710,7 +710,8 @@ def test_sorted_root_option_is_gone(tmp_path):
 
 # ---- marks-import --source grid_label ----
 
-def _grid_setup(tmp_path, answers=("turtle_deep", "waves"), reviewer_in_file=None,
+def _grid_setup(tmp_path, answers=("turtle_deep", "waves"),
+                reviewer_in_file="R-AAAA",
                 table_reviewer="R-AAAA", table_survey=OPEN):
     s = tmp_path / OPEN
     s.mkdir(exist_ok=True)
@@ -758,12 +759,84 @@ def test_grid_label_import_then_again_adds_nothing(tmp_path):
     assert "appended: 0" in r.output
 
 
+def _state(s):
+    from symsorter.marks.register import read_register
+    from symsorter.marks.state import current_entries
+    return {e.entry_id: e for e in current_entries(read_register(register_path(s))[1])}
+
+
+def _stamp(labels, cls, time):
+    d = json.loads(labels.read_text(encoding="utf-8"))
+    d["annotations"] = [{"id": 1, "image_id": 1, "category_id": 1,
+                         "category_name": cls, "time": time}]
+    labels.write_text(json.dumps(d), encoding="utf-8")
+
+
 def test_grid_label_changed_answer_appends_a_new_row(tmp_path):
     s, q, labels = _grid_setup(tmp_path, answers=("turtle_deep",))
     assert "appended: 1" in _grid(tmp_path, s, q, labels).output
-    _grid_setup(tmp_path, answers=("turtle_surface",))
+    _stamp(labels, "turtle_surface", "2099-01-01T00:00:00Z")
     r = _grid(tmp_path, s, q, labels)
     assert "appended: 1" in r.output, r.output
+    e = _state(s)["e-1"]
+    assert e.view == "surface" and e.certainty == "checked"
+
+
+def test_grid_label_answer_changed_back_is_appended(tmp_path):
+    s, q, labels = _grid_setup(tmp_path, answers=("turtle_deep",))
+    _stamp(labels, "turtle_deep", "2098-01-01T00:00:00Z")
+    assert "appended: 1" in _grid(tmp_path, s, q, labels).output
+    for cls, day in (("waves", "2098-02-01"), ("turtle_deep", "2098-03-01")):
+        _stamp(labels, cls, day + "T00:00:00Z")
+        assert "appended: 1" in _grid(tmp_path, s, q, labels).output
+    e = _state(s)["e-1"]
+    assert e.label == "turtle" and e.view == "deep"
+    assert "appended: 0" in _grid(tmp_path, s, q, labels).output
+
+
+def test_grid_label_refuses_unstamped_labels_unless_allowed(tmp_path):
+    s, q, labels = _grid_setup(tmp_path, reviewer_in_file=None)
+    before = register_path(s).read_bytes()
+    r = _grid(tmp_path, s, q, labels)
+    assert r.exit_code == 1 and "without a reviewer id" in r.output
+    assert register_path(s).read_bytes() == before
+    r = _grid(tmp_path, s, q, labels, "--allow-unstamped")
+    assert r.exit_code == 0 and "appended: 2" in r.output
+
+
+def test_grid_label_needs_a_register(tmp_path):
+    s, q, labels = _grid_setup(tmp_path)
+    register_path(s).unlink()
+    r = _grid(tmp_path, s, q, labels)
+    assert r.exit_code == 1 and "no register for this survey" in r.output
+    assert not register_path(s).exists()
+
+
+def test_grid_label_reviewer_id_with_newline_is_refused(tmp_path):
+    s, q, labels = _grid_setup(tmp_path)
+    r = _grid(tmp_path, s, q, labels, reviewer="R-AAAA\n")
+    assert r.exit_code == 1 and "R-XXXX" in r.output
+
+
+def test_grid_label_malformed_queue_item_is_refused(tmp_path):
+    s, q, labels = _grid_setup(tmp_path)
+    before = register_path(s).read_bytes()
+    t = json.loads((q / "marks_queue.json").read_text(encoding="utf-8"))
+    t["items"][0]["entry_id"] = 5
+    (q / "marks_queue.json").write_text(json.dumps(t), encoding="utf-8")
+    r = _grid(tmp_path, s, q, labels)
+    assert r.exit_code == 1 and "not a validation queue" in r.output
+    assert len([x for x in r.output.splitlines() if x.strip()]) == 1
+    assert register_path(s).read_bytes() == before
+
+
+def test_grid_label_prints_image_mismatch(tmp_path):
+    s, q, labels = _grid_setup(tmp_path)
+    t = json.loads((q / "marks_queue.json").read_text(encoding="utf-8"))
+    t["items"][0]["image"] = STEM_B.replace("0042", "0043")
+    (q / "marks_queue.json").write_text(json.dumps(t), encoding="utf-8")
+    r = _grid(tmp_path, s, q, labels)
+    assert "image_mismatch: 1" in r.output and "appended: 1" in r.output
 
 
 def test_grid_label_dry_run_writes_nothing(tmp_path):

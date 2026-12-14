@@ -1012,6 +1012,7 @@ def marks_import(
     labels: Optional[Path] = typer.Option(None, "--labels", help="The grid's saved classifications.json (grid_label only)"),
     queue: Optional[Path] = typer.Option(None, "--queue", help="Validation queue folder holding marks_queue.json (grid_label only)"),
     reviewer: Optional[str] = typer.Option(None, "--reviewer", help="Registered reviewer id R-XXXX (grid_label only)"),
+    allow_unstamped: bool = typer.Option(False, "--allow-unstamped", help="grid_label only: accept a labels file with no reviewer id"),
 ):
     """Append the observer's marks or a reviewer's grid answers to the register (append-only).
 
@@ -1021,7 +1022,8 @@ def marks_import(
     return marks_import_command(
         source=source, survey=survey, sealed=sealed, roi_csv=roi_csv,
         dry_run=dry_run, no_survey_marks=no_survey_marks,
-        labels=labels, queue=queue, reviewer=reviewer)
+        labels=labels, queue=queue, reviewer=reviewer,
+        allow_unstamped=allow_unstamped)
 
 
 @app.command(name="marks-match")

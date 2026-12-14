@@ -23,7 +23,7 @@ def marks_queue_command(survey: Path, sealed: Path, reviewer: str, out: Path,
     survey, out = Path(survey), Path(out)
     flight = survey.name
     seal = _load_seal(sealed, flight)
-    if not ID_RE.match(reviewer or ""):
+    if not ID_RE.fullmatch(reviewer or ""):
         raise CommandError("--reviewer must be a registered reviewer id (R-XXXX)")
     if _in_sealed_folder(seal, out):
         raise CommandError("--out is inside a sealed survey folder; refused")

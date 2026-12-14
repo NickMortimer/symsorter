@@ -164,3 +164,17 @@ def test_row_with_new_source_label_is_added_once(tmp_path):
     assert R.append_rows(p, "SITE_A", [row(source_label="turtle_jbs")]) == 1
     assert R.append_rows(p, "SITE_A", [row(source_label="turtle_jbs")]) == 0
     assert R.append_rows(p, "SITE_A", [row()]) == 0
+
+
+def test_append_rows_dedup_false_keeps_an_equal_decision(tmp_path):
+    from symsorter.marks.register import append_rows
+    import symsorter.marks.schema as sc
+    r = sc.make_row(survey="ZZZB_20200101T0900", image="I", shape="point",
+                    points=[[1, 1]], label="turtle", certainty="original",
+                    by="o", source_kind="k", source_ref="r",
+                    time="2026-01-01T00:00:00Z", entry_id="e-1")
+    p = tmp_path / "r.jsonl"
+    assert append_rows(p, "ZZZB_20200101T0900", [r]) == 1
+    r2 = dict(r, row_id="x2")
+    assert append_rows(p, "ZZZB_20200101T0900", [r2]) == 0
+    assert append_rows(p, "ZZZB_20200101T0900", [r2], dedup=False) == 1
