@@ -162,6 +162,7 @@ def marks_import_command(source: str, survey: Path, sealed: Path,
     typer.echo("ambiguous_joins: %d" % report.ambiguous_joins)
     typer.echo("unrecognised_names: %d" % report.unrecognised_names)
     typer.echo("other_flight: %d" % report.other_flight)
+    typer.echo("reviewed_markers: %d" % getattr(report, "reviewed_markers", 0))
     for label, n in sorted(report.unmapped.items()):
         typer.echo("unmapped %s: %d" % (label, n))
     if report.unmapped:

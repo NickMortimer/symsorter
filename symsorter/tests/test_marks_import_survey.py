@@ -163,3 +163,21 @@ def test_unparseable_and_other_flight_files_are_counted_not_opened(tmp_path):
 def test_seal_is_required(tmp_path):
     with pytest.raises(TypeError):
         survey_mark_rows(tmp_path, [], NOW, None)
+
+
+def test_done_is_a_reviewed_marker_not_a_mark(tmp_path):
+    import json
+    from pathlib import Path
+    from symsorter.marks.sealed import Seal
+    from symsorter.marks.importers.survey_mark import survey_mark_rows
+    sealed = tmp_path / "sealed.txt"; sealed.write_text("ZZZA_20200101T0900\n")
+    survey = tmp_path / "ZZZB_20200101T0900"; survey.mkdir()
+    stem = "DJIP4_RGB_AU_ZZZB_20200101T090015_0001"
+    (survey / (stem + ".json")).write_text(json.dumps({"shapes": [
+        {"label": "done", "shape_type": "circle", "points": [[1, 1], [2, 2]]},
+        {"label": "human", "shape_type": "circle", "points": [[50, 50], [55, 55]]},
+        {"label": "fish_school", "shape_type": "circle", "points": [[500, 500], [505, 505]]},
+    ]}))
+    rows, report = survey_mark_rows(survey, [], "2026-12-14T00:00:00+00:00", 17, seal=Seal.load(sealed))
+    assert sorted(r["label"] for r in rows) == ["fish_school", "human"]
+    assert report.reviewed_markers == 1 and report.unmapped == {}

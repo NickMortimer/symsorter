@@ -9,7 +9,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from symsorter.marks.labels import map_label
+from symsorter.marks.labels import NOT_MARKS, map_label
 from symsorter.marks.importers._join import JoinIndex
 from symsorter.marks.schema import RowError, make_row, validate_row
 from symsorter.marks.sealed import Seal, site_day_of_flight, site_day_of_stem
@@ -27,6 +27,7 @@ class ImportReport:
     skipped_shapes: int = 0
     unrecognised_names: int = 0
     other_flight: int = 0
+    reviewed_markers: int = 0
 
 
 def _strip_yolo(label):
@@ -100,6 +101,9 @@ def survey_mark_rows(survey_dir, existing_rows, now, point_merge_px, *,
                 continue
             raw = str(sh.get("label", ""))
             base, has_yolo = _strip_yolo(raw)
+            if base.strip() in NOT_MARKS:
+                report.reviewed_markers += 1
+                continue
             mapped = map_label(base)
             if mapped is None:
                 report.unmapped[raw] = report.unmapped.get(raw, 0) + 1

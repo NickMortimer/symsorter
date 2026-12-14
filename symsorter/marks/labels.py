@@ -18,9 +18,14 @@ LABELS = frozenset(
         "shark",
         "dugong",
         "dolphin",
+        "human",
+        "fish_school",
         "not_of_interest",
     }
 )
+
+# Source labels that mark a frame as reviewed; they are not marks.
+NOT_MARKS = frozenset({"done"})
 
 _MAP: Optional[Dict[str, Tuple[str, Optional[str], bool]]] = None
 

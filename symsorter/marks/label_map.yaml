@@ -14,3 +14,5 @@ ray: {label: ray, view: null, false_positive: false}
 shark: {label: shark, view: null, false_positive: false}
 dugong: {label: dugong, view: null, false_positive: false}
 dolphin: {label: dolphin, view: null, false_positive: false}
+human: {label: human, view: null, false_positive: false}
+fish_school: {label: fish_school, view: null, false_positive: false}

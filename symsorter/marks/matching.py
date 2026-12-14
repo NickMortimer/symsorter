@@ -7,7 +7,9 @@ from __future__ import annotations
 import math
 
 MATCH_RULE = "centre-in-box/1"
-POINT_MERGE_PX = None  # set in Task 10
+# Two point marks in one image closer than this are one spot. Measured on
+# LAKE_20230502T1441: closest pair 25.6 px, 1st percentile 35.2 px (probe doc).
+POINT_MERGE_PX = 17
 
 
 def _centre(shape, points, bbox):
