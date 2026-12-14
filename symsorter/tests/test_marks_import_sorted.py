@@ -210,3 +210,11 @@ def test_source_label_is_the_sorted_folder_name(tmp_path):
     rows, _ = run(make_csv(tmp_path), root, boxes)
     waves = [r for r in rows if r["label"] == "waves"]
     assert [r["source_label"] for r in waves] == ["waves"]
+
+
+def test_csv_view_just_below_is_kept(tmp_path):
+    p = tmp_path / "thumb_roi.csv"
+    write_csv(p, [["just_below", "t9.jpg", FLIGHT, 100, 100, 200, 200, 0.9,
+                   "turtle", "/pics/" + STEM_B + ".JPG", "ok"]])
+    (r,), _ = run(p)
+    assert r["view"] == "just_below" and r["source_label"] == "turtle-just_below"

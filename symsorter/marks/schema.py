@@ -12,6 +12,7 @@ SCHEMA = "symsorter.marks_register/1"
 FILE_NAME = "marks_register.jsonl"
 
 CERTAINTY_RANK = {"settled": 3, "checked": 2, "unsure": 2, "original": 1}
+VIEWS = ("surface", "just_below", "deep")
 SHAPE_RANK = {"polygon": 3, "box": 2, "point": 1}
 
 
@@ -100,6 +101,8 @@ def validate_row(row, frame_wh=None):
     sl = row.get("source_label")
     if sl is not None and (not isinstance(sl, str) or not sl):
         raise RowError("source_label must be None or a non-empty string")
+    if row.get("view") is not None and row.get("view") not in VIEWS:
+        raise RowError(f"unknown view {row.get('view')!r}")
     if row.get("view") is not None and row.get("label") != "turtle":
         raise RowError("view is only allowed when label is 'turtle'")
 

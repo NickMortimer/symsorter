@@ -21,8 +21,10 @@ def test_every_mapped_label_is_known():
     raw = yaml.safe_load(
         Path(labels.__file__).with_name("label_map.yaml").read_text(encoding="utf-8"))
     assert raw
+    from symsorter.marks.schema import VIEWS
     for name in raw:
         assert map_label(name)[0] in LABELS
+        assert map_label(name)[1] is None or map_label(name)[1] in VIEWS
     assert "not_of_interest" in LABELS
 
 
@@ -30,5 +32,5 @@ def test_turtle_blob_is_deep():
     assert map_label("turtle_blob") == ("turtle", "deep", False)
 
 
-def test_turtle_jbs_is_surface():
-    assert map_label("turtle_jbs") == ("turtle", "surface", False)
+def test_turtle_jbs_is_just_below():
+    assert map_label("turtle_jbs") == ("turtle", "just_below", False)

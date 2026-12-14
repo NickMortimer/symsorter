@@ -112,4 +112,4 @@ def test_source_label_is_the_observer_label(tmp_path):
     labelme(tmp_path, "IMG_1", [shp("turtle_jbs", "circle", [[100, 100], [110, 100]])])
     rows, _ = survey_mark_rows(tmp_path, [], NOW, None)
     (r,) = rows
-    assert (r["label"], r["view"], r["source_label"]) == ("turtle", "surface", "turtle_jbs")
+    assert (r["label"], r["view"], r["source_label"]) == ("turtle", "just_below", "turtle_jbs")

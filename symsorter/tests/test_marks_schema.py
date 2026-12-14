@@ -61,3 +61,15 @@ def test_source_label_must_be_a_string_or_none(bad):
     r["source_label"] = bad
     with pytest.raises(S.RowError):
         S.validate_row(r)
+
+
+def test_just_below_is_a_valid_view():
+    assert S.VIEWS == ("surface", "just_below", "deep")
+    for v in S.VIEWS:
+        S.validate_row(S.make_row(shape="point", points=[[5, 6]], view=v, **BASE))
+
+
+def test_unknown_view_is_rejected():
+    r = S.make_row(shape="point", points=[[5, 6]], view="midwater", **BASE)
+    with pytest.raises(S.RowError):
+        S.validate_row(r)

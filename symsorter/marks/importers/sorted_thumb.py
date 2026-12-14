@@ -15,7 +15,7 @@ from typing import Optional, Protocol
 from symsorter.marks.importers._join import JoinIndex
 from symsorter.marks.importers.survey_mark import ImportReport
 from symsorter.marks.labels import map_label
-from symsorter.marks.schema import RowError, make_row, validate_row
+from symsorter.marks.schema import VIEWS, RowError, make_row, validate_row
 from symsorter.marks.sealed import (
     Seal, open_rows, site_day_of_flight, site_day_of_stem)
 
@@ -83,7 +83,7 @@ def _turtle_rows(flight, roi_csv, seal, joiner, now, point_merge_px, report, out
                 continue
             raw_view = str(rec.get("view", "")).strip()
             source_label = "turtle-" + raw_view if raw_view else None
-            view = raw_view if raw_view in ("deep", "surface") else None
+            view = raw_view if raw_view in VIEWS else None
             try:
                 box = [float(rec[k]) for k in ("x1", "y1", "x2", "y2")]
                 score = float(rec["confidence"])

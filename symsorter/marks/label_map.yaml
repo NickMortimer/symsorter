@@ -2,7 +2,7 @@
 turtle_deep: {label: turtle, view: deep, false_positive: false}
 turtle_surface: {label: turtle, view: surface, false_positive: false}
 turtle_blob: {label: turtle, view: deep, false_positive: false}
-turtle_jbs: {label: turtle, view: surface, false_positive: false}
+turtle_jbs: {label: turtle, view: just_below, false_positive: false}
 turtle-deep: {label: turtle, view: deep, false_positive: false}
 turtle-surface: {label: turtle, view: surface, false_positive: false}
 beach: {label: beach, view: null, false_positive: true}

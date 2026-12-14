@@ -78,11 +78,11 @@ def test_check_refuses_sealed_register(tmp_path):
     assert r.exit_code != 0 and "sealed" in r.output.lower()
 
 
-def _row(image, pts, entry_id, label="turtle"):
+def _row(image, pts, entry_id, label="turtle", view=None):
     return schema.make_row(
         survey=OPEN, image=image, shape="box", points=pts, label=label,
         certainty="original", by="t", source_kind="k", source_ref=entry_id,
-        time="2026-01-01T00:00:00Z", entry_id=entry_id)
+        time="2026-01-01T00:00:00Z", entry_id=entry_id, view=view)
 
 
 def _csv(path):
@@ -182,8 +182,8 @@ def test_image_column_keeps_original_case_in_all_three_csvs(tmp_path):
     s = tmp_path / OPEN
     s.mkdir()
     append_rows(register_path(s), OPEN, [
-        _row("IMG_Known", [[0, 0], [100, 100]], "k1"),
-        _row("IMG_Missed", [[0, 0], [100, 100]], "m1"),
+        _row("IMG_Known", [[0, 0], [100, 100]], "k1", view="just_below"),
+        _row("IMG_Missed", [[0, 0], [100, 100]], "m1", view="just_below"),
     ])
     dets = tmp_path / "dets.jsonl"
     dets.write_text(
@@ -198,6 +198,8 @@ def test_image_column_keeps_original_case_in_all_three_csvs(tmp_path):
     assert _csv(out / "known.csv")[0]["image"] == "IMG_Known"
     assert _csv(out / "new.csv")[0]["image"] == "Other_Frame"
     assert _csv(out / "missed.csv")[0]["image"] == "IMG_Missed"
+    assert _csv(out / "known.csv")[0]["view"] == "just_below"
+    assert _csv(out / "missed.csv")[0]["view"] == "just_below"
 
 
 def test_survey_with_invalid_name_is_refused_with_a_clear_message(tmp_path):
