@@ -41,6 +41,9 @@ def read_register(path: Path) -> tuple[dict, list[dict]]:
                 if obj.get("schema") != SCHEMA:
                     raise RegisterError(
                         f"line 1: schema {obj.get('schema')!r}, expected {SCHEMA!r}")
+                survey = obj.get("survey")
+                if not isinstance(survey, str) or not survey:
+                    raise RegisterError("line 1: header has no survey name")
                 header = obj
                 continue
             missing = [k for k in REQUIRED_KEYS if k not in obj]
@@ -65,7 +68,12 @@ def append_rows(path: Path, survey: str, rows: list[dict]) -> int:
     for r in rows:
         validate_row(r)
     header, existing = read_register(path)
-    has_header = header.get("survey") is not None
+    data = path.read_bytes() if path.exists() else b""
+    has_header = bool(data)
+    if has_header and not data.endswith(b"\n"):
+        raise RegisterError(
+            f"line {data.count(b'\n') + 1}: last line has no newline; "
+            f"refusing to append to {path}")
     if has_header and header["survey"] != survey:
         raise RegisterError(
             f"{path} belongs to survey {header['survey']!r}, not {survey!r}")

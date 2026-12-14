@@ -80,10 +80,59 @@ def test_line_missing_required_keys_is_an_error(tmp_path):
         f.write('{"row_id": "abc"}\n')
     with pytest.raises(R.RegisterError, match="line 3"):
         R.read_register(p)
+
+
+def test_line_that_is_not_an_object_is_an_error(tmp_path):
+    p = tmp_path / S.FILE_NAME
+    R.append_rows(p, "SITE_A", [row()])
     with p.open("a") as f:
         f.write('[1, 2]\n')
-    with pytest.raises(R.RegisterError, match="line 3"):
+    with pytest.raises(R.RegisterError, match="line 3: not a JSON object"):
         R.read_register(p)
+
+
+def test_header_without_survey_is_an_error(tmp_path):
+    p = tmp_path / S.FILE_NAME
+    for header in ({"schema": S.SCHEMA}, {"schema": S.SCHEMA, "survey": None},
+                   {"schema": S.SCHEMA, "survey": ""}):
+        p.write_text(json.dumps(header) + "\n")
+        with pytest.raises(R.RegisterError, match="line 1"):
+            R.read_register(p)
+        before = p.read_bytes()
+        with pytest.raises(R.RegisterError, match="line 1"):
+            R.append_rows(p, "SITE_A", [row()])
+        assert p.read_bytes() == before
+
+
+def test_empty_file_gets_a_header_on_first_append(tmp_path):
+    p = tmp_path / S.FILE_NAME
+    p.write_bytes(b"")
+    assert R.read_register(p) == ({"schema": S.SCHEMA, "survey": None}, [])
+    assert R.append_rows(p, "SITE_A", [row()]) == 1
+    lines = p.read_text().splitlines()
+    assert json.loads(lines[0]) == {"schema": S.SCHEMA, "survey": "SITE_A"}
+    assert len(lines) == 2
+
+
+def test_append_refuses_file_without_trailing_newline(tmp_path):
+    p = tmp_path / S.FILE_NAME
+    R.append_rows(p, "SITE_A", [row()])
+    p.write_bytes(p.read_bytes().rstrip(b"\n"))
+    before = p.read_bytes()
+    with pytest.raises(R.RegisterError, match="line 2"):
+        R.append_rows(p, "SITE_A", [row(ref="t2.jpg")])
+    assert p.read_bytes() == before
+
+
+def test_append_refuses_file_with_cut_off_tail(tmp_path):
+    p = tmp_path / S.FILE_NAME
+    R.append_rows(p, "SITE_A", [row()])
+    with p.open("a") as f:
+        f.write('{"row_id": "abc", "ima')
+    before = p.read_bytes()
+    with pytest.raises(R.RegisterError):
+        R.append_rows(p, "SITE_A", [row(ref="t2.jpg")])
+    assert p.read_bytes() == before
 
 
 def test_wrong_schema_string_is_an_error(tmp_path):
