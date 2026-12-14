@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -11,33 +12,42 @@ import typer
 
 from symsorter.marks import matching
 from symsorter.marks.register import (
-    RegisterError, append_rows, read_register, register_path)
+    RegisterError, append_rows, read_open_register, register_path)
 from symsorter.marks.schema import RowError, validate_row
 from symsorter.marks.sealed import Seal, SealedError
 from symsorter.marks.state import current_entries
 
 
 def _refuse(sealed, flight):
-    """Exit with an error if the flight is sealed (or the seal list is bad)."""
+    """Load the seal and exit 1 if the flight is refused; return the Seal."""
     try:
-        Seal.load(Path(sealed)).refuse(flight)
+        seal = Seal.load(Path(sealed))
+        seal.refuse(flight)
     except SealedError as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(1)
     except OSError:
         typer.echo("cannot read the sealed list", err=True)
         raise typer.Exit(1)
+    return seal
 
 
 def marks_check_command(register: Path, sealed: Path) -> None:
     register = Path(register)
-    _refuse(sealed, register.parent.name)
+    flight = register.parent.name
+    seal = _refuse(sealed, flight)
+    if not register.is_file():
+        typer.echo("register file not found", err=True)
+        raise typer.Exit(1)
     try:
-        _, rows = read_register(register)
+        _, rows = read_open_register(register, flight, seal)
         for r in rows:
             validate_row(r)
+    except SealedError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1)
     except (RegisterError, RowError) as e:
-        typer.echo(str(e))
+        typer.echo(str(e), err=True)
         raise typer.Exit(1)
     typer.echo("ok: %d rows, %d entries" % (len(rows), len(current_entries(rows))))
 
@@ -47,16 +57,7 @@ def marks_import_command(source: str, survey: Path, sealed: Path,
                          dry_run: bool) -> None:
     survey = Path(survey)
     flight = survey.name
-    seal_obj = None
-    try:
-        seal_obj = Seal.load(Path(sealed))
-        seal_obj.refuse(flight)
-    except SealedError as e:
-        typer.echo(str(e), err=True)
-        raise typer.Exit(1)
-    except OSError:
-        typer.echo("cannot read the sealed list", err=True)
-        raise typer.Exit(1)
+    seal_obj = _refuse(sealed, flight)
     if source not in ("survey_mark", "sorted_thumb"):
         typer.echo("unknown --source %s" % source, err=True)
         raise typer.Exit(1)
@@ -64,8 +65,8 @@ def marks_import_command(source: str, survey: Path, sealed: Path,
         typer.echo("--roi-csv is required for --source sorted_thumb", err=True)
         raise typer.Exit(1)
     try:
-        _, existing = read_register(register_path(survey))
-    except RegisterError as e:
+        _, existing = read_open_register(register_path(survey), flight, seal_obj)
+    except (RegisterError, SealedError) as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(1)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -94,7 +95,8 @@ def marks_import_command(source: str, survey: Path, sealed: Path,
 
 
 def _read_detections(path):
-    """Yield (frame string, dets list) per line."""
+    """Return [(frame string, dets)] per non-blank line; exit 1 on a bad line."""
+    out = []
     with Path(path).open("r", encoding="utf-8") as f:
         for n, line in enumerate(f, start=1):
             if not line.strip():
@@ -102,12 +104,26 @@ def _read_detections(path):
             try:
                 obj = json.loads(line)
                 frame = str(obj["frame"])
-                dets = [[float(v) for v in d[:5]] for d in obj.get("dets", [])]
-                if any(len(d) < 5 for d in dets):
-                    raise ValueError("short det")
+                dets = []
+                for d in obj.get("dets", []):
+                    if len(d) != 5:
+                        raise ValueError("wrong number of values")
+                    vals = [float(v) for v in d]
+                    if not all(math.isfinite(v) for v in vals):
+                        raise ValueError("not finite")
+                    dets.append(vals)
             except (ValueError, KeyError, TypeError, AttributeError):
-                raise typer.BadParameter("detections line %d is not valid" % n)
-            yield frame, dets
+                typer.echo("detections line %d is not valid" % n, err=True)
+                raise typer.Exit(1)
+            out.append((frame, dets))
+    return out
+
+
+def _frame_stem(frame):
+    """Frame name without directory (/ or backslash) and extension, case kept."""
+    base = frame.replace("\\", "/").split("/")[-1]
+    dot = base.rfind(".")
+    return base[:dot] if dot > 0 else base
 
 
 def _write_csv(path, columns, rows):
@@ -128,21 +144,22 @@ def _is_inside(child, parent):
 def marks_match_command(detections: Path, survey: Path, sealed: Path,
                         out: Path) -> None:
     survey = Path(survey)
-    _refuse(sealed, survey.name)
+    flight = survey.name
+    seal = _refuse(sealed, flight)
     out = Path(out)
     if _is_inside(out, survey):
         typer.echo("--out must not be inside --survey", err=True)
         raise typer.Exit(1)
     try:
-        _, rows = read_register(register_path(survey))
-    except RegisterError as e:
+        _, rows = read_open_register(register_path(survey), flight, seal)
+    except (RegisterError, SealedError) as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(1)
     entries = current_entries(rows)
 
     dets = []
     for frame, frame_dets in _read_detections(detections):
-        stem = matching.stem_key(frame)
+        stem = _frame_stem(frame)
         for d in frame_dets:
             dets.append((stem, d[:4], d[4], frame))
     result = matching.sort_detections(dets, entries, matching.POINT_MERGE_PX)

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 
+from symsorter.marks.sealed import Seal
 from symsorter.marks.schema import FILE_NAME, SCHEMA, validate_row
 
 REQUIRED_KEYS = ("row_id", "entry_id", "image", "shape", "points", "source")
@@ -97,3 +98,32 @@ def append_rows(path: Path, survey: str, rows: list[dict]) -> int:
         f.flush()
         os.fsync(f.fileno())
     return written
+
+
+def read_open_register(path: Path, flight: str, seal: Seal) -> tuple[dict, list[dict]]:
+    """read_register, after checking the header's survey name against the seal.
+
+    Only the first line is read before the checks: a header naming a sealed
+    survey, or a survey other than the folder's flight, is refused before any
+    data line is parsed.
+    """
+    path = Path(path)
+    if path.exists():
+        with path.open("r", encoding="utf-8") as f:
+            first = f.readline()
+        survey = None
+        if first.strip():
+            try:
+                obj = json.loads(first)
+            except json.JSONDecodeError as e:
+                raise RegisterError(f"line 1: not valid JSON ({e.msg})") from e
+            if isinstance(obj, dict):
+                survey = obj.get("survey")
+        if first.strip():
+            if not isinstance(survey, str) or not survey:
+                raise RegisterError("line 1: header has no survey name")
+            seal.refuse(survey)
+            if survey.casefold() != flight.casefold():
+                raise RegisterError(
+                    "register is for a different survey than its folder")
+    return read_register(path)

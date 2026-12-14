@@ -76,6 +76,11 @@ class Seal:
         return sd is None or sd in self._days
 
     def refuse(self, flight: str) -> None:
+        if site_day_of_flight(flight) is None:
+            raise SealedError(
+                '"%s" is not a valid flight name (<SITE>_<YYYYMMDD>T<HHMM>); refused'
+                % flight
+            )
         if self.is_sealed_flight(flight):
             raise SealedError(
                 "survey %s is sealed (held out): its marks may not be read" % flight

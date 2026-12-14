@@ -162,3 +162,12 @@ def test_site_day_parsers_are_public():
     assert site_day_of_stem("DJIP4_RGB_AU_ZZZB_20200101T093015_0042") == (
         "ZZZB", "20200101")
     assert site_day_of_stem("bad") is None
+
+
+def test_refuse_says_when_the_name_is_not_a_flight_name(seal):
+    with pytest.raises(SealedError) as e:
+        seal.refuse("")
+    msg = str(e.value)
+    assert "not a valid flight name" in msg
+    assert "is sealed" not in msg
+    assert "<SITE>_<YYYYMMDD>T<HHMM>" in msg

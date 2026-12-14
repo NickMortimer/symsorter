@@ -103,7 +103,8 @@ def sort_detections(dets, entries, point_merge_px):
 
         best = min(cands, key=dist)
         item = {
-            "image": image, "box": box_out, "score": score,
+            "image": best.image,
+            "box": box_out, "score": score,
             "entry_id": best.entry_id, "label": best.label, "view": best.view,
             "false_positive": best.false_positive, "certainty": best.certainty}
         if tag:
