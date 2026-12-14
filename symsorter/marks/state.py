@@ -1,0 +1,90 @@
+"""Current state of each entry in a marks register, from its rows.
+
+Pure and order-independent: rows are ordered by (time, row_id) internally.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from .schema import CERTAINTY_RANK, SHAPE_RANK
+
+
+@dataclass(frozen=True)
+class Entry:
+    entry_id: str
+    image: str
+    label: str
+    view: object
+    false_positive: bool
+    certainty: str
+    conflict: bool
+    by: str
+    shape: str
+    points: list
+    bbox: object
+    area_px: object
+    bbox_area_px: object
+    group_id: object
+    n_rows: int
+
+
+def _instant(text):
+    s = text.strip()
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _key(row):
+    return (_instant(row["time"]), row["row_id"])
+
+
+def _resolve(rows):
+    """Return an Entry for one entry's rows, or None if retracted."""
+    ordered = sorted(rows, key=_key)
+    if ordered[-1].get("retracted"):
+        return None
+    last_retraction = -1
+    for i, r in enumerate(ordered):
+        if r.get("retracted"):
+            last_retraction = i
+    counted = ordered[last_retraction + 1:]
+    pos = {id(r): i for i, r in enumerate(counted)}
+
+    call = max(counted, key=lambda r: (CERTAINTY_RANK[r["certainty"]], pos[id(r)]))
+    shape = max(counted, key=lambda r: (SHAPE_RANK[r["shape"]], pos[id(r)]))
+
+    certainty = call["certainty"]
+    conflict = False
+    if not any(r["certainty"] == "settled" for r in counted):
+        latest_by = {}
+        for r in counted:  # ascending, so later rows overwrite
+            if CERTAINTY_RANK[r["certainty"]] == 2:
+                latest_by[r["by"]] = r
+        calls = {(r["label"], bool(r["false_positive"])) for r in latest_by.values()}
+        if len(latest_by) > 1 and len(calls) > 1:
+            conflict = True
+            certainty = "unsure"
+
+    group_id = next((r["group_id"] for r in counted if r.get("group_id") is not None), None)
+    return Entry(
+        entry_id=call["entry_id"], image=call["image"], label=call["label"],
+        view=call.get("view"), false_positive=call["false_positive"],
+        certainty=certainty, conflict=conflict, by=call["by"],
+        shape=shape["shape"], points=shape["points"], bbox=shape["bbox"],
+        area_px=shape["area_px"], bbox_area_px=shape["bbox_area_px"],
+        group_id=group_id, n_rows=len(rows))
+
+
+def current_entries(rows):
+    """Current state of every non-retracted entry, sorted by (image, entry_id)."""
+    groups = {}
+    for r in rows:
+        groups.setdefault(r["entry_id"], []).append(r)
+    out = [e for e in (_resolve(g) for g in groups.values()) if e is not None]
+    out.sort(key=lambda e: (e.image, e.entry_id))
+    return out
