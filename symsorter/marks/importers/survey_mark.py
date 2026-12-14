@@ -12,18 +12,21 @@ from pathlib import Path
 from symsorter.marks.labels import map_label
 from symsorter.marks.importers._join import JoinIndex
 from symsorter.marks.schema import RowError, make_row, validate_row
+from symsorter.marks.sealed import Seal, site_day_of_flight, site_day_of_stem
 
 SOURCE_KIND = "survey_mark"
 
 
 @dataclass
 class ImportReport:
-    written: int = 0
+    built: int = 0
     already_present: int = 0
     unreadable_files: int = 0
     unmapped: dict = field(default_factory=dict)
     ambiguous_joins: int = 0
     skipped_shapes: int = 0
+    unrecognised_names: int = 0
+    other_flight: int = 0
 
 
 def _strip_yolo(label):
@@ -55,16 +58,33 @@ def _shape_points(shape_type, points):
     return None
 
 
-def survey_mark_rows(survey_dir, existing_rows, now, point_merge_px):
-    """Rows for every observer mark in survey_dir, plus an ImportReport."""
+def survey_mark_rows(survey_dir, existing_rows, now, point_merge_px, *,
+                     seal: Seal):
+    """Rows for every observer mark in survey_dir, plus an ImportReport.
+
+    Each file is judged by its NAME before it is opened: a stem of a sealed
+    survey is skipped without a count, a stem that does not parse is counted
+    as unrecognised_names, and a stem from another site or day as other_flight.
+    """
     survey_dir = Path(survey_dir)
     survey = survey_dir.name
+    seal.refuse(survey)
+    survey_day = site_day_of_flight(survey)
     report = ImportReport()
     new_rows = []
 
     joiner = JoinIndex(existing_rows)
 
     for path in sorted(survey_dir.glob("*.json")):
+        day = site_day_of_stem(path.stem)
+        if day is None:
+            report.unrecognised_names += 1
+            continue
+        if seal.is_sealed_stem(path.stem):
+            continue
+        if day != survey_day:
+            report.other_flight += 1
+            continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -106,5 +126,5 @@ def survey_mark_rows(survey_dir, existing_rows, now, point_merge_px):
 
             joiner.place(row, report, point_merge_px)
             new_rows.append(row)
-            report.written += 1
+            report.built += 1
     return new_rows, report

@@ -1,7 +1,15 @@
-"""Commands for the per-survey marks register: check, import, match."""
+"""Commands for the per-survey marks register: check, import, match.
+
+Every command is wrapped so that any failure prints one fixed line to stderr
+and exits 1. Only messages written by this package (RegisterError, RowError,
+SealedError, CsvError and the commands' own) are shown; the text of any other
+exception is never printed, since it can carry file content, which may come
+from a sealed row of a mixed table.
+"""
 from __future__ import annotations
 
 import csv
+import functools
 import json
 import math
 from datetime import datetime, timezone
@@ -11,92 +19,169 @@ from typing import Optional
 import typer
 
 from symsorter.marks import matching
+from symsorter.marks.importers.sorted_thumb import CsvError
 from symsorter.marks.register import (
     RegisterError, append_rows, read_open_register, register_path)
 from symsorter.marks.schema import RowError, validate_row
-from symsorter.marks.sealed import Seal, SealedError
+from symsorter.marks.sealed import (
+    Seal, SealedError, site_day_of_flight, site_day_of_stem)
 from symsorter.marks.state import current_entries
 
 
-def _refuse(sealed, flight):
-    """Load the seal and exit 1 if the flight is refused; return the Seal."""
+class CommandError(Exception):
+    """One of a marks command's own plain messages."""
+
+
+_SHOWN = (RegisterError, RowError, SealedError, CsvError)
+
+
+def _guarded(name):
+    """Turn every exception but typer.Exit into one stderr line and exit 1."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def run(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except typer.Exit:
+                raise
+            except CommandError as e:
+                line = "marks-%s failed: %s" % (name, e)
+            except _SHOWN as e:
+                line = "marks-%s failed: %s: %s" % (name, type(e).__name__, e)
+            except Exception as e:  # message withheld: it may hold file content
+                line = "marks-%s failed: %s" % (name, type(e).__name__)
+            # Raised outside the except blocks, so no traceback or context
+            # (and none of its frames' locals) travels with the exit.
+            typer.echo(line, err=True)
+            raise typer.Exit(1)
+        return run
+    return wrap
+
+
+def _load_seal(sealed, flight):
+    """Load the sealed list and refuse a sealed or unparseable flight."""
     try:
         seal = Seal.load(Path(sealed))
-        seal.refuse(flight)
-    except SealedError as e:
-        typer.echo(str(e), err=True)
-        raise typer.Exit(1)
-    except OSError:
-        typer.echo("cannot read the sealed list", err=True)
-        raise typer.Exit(1)
+    except (OSError, UnicodeDecodeError):
+        raise CommandError("cannot read the sealed list") from None
+    seal.refuse(flight)
     return seal
 
 
+def row_problems(rows):
+    """'line N: message' for every bad or duplicated row (line 1 is the header)."""
+    problems = []
+    seen = set()
+    for i, row in enumerate(rows):
+        n = i + 2
+        try:
+            validate_row(row)
+        except RowError as e:
+            problems.append("line %d: %s" % (n, e))
+            continue
+        if row["row_id"] in seen:
+            problems.append("line %d: duplicate row_id" % n)
+        seen.add(row["row_id"])
+    return problems
+
+
+def _require_valid(rows):
+    problems = row_problems(rows)
+    if problems:
+        raise CommandError(problems[0])
+
+
+@_guarded("check")
 def marks_check_command(register: Path, sealed: Path) -> None:
     register = Path(register)
     flight = register.parent.name
-    seal = _refuse(sealed, flight)
-    if not register.is_file():
-        typer.echo("register file not found", err=True)
-        raise typer.Exit(1)
-    try:
-        _, rows = read_open_register(register, flight, seal)
-        for r in rows:
-            validate_row(r)
-    except SealedError as e:
-        typer.echo(str(e), err=True)
-        raise typer.Exit(1)
-    except (RegisterError, RowError) as e:
-        typer.echo(str(e), err=True)
+    seal = _load_seal(sealed, flight)
+    if not register.exists():
+        raise CommandError("register file not found")
+    _, rows = read_open_register(register, flight, seal)
+    problems = row_problems(rows)
+    if problems:
+        for line in problems:
+            typer.echo("marks-check failed: " + line, err=True)
         raise typer.Exit(1)
     typer.echo("ok: %d rows, %d entries" % (len(rows), len(current_entries(rows))))
 
 
+@_guarded("import")
 def marks_import_command(source: str, survey: Path, sealed: Path,
-                         roi_csv: Optional[Path], sorted_root: Optional[Path],
-                         dry_run: bool) -> None:
+                         roi_csv: Optional[Path], dry_run: bool,
+                         no_survey_marks: bool = False) -> None:
     survey = Path(survey)
     flight = survey.name
-    seal_obj = _refuse(sealed, flight)
+    seal_obj = _load_seal(sealed, flight)
     if source not in ("survey_mark", "sorted_thumb"):
-        typer.echo("unknown --source %s" % source, err=True)
-        raise typer.Exit(1)
+        raise CommandError("unknown --source %s" % source)
     if source == "sorted_thumb" and roi_csv is None:
-        typer.echo("--roi-csv is required for --source sorted_thumb", err=True)
-        raise typer.Exit(1)
-    try:
-        _, existing = read_open_register(register_path(survey), flight, seal_obj)
-    except (RegisterError, SealedError) as e:
-        typer.echo(str(e), err=True)
-        raise typer.Exit(1)
+        raise CommandError("--roi-csv is required for --source sorted_thumb")
+    if source == "survey_mark" and no_survey_marks:
+        raise CommandError("--no-survey-marks is only for --source sorted_thumb")
+    if not survey.is_dir():
+        raise CommandError("survey folder not found")
+    reg = register_path(survey)
+    _, existing = read_open_register(reg, flight, seal_obj)
+    _require_valid(existing)
+    kinds = {r["source"]["kind"] for r in existing}
+    # Joins depend on import order, so the order is fixed: survey marks first.
+    if source == "sorted_thumb" and "survey_mark" not in kinds \
+            and not no_survey_marks:
+        raise CommandError(
+            "import --source survey_mark first (or pass --no-survey-marks "
+            "if this survey has no survey marks)")
+    if source == "survey_mark" and "sorted_thumb" in kinds:
+        raise CommandError(
+            "the register already has sorted_thumb rows; survey marks must be "
+            "imported before sorted thumbnails")
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     if source == "survey_mark":
         from symsorter.marks.importers.survey_mark import survey_mark_rows
         rows, report = survey_mark_rows(
-            survey, existing, now, matching.POINT_MERGE_PX)
+            survey, existing, now, matching.POINT_MERGE_PX, seal=seal_obj)
     else:
         from symsorter.marks.importers.sorted_thumb import sorted_thumb_rows
-        rows, report = sorted_thumb_rows(
-            flight, Path(roi_csv), sorted_root, None, seal_obj, existing, now,
-            matching.POINT_MERGE_PX)
+        if not Path(roi_csv).is_file():
+            raise CommandError("cannot read --roi-csv")
+        try:
+            rows, report = sorted_thumb_rows(
+                flight, Path(roi_csv), None, None, seal_obj, existing, now,
+                matching.POINT_MERGE_PX)
+        except OSError:
+            raise CommandError("cannot read --roi-csv") from None
     appended = 0
     if not dry_run:
-        appended = append_rows(register_path(survey), flight, rows)
-    typer.echo("written: %d" % report.written)
+        appended = append_rows(reg, flight, rows)
+    typer.echo("built: %d" % report.built)
     typer.echo("already_present: %d" % report.already_present)
     typer.echo("appended: %d" % appended)
     typer.echo("unreadable_files: %d" % report.unreadable_files)
     typer.echo("skipped_shapes: %d" % report.skipped_shapes)
     typer.echo("ambiguous_joins: %d" % report.ambiguous_joins)
+    typer.echo("unrecognised_names: %d" % report.unrecognised_names)
+    typer.echo("other_flight: %d" % report.other_flight)
     for label, n in sorted(report.unmapped.items()):
         typer.echo("unmapped %s: %d" % (label, n))
     if report.unmapped:
         raise typer.Exit(2)
 
 
-def _read_detections(path):
-    """Return [(frame string, dets)] per non-blank line; exit 1 on a bad line."""
+def _bad_line(n):
+    raise CommandError("detections line %d is not valid" % n)
+
+
+def _read_detections(path, seal, flight):
+    """([(frame, dets)], unrecognised_names, other_flight) for one survey.
+
+    Each line's frame name is judged before its boxes are read: a sealed
+    stem is dropped without a count, a stem that does not parse is counted
+    as unrecognised, and a stem from another site or day as other_flight.
+    """
+    want = site_day_of_flight(flight)
     out = []
+    unrecognised = other = 0
     with Path(path).open("r", encoding="utf-8") as f:
         for n, line in enumerate(f, start=1):
             if not line.strip():
@@ -104,6 +189,20 @@ def _read_detections(path):
             try:
                 obj = json.loads(line)
                 frame = str(obj["frame"])
+            except (ValueError, KeyError, TypeError, AttributeError,
+                    IndexError):
+                _bad_line(n)
+            stem = _frame_stem(frame)
+            day = site_day_of_stem(stem)
+            if day is None:
+                unrecognised += 1
+                continue
+            if seal.is_sealed_stem(stem):
+                continue
+            if day != want:
+                other += 1
+                continue
+            try:
                 dets = []
                 for d in obj.get("dets", []):
                     if len(d) != 5:
@@ -113,10 +212,19 @@ def _read_detections(path):
                         raise ValueError("not finite")
                     dets.append(vals)
             except (ValueError, KeyError, TypeError, AttributeError):
-                typer.echo("detections line %d is not valid" % n, err=True)
-                raise typer.Exit(1)
+                _bad_line(n)
             out.append((frame, dets))
-    return out
+    return out, unrecognised, other
+
+
+def _in_sealed_folder(seal, path):
+    """True if any part of the path, as given or made absolute, is a sealed flight."""
+    p = Path(path)
+    for part in p.parts + p.absolute().parts:
+        name = part.strip().upper()
+        if site_day_of_flight(name) is not None and seal.is_sealed_flight(name):
+            return True
+    return False
 
 
 def _frame_stem(frame):
@@ -141,24 +249,36 @@ def _is_inside(child, parent):
         return False
 
 
+@_guarded("match")
 def marks_match_command(detections: Path, survey: Path, sealed: Path,
                         out: Path) -> None:
     survey = Path(survey)
     flight = survey.name
-    seal = _refuse(sealed, flight)
+    seal = _load_seal(sealed, flight)
+    for option, path in (("--detections", detections), ("--out", out)):
+        if _in_sealed_folder(seal, path):
+            raise CommandError(
+                "%s is inside a sealed survey folder; refused" % option)
     out = Path(out)
     if _is_inside(out, survey):
-        typer.echo("--out must not be inside --survey", err=True)
-        raise typer.Exit(1)
-    try:
-        _, rows = read_open_register(register_path(survey), flight, seal)
-    except (RegisterError, SealedError) as e:
-        typer.echo(str(e), err=True)
-        raise typer.Exit(1)
+        raise CommandError("--out must not be inside --survey")
+    if not survey.is_dir():
+        raise CommandError("survey folder not found")
+    if not Path(detections).is_file():
+        raise CommandError("cannot read --detections")
+    reg = register_path(survey)
+    if reg.exists():
+        _, rows = read_open_register(reg, flight, seal)
+        _require_valid(rows)
+    else:
+        typer.echo("no register for this survey; every detection is new",
+                   err=True)
+        rows = []
     entries = current_entries(rows)
 
+    lines, unrecognised, other = _read_detections(detections, seal, flight)
     dets = []
-    for frame, frame_dets in _read_detections(detections):
+    for frame, frame_dets in lines:
         stem = _frame_stem(frame)
         for d in frame_dets:
             dets.append((stem, d[:4], d[4], frame))
@@ -193,6 +313,10 @@ def marks_match_command(detections: Path, survey: Path, sealed: Path,
               "missed": len(result["missed"])}
     (out / "match.json").write_text(json.dumps({
         "rule": matching.MATCH_RULE, "point_merge_px": matching.POINT_MERGE_PX,
-        "counts": counts, "register_rows": len(rows)}, indent=2), encoding="utf-8")
+        "counts": counts,
+        "dropped": {"unrecognised_names": unrecognised, "other_flight": other},
+        "register_rows": len(rows)}, indent=2), encoding="utf-8")
     for k in ("known", "new", "missed"):
         typer.echo("%s: %d" % (k, counts[k]))
+    typer.echo("unrecognised_names: %d" % unrecognised)
+    typer.echo("other_flight: %d" % other)

@@ -72,7 +72,7 @@ def run(csv_path, root=None, boxes=None, existing=()):
 
 def test_turtle_thumbs_become_checked_box_rows(tmp_path):
     rows, report = run(make_csv(tmp_path))
-    assert len(rows) == 2 and report.written == 2
+    assert len(rows) == 2 and report.built == 2
     assert [r["view"] for r in rows] == ["deep", "surface"]
     assert all(r["by"] == "observer" and r["certainty"] == "checked" for r in rows)
     assert all(r["shape"] == "box" and r["label"] == "turtle" for r in rows)
@@ -159,16 +159,16 @@ def entry_key(e):
 
 
 def test_order_of_sources_does_not_change_state(tmp_path):
-    survey = tmp_path / "survey"
+    survey = tmp_path / FLIGHT
     survey.mkdir()
     (survey / (STEM_B + ".json")).write_text(json.dumps({"shapes": [
         {"label": "turtle_deep", "shape_type": "point", "points": [[150, 150]]}]}))
     p = make_csv(tmp_path)
 
-    s1, _ = survey_mark_rows(survey, [], NOW, None)
+    s1, _ = survey_mark_rows(survey, [], NOW, None, seal=SEAL)
     t1, _ = run(p, existing=s1)
     t2, _ = run(p)
-    s2, _ = survey_mark_rows(survey, t2, NOW, None)
+    s2, _ = survey_mark_rows(survey, t2, NOW, None, seal=SEAL)
 
     a = sorted((entry_key(e) for e in current_entries(s1 + t1)),
                key=lambda k: (k[0], k[6]))
@@ -183,7 +183,7 @@ def test_csv_row_with_open_flight_but_sealed_image_writes_nothing(tmp_path):
     write_csv(p, [["deep", "t1.jpg", FLIGHT, 1, 1, 50, 50, 0.9, "turtle",
                    "/p/" + STEM_A.replace("0042", "0001") + ".JPG", "ok"]])
     rows, report = run(p)
-    assert rows == [] and report.skipped_shapes == 0 and report.written == 0
+    assert rows == [] and report.skipped_shapes == 0 and report.built == 0
 
 
 def test_csv_row_whose_image_is_from_another_day_is_skipped(tmp_path):

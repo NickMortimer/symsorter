@@ -26,6 +26,10 @@ REQUIRED_COLUMNS = ("view", "crop_basename", "flight", "x1", "y1", "x2", "y2",
                     "confidence", "class_name", "original_image", "status")
 
 
+class CsvError(ValueError):
+    """thumb_roi.csv does not have the expected shape (message names columns only)."""
+
+
 class BoxLookup(Protocol):
     def box_for(self, thumb_name: str) -> Optional[tuple]:
         """(image_stem, [x1, y1, x2, y2]) for a thumbnail name, or None."""
@@ -68,7 +72,7 @@ def _turtle_rows(flight, roi_csv, seal, joiner, now, point_merge_px, report, out
         reader = csv.DictReader(f)
         missing = [c for c in REQUIRED_COLUMNS if c not in (reader.fieldnames or [])]
         if missing:
-            raise ValueError("thumb_roi.csv is missing columns: " + ", ".join(missing))
+            raise CsvError("thumb_roi.csv is missing columns: " + ", ".join(missing))
         for rec in open_rows(reader, seal, flight_key="flight", stem_key=None):
             if str(rec.get("flight", "")).strip().upper() != want:
                 continue
@@ -97,7 +101,7 @@ def _turtle_rows(flight, roi_csv, seal, joiner, now, point_merge_px, report, out
                 continue
             joiner.place(row, report, point_merge_px)
             out.append(row)
-            report.written += 1
+            report.built += 1
 
 
 def _walk_rows(flight, sorted_root, boxes, seal, joiner, now, point_merge_px,
@@ -132,7 +136,7 @@ def _walk_rows(flight, sorted_root, boxes, seal, joiner, now, point_merge_px,
                 continue
             joiner.place(row, report, point_merge_px)
             out.append(row)
-            report.written += 1
+            report.built += 1
 
 
 def sorted_thumb_rows(flight, roi_csv, sorted_root, boxes, seal: Seal,

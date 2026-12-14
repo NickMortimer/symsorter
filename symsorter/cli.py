@@ -10,7 +10,10 @@ import json
 app = typer.Typer(
     name="symsorter",
     help="SymSorter - A CLIP-based image classification and similarity tool",
-    no_args_is_help=True
+    no_args_is_help=True,
+    # Locals in a traceback can hold file content (e.g. a sealed survey's row
+    # from a mixed table), so they are never shown.
+    pretty_exceptions_show_locals=False,
 )
 
 # Import the encode and inspect commands directly from clip_encode
@@ -1003,13 +1006,16 @@ def marks_import(
     survey: Path = typer.Option(..., "--survey", help="Survey folder (its name is the flight)"),
     sealed: Path = typer.Option(..., "--sealed", help="Sealed survey names, one per line"),
     roi_csv: Optional[Path] = typer.Option(None, "--roi-csv", help="thumb_roi.csv (sorted_thumb only)"),
-    sorted_root: Optional[Path] = typer.Option(None, "--sorted-root", help="Folder of sorted thumbnails (sorted_thumb only)"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Report only; append nothing"),
+    no_survey_marks: bool = typer.Option(False, "--no-survey-marks", help="sorted_thumb only: this survey has no survey marks, so do not require them first"),
 ):
-    """Append the observer's marks to the survey's register (append-only)."""
+    """Append the observer's marks to the survey's register (append-only).
+
+    Survey marks are imported first, then sorted thumbnails.
+    """
     return marks_import_command(
         source=source, survey=survey, sealed=sealed, roi_csv=roi_csv,
-        sorted_root=sorted_root, dry_run=dry_run)
+        dry_run=dry_run, no_survey_marks=no_survey_marks)
 
 
 @app.command(name="marks-match")
