@@ -1,8 +1,10 @@
 """Current state of each entry in a marks register, from its rows.
 
-Pure and order-independent: rows are ordered by (time, row_id) internally.
-Position rows (source kind "position") are derived, not judgments: they are
-set aside before the call is worked out and only supply Entry.position.
+Pure. The call does not depend on row order: judgment rows are ordered by
+(time, row_id) internally. Position rows (source kind "position") are
+derived, not judgments: they are set aside before the call is worked out and
+only supply Entry.position; among them, ties in time go to the later line of
+the file (rows are passed in file order).
 """
 from __future__ import annotations
 
@@ -93,11 +95,17 @@ def _resolve(rows):
 def _split(rows):
     """(judgment rows after the last retraction, position rows after it), or None if retracted.
 
-    Position rows are set aside first: they never retract or revive an entry.
+    `rows` are one entry's rows in file order. Position rows are set aside
+    first: they never retract or revive an entry. Judgment rows are ordered
+    by (time, row_id), so their result does not depend on file order.
+    Position rows are ordered by (time, place in the file) and returned as
+    (time, place, row): of two written in the same second, the later line
+    is the later row. The random row_id never decides between them.
     """
-    ordered = sorted(rows, key=_key)
-    positions = [r for r in ordered if is_position_row(r)]
-    ordered = [r for r in ordered if not is_position_row(r)]
+    place = {id(r): i for i, r in enumerate(rows)}
+    positions = [(parse_time(r["time"]), place[id(r)], r)
+                 for r in rows if is_position_row(r)]
+    ordered = sorted((r for r in rows if not is_position_row(r)), key=_key)
     if not ordered or ordered[-1].get("retracted"):
         return None
     last_retraction = -1
@@ -106,17 +114,21 @@ def _split(rows):
             last_retraction = i
     counted = ordered[last_retraction + 1:]
     if last_retraction >= 0:
-        cut = _key(ordered[last_retraction])
-        positions = [r for r in positions if _key(r) > cut]
+        cut_row = ordered[last_retraction]
+        cut = (parse_time(cut_row["time"]), place[id(cut_row)])
+        positions = [p for p in positions if (p[0], p[1]) > cut]
     return counted, positions
 
 
-def _latest_position_row(position_rows):
-    """The row behind Entry.position, or None (none, or withdrawn)."""
-    if not position_rows:
+def _latest_position_row(positions):
+    """The row behind Entry.position, or None (none, or withdrawn).
+
+    Highest (pose_version, time, place in the file); see _split.
+    """
+    if not positions:
         return None
-    best = max(position_rows, key=lambda r: (
-        r["position"]["pose_version"], _key(r)))
+    best = max(positions, key=lambda p: (
+        p[2]["position"]["pose_version"], p[0], p[1]))[2]
     if best["position"].get("withdrawn"):
         return None
     return best

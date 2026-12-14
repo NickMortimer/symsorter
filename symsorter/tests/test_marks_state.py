@@ -275,3 +275,31 @@ def test_position_rows_are_not_a_review_for_the_queue():
     rows = [_row(), _pos(1, by="R-AAAA")]
     todo, judged = entries_to_judge(rows, "R-AAAA")
     assert [e.entry_id for e in todo] == ["e1"] and judged == 0
+
+
+def test_position_tie_goes_to_the_later_row_in_the_file():
+    a = _pos(1, time="2026-03-01T00:00:00+00:00")
+    b = _pos(1, time="2026-03-01T00:00:00+00:00")
+    b["position"] = dict(b["position"], easting=999.0)
+    for _ in range(20):  # row_ids are random; the file order must decide
+        a["row_id"], b["row_id"] = __import__("uuid").uuid4().hex, \
+            __import__("uuid").uuid4().hex
+        (e,) = current_entries([_row(), a, b])
+        assert e.position is b["position"]
+        (e,) = current_entries([_row(), b, a])
+        assert e.position is a["position"]
+        from symsorter.marks.state import latest_position_rows
+        assert latest_position_rows([_row(), a, b])["e1"] is b
+        assert latest_position_rows([_row(), b, a])["e1"] is a
+
+
+def test_position_at_the_same_time_as_a_retraction_follows_file_order():
+    t = "2026-02-01T00:00:00+00:00"
+    mark = _row(time="2026-01-01T00:00:00+00:00")
+    retract = _row(retracted=True, time=t)
+    again = _row(time="2026-03-01T00:00:00+00:00")
+    pos = _pos(1, time=t)
+    (e,) = current_entries([mark, retract, pos, again])
+    assert e.position == pos["position"]
+    (e,) = current_entries([mark, pos, retract, again])
+    assert e.position is None
