@@ -451,6 +451,13 @@ symsorter marks-queue --survey /data/ZZZB_20200101T0900 --sealed sealed_surveys.
   --reviewer R-AAAA --out /data/queues/ZZZB_20200101T0900_R-AAAA
 ```
 
+Pose table: `marks-pose` appends one row per photo to `marks_pose.jsonl` beside the register. Each row holds the camera position (WGS84 and UTM, from `LatitudeMrk`/`LongitudeMrk`, else `Latitude`/`Longitude`, of the survey's `*_survey_area_data.csv`, with EXIF for photos the table lacks), its source (`rtk_fixed`, `rtk_float` or `gnss`), the height (`RelativeAltitude` plus the flight's offset), heading and gimbal angles, the image mode (`uncorrected` for DewarpFlag 0, `corrected` for 1) and the camera calibration used. `--height-offsets` is a CSV with header `flight,offset_m,method`; it may list other and sealed flights (sealed rows are never read). A flight with no offset gets no pose rows: the command says so and exits 2. Calibration comes from `calibration_uncorrected.json` / `calibration_corrected.json` in the survey folder, or `--calibration-uncorrected` / `--calibration-corrected`: JSON with keys `schema` (`symsorter.camera_calibration/1`), `image_mode`, `camera`, `width`, `height`, `fx`, `fy`, `cx`, `cy` (absolute pixels), `k1`, `k2`, `k3`, and optional `p1`, `p2` which must be 0. With no file the photo's own `DewarpData` is used (tangential terms dropped; `k` set to 0 for corrected photos); a corrected photo without it falls back to the `Calibrated*` tags, an uncorrected one gets no row. If photos are in a mode for which only the other mode's calibration was supplied, the run is refused and nothing is written. A rerun with nothing changed writes nothing; a changed offset or calibration adds a new row per changed photo at a higher `pose_version`. `--height-offsets` and calibration files may not lie inside a sealed folder; the output is counts only:
+
+```bash
+symsorter marks-pose --survey /data/ZZZB_20200101T0900 --sealed sealed_surveys.txt \
+  --height-offsets /data/height_offsets.csv
+```
+
 Known limits: the survey name is taken from the folder path as given, so a symlink with an open name pointing at a sealed folder is not caught. Import order is survey marks first, then sorted thumbnails.
 
 ## Review session (view-once)

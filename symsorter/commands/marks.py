@@ -33,8 +33,9 @@ class CommandError(Exception):
 
 
 from symsorter.marks.queue import QueueError  # noqa: E402
+from symsorter.marks.pose_inputs import PoseError  # noqa: E402
 
-_SHOWN = (RegisterError, RowError, SealedError, CsvError, QueueError)
+_SHOWN = (RegisterError, RowError, SealedError, CsvError, QueueError, PoseError)
 
 
 def _guarded(name):

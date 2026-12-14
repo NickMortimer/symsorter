@@ -198,6 +198,7 @@ from .commands.outline_export_contract import outline_export_contract_command
 from .commands.marks import (
     marks_check_command, marks_import_command, marks_match_command)
 from .commands.marks_queue import marks_queue_command
+from .commands.marks_pose import marks_pose_command
 from .commands.outline_sam_drafts import outline_sam_drafts_command
 from .commands.outline_merge_drafts import outline_merge_drafts_command
 from .outline.backends import DEFAULT_SAM_MODEL
@@ -1049,6 +1050,22 @@ def marks_queue(
     """Cut a blind review thumbnail for each entry the reviewer has not judged."""
     return marks_queue_command(
         survey=survey, sealed=sealed, reviewer=reviewer, out=out, seed=seed)
+
+
+@app.command(name="marks-pose")
+def marks_pose(
+    survey: Path = typer.Option(..., "--survey", help="Survey folder holding the pictures (its name is the flight)"),
+    sealed: Path = typer.Option(..., "--sealed", help="Sealed survey names, one per line"),
+    height_offsets: Path = typer.Option(..., "--height-offsets", help="CSV with header flight,offset_m,method"),
+    calibration_uncorrected: Optional[Path] = typer.Option(None, "--calibration-uncorrected", help="Calibration JSON for uncorrected photos (default: calibration_uncorrected.json in the survey folder, if any)"),
+    calibration_corrected: Optional[Path] = typer.Option(None, "--calibration-corrected", help="Calibration JSON for corrected photos (default: calibration_corrected.json in the survey folder, if any)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report only; append nothing"),
+):
+    """Append each photo's pose to marks_pose.jsonl beside the register (append-only)."""
+    return marks_pose_command(
+        survey=survey, sealed=sealed, height_offsets=height_offsets,
+        calibration_uncorrected=calibration_uncorrected,
+        calibration_corrected=calibration_corrected, dry_run=dry_run)
 
 
 if __name__ == "__main__":

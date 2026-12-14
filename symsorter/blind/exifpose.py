@@ -124,18 +124,19 @@ def _coerce(row: dict) -> dict:
     return out
 
 
-def read_exif(paths: Sequence[Path]) -> List[dict]:
+def read_exif(paths: Sequence[Path], tags: Sequence[str] = _EXIF_TAGS) -> List[dict]:
     """exiftool -n -json, in batches of 500. Numeric strings become floats.
 
-    DewarpData is requested and left as a string. DewarpFlag is requested too
-    and coerced to float when present. Neither tag is required.
+    By default DewarpData is requested and left as a string. DewarpFlag is
+    requested too and coerced to float when present. Neither tag is required.
+    `tags` replaces the tags asked for.
     """
     files = [Path(p) for p in paths]
     rows: List[dict] = []
     for start in range(0, len(files), _BATCH):
         batch = files[start:start + _BATCH]
         cmd = ["exiftool", "-n", "-json",
-               *[f"-{tag}" for tag in _EXIF_TAGS],
+               *[f"-{tag}" for tag in tags],
                *[str(p) for p in batch]]
         proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
         if not proc.stdout.strip():
