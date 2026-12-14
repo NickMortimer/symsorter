@@ -416,26 +416,28 @@ rsync -av --exclude project.local.json ./slices_r01/review.jsonl deepthinker:/ho
 
 ## Marks register
 
-A per-survey, append-only register of judged marks (`marks_register.jsonl` in the survey folder). All positions are original picture pixels. Every command needs `--sealed` (the sealed survey list) and refuses a sealed survey before opening it; there is no override. Commands print counts only. Each imported row keeps the original label name in `source_label`, so the surface/deep `view` can be re-derived later. A turtle `view` is `surface`, `just_below` or `deep`; sorted-thumbnail rows only ever say `surface` or `deep`, where `surface` means "surface or just below, not distinguished".
+A per-survey, append-only register of judged marks (`marks_register.jsonl` in the survey folder). All positions are original picture pixels. Every command needs `--sealed` (the sealed survey list) and refuses a sealed survey before opening it; there is no override. Commands print counts only. Each imported row keeps the original label name in `source_label`, so the surface/deep `view` can be re-derived later. A turtle `view` is one of `surface`, `just_below` or `deep`. Sorted-thumbnail rows take the view from `thumb_roi.csv`.
 
-Check a register (prints `ok: N rows, M entries`, or the first problem and exit code 1):
+Check a register (prints `ok: N rows, M entries`, or one `line N: <problem>` per bad or duplicated row and exit code 1). Any failure of a marks command is one line on stderr and exit code 1, never a traceback:
 
 ```bash
 symsorter marks-check /data/ZZZB_20200101T0900/marks_register.jsonl --sealed sealed_surveys.txt
 ```
 
-Import the observer's LabelMe marks (`--source sorted_thumb` also needs `--roi-csv`; `--dry-run` appends nothing; exit code 2 if some labels are unmapped, which are listed):
+Import the observer's marks. Survey marks come first: `--source sorted_thumb` (which also needs `--roi-csv`) is refused until the register has survey-mark rows, unless you pass `--no-survey-marks` for a survey that has none, and `--source survey_mark` is refused once sorted-thumbnail rows exist. Only turtle thumbnails are imported from sorted thumbnails; thumbnails of other classes are not imported yet, because their boxes cannot be traced. Files whose names belong to another flight are skipped and counted (`other_flight`, `unrecognised_names`); `--dry-run` appends nothing; `built:` is the rows built this run, `appended:` those new to the register; exit code 2 if some labels are unmapped, which are listed:
 
 ```bash
 symsorter marks-import --source survey_mark --survey /data/ZZZB_20200101T0900 --sealed sealed_surveys.txt
 ```
 
-Sort detections (`{"frame": ..., "dets": [[x1, y1, x2, y2, score], ...]}` per line) into known, new and missed. `--out` must be outside the survey. It writes `known.csv`, `new.csv`, `missed.csv`, `new.jsonl` (new detections only, for the review build) and `match.json`:
+Sort detections (`{"frame": ..., "dets": [[x1, y1, x2, y2, score], ...]}` per line) into known, new and missed. `--out` must be outside the survey. It writes `known.csv`, `new.csv`, `missed.csv`, `new.jsonl` (new detections only, for the review build) and `match.json`. Detections whose frame is from a sealed survey are dropped without a count; those from another flight (`other_flight`) or with a frame name that does not parse (`unrecognised_names`) are dropped and counted. `--detections` and `--out` may not lie inside a sealed survey's folder. With no register yet, every detection is new:
 
 ```bash
 symsorter marks-match --detections dets.jsonl --survey /data/ZZZB_20200101T0900 \
   --sealed sealed_surveys.txt --out /data/matches/ZZZB_20200101T0900
 ```
+
+Known limits: the survey name is taken from the folder path as given, so a symlink with an open name pointing at a sealed folder is not caught. Import order is survey marks first, then sorted thumbnails.
 
 ## Review session (view-once)
 

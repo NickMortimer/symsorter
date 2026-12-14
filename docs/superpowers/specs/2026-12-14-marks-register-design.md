@@ -105,7 +105,7 @@ Every other line is one decision about one spot in one image:
 | `area_px` | area of the shape in pixels: polygon area for a polygon, box area for a box, null for a point |
 | `bbox_area_px` | area of `bbox`; null for a point |
 | `label` | what it was called, from the classes file below |
-| `view` | `deep`, `surface` or null. Turtles only |
+| `view` | `surface`, `just_below`, `deep` or null. Turtles only |
 | `false_positive` | true when the row records a detector firing on something that is not a turtle |
 | `certainty` | `original`, `checked`, `settled` or `unsure` (below) |
 | `by` | reviewer id from the `R-XXXX` registry in `symsorter/blind/reviewers.py`, or `observer` for the original survey marks |
