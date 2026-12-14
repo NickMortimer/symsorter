@@ -1,0 +1,46 @@
+import pytest
+from symsorter.marks import schema as S
+
+BASE = dict(survey="SITE_20200101T0900", image="IMG_0001", label="turtle",
+            certainty="checked", by="observer", source_kind="sorted_thumb",
+            source_ref="t1.jpg", time="2026-12-14T10:00:00+00:00")
+
+def test_box_row_has_bbox_and_areas():
+    r = S.make_row(shape="box", points=[[30, 40], [10, 20]], **BASE)
+    assert r["points"] == [[10, 20], [30, 40]]
+    assert r["bbox"] == [10, 20, 30, 40]
+    assert r["area_px"] == 400 and r["bbox_area_px"] == 400
+
+def test_polygon_area_is_shoelace_and_bbox_area_is_larger():
+    r = S.make_row(shape="polygon", points=[[0, 0], [10, 0], [0, 10]], **BASE)
+    assert r["area_px"] == 50 and r["bbox_area_px"] == 100
+
+def test_point_has_no_bbox_or_area():
+    r = S.make_row(shape="point", points=[[5, 6]], **BASE)
+    assert r["bbox"] is None and r["area_px"] is None and r["bbox_area_px"] is None
+
+def test_entry_id_is_stable_for_one_source_mark():
+    a = S.make_row(shape="point", points=[[5, 6]], **BASE)
+    b = S.make_row(shape="point", points=[[5, 6]], **BASE)
+    assert a["entry_id"] == b["entry_id"] and a["row_id"] != b["row_id"]
+
+@pytest.mark.parametrize("change", [
+    dict(shape="box", points=[[10, 20], [10, 40]]),          # zero width
+    dict(shape="polygon", points=[[0, 0], [1, 1]]),          # too few points
+    dict(shape="point", points=[[5, 6]], certainty="sure"),  # unknown certainty
+    dict(shape="point", points=[[5, 6]], label="waves", view="deep"),
+    dict(shape="point", points=[[float("nan"), 6]]),
+])
+def test_bad_rows_are_rejected(change):
+    with pytest.raises(S.RowError):
+        S.validate_row(S.make_row(**{**BASE, **change}))
+
+def test_position_outside_the_picture_is_rejected():
+    r = S.make_row(shape="point", points=[[5000, 6]], **BASE)
+    S.validate_row(r)                      # fine without a frame size
+    with pytest.raises(S.RowError, match="outside"):
+        S.validate_row(r, frame_wh=(4000, 3000))
+
+def test_no_geographic_fields():
+    r = S.make_row(shape="point", points=[[5, 6]], **BASE)
+    assert not {"easting", "northing", "lat", "lon"} & set(r)
