@@ -5,9 +5,8 @@ Pure and order-independent: rows are ordered by (time, row_id) internally.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
 
-from .schema import CERTAINTY_RANK, SHAPE_RANK
+from .schema import CERTAINTY_RANK, SHAPE_RANK, parse_time
 
 
 @dataclass(frozen=True)
@@ -30,18 +29,8 @@ class Entry:
     source_label: object = None
 
 
-def _instant(text):
-    s = text.strip()
-    if s.endswith(("Z", "z")):
-        s = s[:-1] + "+00:00"
-    dt = datetime.fromisoformat(s)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt
-
-
 def _key(row):
-    return (_instant(row["time"]), row["row_id"])
+    return (parse_time(row["time"]), row["row_id"])
 
 
 def _resolve(rows):

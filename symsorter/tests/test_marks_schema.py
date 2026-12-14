@@ -73,3 +73,33 @@ def test_unknown_view_is_rejected():
     r = S.make_row(shape="point", points=[[5, 6]], view="midwater", **BASE)
     with pytest.raises(S.RowError):
         S.validate_row(r)
+
+
+def test_validate_row_raises_only_row_error_on_garbage():
+    good = S.make_row(shape="box", points=[[1, 1], [5, 5]], **BASE)
+    variants = [None, [], "row", 3, {}]
+    for key in list(good):
+        for bad in (None, [], {}, "x", 1.5, True, [[1]], {"kind": 1}):
+            variants.append({**good, key: bad})
+        missing = dict(good)
+        del missing[key]
+        variants.append(missing)
+    for v in variants:
+        try:
+            S.validate_row(v)
+        except S.RowError:
+            pass
+
+
+def test_validate_row_checks_time_label_source_bbox():
+    good = S.make_row(shape="box", points=[[1, 1], [5, 5]], **BASE)
+    S.validate_row({**good, "time": "2026-01-01T00:00:00Z"})
+    for change in ({"time": "yesterday"}, {"label": "unicorn"},
+                   {"source": "survey_mark"}, {"source": {"kind": "k"}},
+                   {"bbox": [0, 0, 9, 9]}, {"by": ""}, {"false_positive": "no"}):
+        with pytest.raises(S.RowError):
+            S.validate_row({**good, **change})
+
+
+def test_parse_time_handles_trailing_z():
+    assert S.parse_time("2026-01-01T00:00:00Z") == S.parse_time("2026-01-01T00:00:00+00:00")

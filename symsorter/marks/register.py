@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 
-from symsorter.marks.sealed import Seal
+from symsorter.marks.sealed import Seal, SealedError
 from symsorter.marks.schema import FILE_NAME, SCHEMA, validate_row
 
 REQUIRED_KEYS = ("row_id", "entry_id", "image", "shape", "points", "source")
@@ -28,6 +28,19 @@ def read_register(path: Path) -> tuple[dict, list[dict]]:
     path = Path(path)
     if not path.exists():
         return {"schema": SCHEMA, "survey": None}, []
+    _require_file(path)
+    try:
+        return _parse(path)
+    except UnicodeDecodeError:
+        raise RegisterError("register is not valid UTF-8") from None
+
+
+def _require_file(path: Path) -> None:
+    if not path.is_file():
+        raise RegisterError("register path is not a file")
+
+
+def _parse(path: Path) -> tuple[dict, list[dict]]:
     header = None
     rows = []
     with path.open("r", encoding="utf-8") as f:
@@ -109,8 +122,12 @@ def read_open_register(path: Path, flight: str, seal: Seal) -> tuple[dict, list[
     """
     path = Path(path)
     if path.exists():
-        with path.open("r", encoding="utf-8") as f:
-            first = f.readline()
+        _require_file(path)
+        try:
+            with path.open("r", encoding="utf-8") as f:
+                first = f.readline()
+        except UnicodeDecodeError:
+            raise RegisterError("line 1: not valid UTF-8") from None
         survey = None
         if first.strip():
             try:
@@ -122,7 +139,12 @@ def read_open_register(path: Path, flight: str, seal: Seal) -> tuple[dict, list[
         if first.strip():
             if not isinstance(survey, str) or not survey:
                 raise RegisterError("line 1: header has no survey name")
-            seal.refuse(survey)
+            try:
+                seal.refuse(survey)
+            except SealedError:
+                # The name came from the file: do not repeat it.
+                raise SealedError(
+                    "register header names a sealed survey; refused") from None
             if survey.casefold() != flight.casefold():
                 raise RegisterError(
                     "register is for a different survey than its folder")

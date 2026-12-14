@@ -7,6 +7,9 @@ from __future__ import annotations
 import hashlib
 import math
 import uuid
+from datetime import datetime, timezone
+
+from symsorter.marks.labels import LABELS
 
 SCHEMA = "symsorter.marks_register/1"
 FILE_NAME = "marks_register.jsonl"
@@ -16,8 +19,38 @@ VIEWS = ("surface", "just_below", "deep")
 SHAPE_RANK = {"polygon": 3, "box": 2, "point": 1}
 
 
+REQUIRED_ROW_KEYS = (
+    "row_id", "entry_id", "image", "shape", "points", "bbox", "area_px",
+    "bbox_area_px", "label", "false_positive", "certainty", "by", "time",
+    "source")
+
+
 class RowError(ValueError):
     """A register row is malformed."""
+
+
+def parse_time(text):
+    """Aware datetime from an ISO 8601 string; a trailing Z means UTC.
+
+    Raises ValueError (or TypeError for a non-string). A time with no offset
+    is taken as UTC. Works on Python 3.9-3.10, whose fromisoformat has no Z.
+    """
+    s = text.strip()
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _number(v):
+    return not isinstance(v, bool) and isinstance(v, (int, float)) \
+        and math.isfinite(v)
+
+
+def _nonempty_str(v):
+    return isinstance(v, str) and bool(v.strip())
 
 
 def _normalise_points(shape, points):
@@ -92,12 +125,37 @@ def make_row(*, survey, image, shape, points, label, certainty, by,
 
 
 def validate_row(row, frame_wh=None):
-    """Raise RowError if the row breaks a schema rule."""
+    """Raise RowError if the row breaks a schema rule. Never raises anything else."""
+    if not isinstance(row, dict):
+        raise RowError("row is not a JSON object")
+    missing = [k for k in REQUIRED_ROW_KEYS if k not in row]
+    if missing:
+        raise RowError("missing keys " + ", ".join(missing))
+    for key in ("row_id", "entry_id", "image", "by"):
+        if not _nonempty_str(row[key]):
+            raise RowError(f"{key} must be a non-empty string")
+    if not isinstance(row["time"], str):
+        raise RowError("time must be a string")
+    try:
+        parse_time(row["time"])
+    except (ValueError, TypeError):
+        raise RowError(f"time {row['time']!r} is not an ISO 8601 time") from None
+    src = row["source"]
+    if not isinstance(src, dict) or not isinstance(src.get("kind"), str) \
+            or not isinstance(src.get("ref"), str):
+        raise RowError("source must be an object with string kind and ref")
+    if not isinstance(row["label"], str) or row["label"] not in LABELS:
+        raise RowError(f"unknown label {row['label']!r}")
+    if not isinstance(row["false_positive"], bool):
+        raise RowError("false_positive must be true or false")
+    if "retracted" in row and not isinstance(row["retracted"], bool):
+        raise RowError("retracted must be true or false")
     shape = row.get("shape")
-    if shape not in SHAPE_RANK:
+    if not isinstance(shape, str) or shape not in SHAPE_RANK:
         raise RowError(f"unknown shape {shape!r}")
-    if row.get("certainty") not in CERTAINTY_RANK:
-        raise RowError(f"unknown certainty {row.get('certainty')!r}")
+    cert = row.get("certainty")
+    if not isinstance(cert, str) or cert not in CERTAINTY_RANK:
+        raise RowError(f"unknown certainty {cert!r}")
     sl = row.get("source_label")
     if sl is not None and (not isinstance(sl, str) or not sl):
         raise RowError("source_label must be None or a non-empty string")
@@ -125,6 +183,15 @@ def validate_row(row, frame_wh=None):
         (x1, y1), (x2, y2) = pts
         if not (x1 < x2 and y1 < y2):
             raise RowError("box must have x1 < x2 and y1 < y2")
+    if row["bbox"] != bbox_of(shape, [list(p) for p in pts]):
+        raise RowError("bbox does not match the points")
+    for key in ("area_px", "bbox_area_px"):
+        v = row[key]
+        if shape == "point":
+            if v is not None:
+                raise RowError(f"{key} must be null for a point")
+        elif not _number(v) or v < 0:
+            raise RowError(f"{key} must be a number")
     if frame_wh is not None:
         w, h = frame_wh
         for x, y in pts:
