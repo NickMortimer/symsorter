@@ -62,3 +62,15 @@ def to_utm(lat: float, lon: float,
     if lat < 0:
         northing += _FALSE_N
     return easting, northing, utm_epsg(zone, lat < 0)
+
+
+def grid_convergence(lat: float, lon: float, zone: int) -> float:
+    """Meridian convergence gamma in degrees at (lat, lon) in UTM `zone`.
+
+    gamma = atan(tan(lon - lon0) * sin(lat)), lon0 the zone's central
+    meridian. True north lies at grid bearing -gamma, so a true bearing
+    becomes a grid bearing by subtracting gamma.
+    """
+    lon0 = 6.0 * zone - 183.0
+    dlon = math.radians((lon - lon0 + 180.0) % 360.0 - 180.0)
+    return math.degrees(math.atan(math.tan(dlon) * math.sin(math.radians(lat))))

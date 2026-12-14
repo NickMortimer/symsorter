@@ -15,7 +15,7 @@ E0, N0 = 656921.667, 7787816.036  # invented
 
 def _pose(**over):
     row = {"image": "S", "pose_version": 1, "easting": E0, "northing": N0,
-           "crs": "EPSG:32750", "height_m": 100.0, "heading_deg": 0.0,
+           "lat": -20.0, "lon": 117.0, "crs": "EPSG:32750", "height_m": 100.0, "heading_deg": 0.0,
            "gimbal": {"yaw": 0.0, "pitch": -90.0, "roll": 0.0},
            "camera": {"fx": 1000.0, "fy": 1000.0, "cx": 2000.0, "cy": 1500.0,
                       "k1": 0.0, "k2": 0.0, "k3": 0.0,
@@ -54,7 +54,7 @@ def test_pixel_right_of_centre_is_east():
     pos = _only(rows)
     assert pos == {"easting": 656931.667, "northing": 7787816.036,
                    "crs": "EPSG:32750", "pose_version": 1,
-                   "method": "flat_plane/1"}
+                   "method": "flat_plane_gc/1"}
     assert report.located == 1
 
 
@@ -112,7 +112,7 @@ def test_position_row_shape():
     assert row["points"] == [[2100, 1500]] and row["label"] == "turtle"
     assert row["view"] == "deep" and row["source_label"] == "turtle_deep"
     assert row["time"] == NOW and row["time_is_import"] is True
-    assert row["position"]["method"] == LOCATE_METHOD == "flat_plane/1"
+    assert row["position"]["method"] == LOCATE_METHOD == "flat_plane_gc/1"
     schema.validate_row(row)
 
 
@@ -150,15 +150,12 @@ def test_new_pose_version_gives_a_new_position_row():
     assert e.position["pose_version"] == 2
 
 
-def test_shape_change_at_the_same_pose_version_does_not_relocate():
+def test_shape_change_with_the_same_centre_does_not_relocate():
     marks = [_mark()]
     first, _ = _locate(marks, _pose())
-    moved = schema.make_row(
-        survey=FLIGHT, image="S", shape="box", points=[[2190, 1490], [2210, 1510]],
-        label="turtle", certainty="checked", by="R-AAAA", source_kind="grid_label",
-        source_ref="q1", time="2026-06-01T00:00:00+00:00", entry_id="e1")
-    rows, report = _locate(marks + first + [moved], _pose())
-    assert rows == [] and report.up_to_date == 1
+    box = _reviewer_box([[2090, 1490], [2110, 1510]])  # centre (2100, 1500)
+    rows, report = _locate(marks + first + [box], _pose())
+    assert rows == [] and report.up_to_date == 1 and report.moved == 0
 
 
 def test_ray_at_the_horizon_is_counted_not_raised():
@@ -167,13 +164,84 @@ def test_ray_at_the_horizon_is_counted_not_raised():
     assert rows == [] and report.not_projectable == 1 and report.located == 0
 
 
+_CAM = {"fx": 1000.0, "fy": 1000.0, "cx": 2000.0, "cy": 1500.0,
+        "k1": 0.0, "k2": 0.0, "k3": 0.0}
+
+
 @pytest.mark.parametrize("bad", [
-    {"height_m": 0.0}, {"height_m": -5.0}, {"height_m": None},
-    {"easting": float("nan")}, {"camera": {"fx": 0.0}},
+    {"height_m": 0.0}, {"height_m": -5.0}, {"easting": float("nan")},
+    {"camera": dict(_CAM, fx=0.0)},
 ])
 def test_unusable_pose_values_are_not_projectable(bad):
     rows, report = _locate([_mark()], _pose(**bad))
     assert rows == [] and report.not_projectable == 1
+
+
+@pytest.mark.parametrize("bad, error", [
+    ({"camera": {"fx": 1000.0}}, KeyError), ({"height_m": None}, TypeError),
+])
+def test_coding_or_data_bugs_are_not_turned_into_counts(bad, error):
+    with pytest.raises(error):
+        _locate([_mark()], _pose(**bad))
+
+
+def test_project_errors_other_than_the_horizon_propagate(monkeypatch):
+    def broken(*a, **k):
+        raise KeyError("x")
+    monkeypatch.setattr("symsorter.marks.locate.project", broken)
+    with pytest.raises(KeyError):
+        _locate([_mark()], _pose())
+
+
+def test_crs_that_is_not_utm_is_a_plain_error():
+    from symsorter.marks.pose_inputs import PoseError
+    with pytest.raises(PoseError) as e:
+        _locate([_mark()], _pose(crs="EPSG:4326"))
+    assert "4326" not in str(e.value)
+
+
+def test_heading_is_true_north_and_turned_to_grid_north():
+    # zone 49, east of its central meridian (111), southern hemisphere.
+    from symsorter.marks.utm import to_utm
+    lat, lon = -22.0, 113.9
+    e, n, crs = to_utm(lat, lon, zone=49)
+    pose = _pose(lat=lat, lon=lon, easting=e, northing=n, crs=crs)
+    pos = _only(_locate([_mark(points=[[2000, 1000]])], pose)[0])
+    bearing = math.degrees(math.atan2(pos["easting"] - e, pos["northing"] - n))
+    # true north drawn on the grid: two points on the camera's meridian
+    e1, n1, _ = to_utm(lat - 0.0005, lon, zone=49)
+    e2, n2, _ = to_utm(lat + 0.0005, lon, zone=49)
+    true_north = math.degrees(math.atan2(e2 - e1, n2 - n1))
+    assert abs(true_north) > 0.5          # the test means something here
+    assert bearing == pytest.approx(true_north, abs=0.01)
+    assert math.hypot(pos["easting"] - e, pos["northing"] - n) == \
+        pytest.approx(50.0, abs=2e-3)
+
+
+def _reviewer_box(points, time="2026-06-01T00:00:00+00:00"):
+    return schema.make_row(
+        survey=FLIGHT, image="S", shape="box", points=points, label="turtle",
+        certainty="checked", by="R-AAAA", source_kind="grid_label",
+        source_ref="q1", time=time, entry_id="e1")
+
+
+def test_position_follows_a_changed_shape():
+    marks = [_mark(points=[[3000, 500]])]
+    first, _ = _locate(marks, _pose())
+    box = _reviewer_box([[3150, 650], [3250, 750]])  # centre (3200, 700)
+    rows, report = _locate(marks + first + [box], _pose())
+    assert report.moved == 1 and report.up_to_date == 0
+    assert report.located == 0
+    pos = _only(rows)
+    assert pos["pose_version"] == 1
+    assert pos["easting"] == pytest.approx(E0 + 120.0, abs=1e-3)
+    assert pos["northing"] == pytest.approx(N0 + 80.0, abs=1e-3)
+    everything = marks + first + [box] + rows
+    assert first[0] in everything
+    (e,) = current_entries(everything)
+    assert e.position == pos
+    again, report = _locate(everything, _pose())
+    assert again == [] and report.up_to_date == 1 and report.moved == 0
 
 
 def test_image_stem_case_does_not_matter():

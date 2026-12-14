@@ -166,6 +166,7 @@ def marks_locate_command(survey: Path, sealed: Path,
         # retraction is written again even though an identical row exists.
         appended = append_rows(reg, flight, new, dedup=False)
     typer.echo("located: %d" % report.located)
+    typer.echo("moved: %d" % report.moved)
     typer.echo("appended: %d" % appended)
     for name in ("up_to_date", "no_pose", "not_projectable", "withdrawn"):
         typer.echo("%s: %d" % (name, getattr(report, name)))

@@ -15,6 +15,13 @@ from .schema import CERTAINTY_RANK, SHAPE_RANK, is_position_row, parse_time
 
 @dataclass(frozen=True)
 class Entry:
+    """Current state of one entry.
+
+    `position` is the position of the entry's latest position row (highest
+    pose_version), or None when it has none or it was withdrawn. It may be
+    stale: a caller who needs a CURRENT position must use
+    state.current_position(entry, latest_poses(pose table)).
+    """
     entry_id: str
     image: str
     label: str
@@ -31,7 +38,7 @@ class Entry:
     group_id: object
     n_rows: int
     source_label: object = None
-    position: object = None  # latest position dict, or None (none or withdrawn)
+    position: object = None  # see the class docstring: may be stale
 
 
 def _key(row):
@@ -40,19 +47,10 @@ def _key(row):
 
 def _resolve(rows):
     """Return an Entry for one entry's rows, or None if retracted."""
-    ordered = sorted(rows, key=_key)
-    positions = [r for r in ordered if is_position_row(r)]
-    ordered = [r for r in ordered if not is_position_row(r)]
-    if not ordered or ordered[-1].get("retracted"):
+    split = _split(rows)
+    if split is None:
         return None
-    last_retraction = -1
-    for i, r in enumerate(ordered):
-        if r.get("retracted"):
-            last_retraction = i
-    counted = ordered[last_retraction + 1:]
-    if last_retraction >= 0:
-        cut = _key(ordered[last_retraction])
-        positions = [r for r in positions if _key(r) > cut]
+    counted, positions = split
     pos = {id(r): i for i, r in enumerate(counted)}
 
     call = max(counted, key=lambda r: (CERTAINTY_RANK[r["certainty"]], pos[id(r)]))
@@ -92,14 +90,57 @@ def _resolve(rows):
         position=_latest_position(positions))
 
 
-def _latest_position(position_rows):
+def _split(rows):
+    """(judgment rows after the last retraction, position rows after it), or None if retracted.
+
+    Position rows are set aside first: they never retract or revive an entry.
+    """
+    ordered = sorted(rows, key=_key)
+    positions = [r for r in ordered if is_position_row(r)]
+    ordered = [r for r in ordered if not is_position_row(r)]
+    if not ordered or ordered[-1].get("retracted"):
+        return None
+    last_retraction = -1
+    for i, r in enumerate(ordered):
+        if r.get("retracted"):
+            last_retraction = i
+    counted = ordered[last_retraction + 1:]
+    if last_retraction >= 0:
+        cut = _key(ordered[last_retraction])
+        positions = [r for r in positions if _key(r) > cut]
+    return counted, positions
+
+
+def _latest_position_row(position_rows):
+    """The row behind Entry.position, or None (none, or withdrawn)."""
     if not position_rows:
         return None
     best = max(position_rows, key=lambda r: (
         r["position"]["pose_version"], _key(r)))
     if best["position"].get("withdrawn"):
         return None
-    return best["position"]
+    return best
+
+
+def _latest_position(position_rows):
+    best = _latest_position_row(position_rows)
+    return None if best is None else best["position"]
+
+
+def latest_position_rows(rows):
+    """entry_id -> the register row that supplied Entry.position, for current entries that have one."""
+    groups = {}
+    for r in rows:
+        groups.setdefault(r["entry_id"], []).append(r)
+    out = {}
+    for eid, group in groups.items():
+        split = _split(group)
+        if split is None:
+            continue
+        best = _latest_position_row(split[1])
+        if best is not None:
+            out[eid] = best
+    return out
 
 
 def current_position(entry, poses):

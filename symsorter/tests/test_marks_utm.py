@@ -35,3 +35,25 @@ def test_out_of_range_is_refused_without_echoing_the_value(lat, lon):
     with pytest.raises(ValueError) as e:
         to_utm(lat, lon)
     assert not any(ch.isdigit() for ch in str(e.value))
+
+
+# Points in both hemispheres, on both sides of their zone's central meridian.
+@pytest.mark.parametrize("lat, lon, zone", [
+    (-22.0, 113.9, 49), (-22.0, 108.2, 49), (35.0, 140.5, 54),
+    (35.0, 136.1, 53), (-45.0, 170.9, 59), (60.0, 9.0, 32), (10.0, -80.5, 17),
+    (-20.0, 117.0, 50),
+])
+def test_convergence_matches_to_utm_numerically(lat, lon, zone):
+    import math
+    from symsorter.marks.utm import grid_convergence
+    step = 0.001
+    e1, n1, _ = to_utm(lat - step / 2, lon, zone=zone)
+    e2, n2, _ = to_utm(lat + step / 2, lon, zone=zone)
+    true_north_in_grid = math.degrees(math.atan2(e2 - e1, n2 - n1))
+    assert true_north_in_grid == pytest.approx(
+        -grid_convergence(lat, lon, zone), abs=1e-4)
+
+
+def test_convergence_is_zero_on_the_central_meridian():
+    from symsorter.marks.utm import grid_convergence
+    assert grid_convergence(-20.0, 117.0, 50) == 0.0

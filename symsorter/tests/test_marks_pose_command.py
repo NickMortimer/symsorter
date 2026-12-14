@@ -308,8 +308,8 @@ def test_locate_appends_positions_and_prints_counts_only(tmp_path, monkeypatch):
     assert r.exit_code == 0, r.output
     assert "located: 1" in r.output and "appended: 1" in r.output
     assert r.output.splitlines() == [
-        "located: 1", "appended: 1", "up_to_date: 0", "no_pose: 0",
-        "not_projectable: 0", "withdrawn: 0"]
+        "located: 1", "moved: 0", "appended: 1", "up_to_date: 0",
+        "no_pose: 0", "not_projectable: 0", "withdrawn: 0"]
     assert re.search(r"\d{5,}", r.output) is None
     rows = [json.loads(x) for x in
             register_path(survey).read_text().splitlines()[1:]]
@@ -416,3 +416,16 @@ def test_match_is_unchanged_by_position_rows(tmp_path, monkeypatch):
     after = _match_files(tmp_path, survey, sealed, "after")
     assert before == after
     assert b"e-" in before["known.csv"] and b"e-" in before["missed.csv"]
+
+
+def test_locate_bug_in_projection_is_one_line_and_appends_nothing(tmp_path, monkeypatch):
+    survey, sealed, _ = _posed(tmp_path, monkeypatch)
+    before = register_path(survey).read_bytes()
+
+    def broken(*a, **k):
+        raise KeyError("656921.667")
+    monkeypatch.setattr("symsorter.marks.locate.project", broken)
+    r = _locate_cli(survey, sealed)
+    assert r.exit_code == 1
+    assert r.output.strip() == "marks-locate failed: KeyError"
+    assert register_path(survey).read_bytes() == before

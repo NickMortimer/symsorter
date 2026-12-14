@@ -5,8 +5,9 @@ from pathlib import Path
 import symsorter
 
 ROOT = Path(symsorter.__file__).parent
-FILES = ["marks/pose_inputs.py", "marks/pose_table.py", "commands/marks_pose.py"]
-ERRORS = {"PoseError", "CalibrationError", "CommandError"}
+FILES = ["marks/pose_inputs.py", "marks/pose_table.py", "commands/marks_pose.py",
+         "marks/locate.py"]
+ERRORS = {"PoseError", "CalibrationError", "CommandError", "RowError"}
 # Names a message may format: counts, line numbers, file-name and schema
 # constants, option names, calibration modes and keys from code constants.
 ALLOWED = {"n", "line", "count", "lost", "unreadable", "missing_columns",
@@ -60,3 +61,9 @@ def test_the_guard_catches_a_formatted_value(tmp_path):
                  'raise PoseError(f"bad {x}")\n'
                  'raise CommandError("line %d" % n)\n')
     assert [ln for ln, _ in _problems(p)] == [1, 2]
+
+
+def test_locate_is_guarded_and_raises_no_formatted_message():
+    src = (ROOT / "marks/locate.py").read_text()
+    assert "print(" not in src and "logging" not in src and "echo(" not in src
+    assert _problems(ROOT / "marks/locate.py") == []
