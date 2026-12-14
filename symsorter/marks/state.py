@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from symsorter.blind.reviewers import ID_RE
 
+from .matching import centre_of
 from .schema import CERTAINTY_RANK, SHAPE_RANK, is_position_row, parse_time
 
 
@@ -22,7 +23,9 @@ class Entry:
     `position` is the position of the entry's latest position row (highest
     pose_version), or None when it has none or it was withdrawn. It may be
     stale: a caller who needs a CURRENT position must use
-    state.current_position(entry, latest_poses(pose table)).
+    state.current_position(entry, latest_poses(pose table),
+    latest_position_rows(rows)). It is current only at the photo's latest
+    pose_version and when computed from the entry's current centre pixel.
     """
     entry_id: str
     image: str
@@ -72,7 +75,7 @@ def _resolve(rows):
         else:
             groups = {}
             for r in latest_by.values():
-                if r["certainty"] == "checked" and ID_RE.match(r["by"]):
+                if r["certainty"] == "checked" and ID_RE.fullmatch(r["by"]):
                     k = (r["label"], r.get("view"), bool(r["false_positive"]))
                     groups.setdefault(k, []).append(r)
             agreeing = [r for g in groups.values() if len(g) >= 2 for r in g]
@@ -155,18 +158,41 @@ def latest_position_rows(rows):
     return out
 
 
-def current_position(entry, poses):
-    """entry.position if it was computed from the photo's latest live pose, else None.
+def pixel_of(shape, points, bbox):
+    """The pixel a position is computed from: a point, or the box centre, to 1/1000 px."""
+    u, v = centre_of(shape, points, bbox)
+    return round(float(u), 3), round(float(v), 3)
 
-    `poses` is pose_table.latest_poses(...): case-folded image stem -> row.
-    A position from an older pose version (or for a photo now without a
-    pose) is stale and reads as None here.
+
+def position_is_current(entry, source_row, version):
+    """True when entry.position is at pose `version` and was computed from the entry's centre pixel now.
+
+    `source_row` is the register row behind entry.position (see
+    latest_position_rows). The one rule shared by current_position and
+    locate.position_rows.
     """
     pos = entry.position
+    if pos is None or source_row is None or pos["pose_version"] != version:
+        return False
+    return (pixel_of(source_row["shape"], source_row["points"], source_row["bbox"])
+            == pixel_of(entry.shape, entry.points, entry.bbox))
+
+
+def current_position(entry, poses, source_rows):
+    """entry.position if it is current, else None.
+
+    `poses` is pose_table.latest_poses(...): case-folded image stem -> row.
+    `source_rows` is latest_position_rows(register rows). A position is stale
+    (None) when it is from an older pose version, the photo is now without a
+    pose, or the mark's centre pixel has moved since it was computed.
+    """
     pose = poses.get(str(entry.image).casefold())
-    if pos is None or pose is None or pos["pose_version"] != pose["pose_version"]:
+    if pose is None:
         return None
-    return pos
+    if position_is_current(entry, source_rows.get(entry.entry_id),
+                           pose["pose_version"]):
+        return entry.position
+    return None
 
 
 def current_entries(rows):

@@ -263,11 +263,39 @@ def test_position_rows_do_not_make_a_conflict_or_settle_anything():
 
 
 def test_current_position_tells_stale_from_current():
-    from symsorter.marks.state import current_position
-    (e,) = current_entries([_row(image="IMG_A"), _pos(1, image="IMG_A")])
-    assert current_position(e, {"img_a": {"pose_version": 1}}) == e.position
-    assert current_position(e, {"img_a": {"pose_version": 2}}) is None
-    assert current_position(e, {}) is None
+    from symsorter.marks.state import current_position, latest_position_rows
+    rows = [_row(image="IMG_A"), _pos(1, image="IMG_A")]
+    (e,) = current_entries(rows)
+    src = latest_position_rows(rows)
+    assert current_position(e, {"img_a": {"pose_version": 1}}, src) == e.position
+    assert current_position(e, {"img_a": {"pose_version": 2}}, src) is None
+    assert current_position(e, {}, src) is None
+
+
+def test_current_position_is_none_after_the_mark_moves():
+    from symsorter.marks.state import current_position, latest_position_rows
+    rows = [_row(image="IMG_A"), _pos(1, image="IMG_A")]
+    moved = _row(shape="box", points=[[40, 40], [60, 60]], image="IMG_A",
+                 time="2026-04-01T00:00:00+00:00")
+    rows.append(moved)
+    (e,) = current_entries(rows)
+    assert e.position is not None
+    poses = {"img_a": {"pose_version": 1}}
+    assert current_position(e, poses, latest_position_rows(rows)) is None
+    # a position computed from the new centre is current again
+    rows.append(_pos(1, image="IMG_A", time="2026-05-01T00:00:00+00:00",
+                     shape="box", points=[[40, 40], [60, 60]]))
+    (e,) = current_entries(rows)
+    assert current_position(e, poses, latest_position_rows(rows)) is not None
+
+
+def test_reviewer_id_with_a_trailing_newline_does_not_settle():
+    rows = [_row(certainty="checked", by="R-AAAA\n", label="turtle",
+                 time="2026-01-01T00:00:00+00:00"),
+            _row(certainty="checked", by="R-BBBB\n", label="turtle",
+                 time="2026-01-02T00:00:00+00:00")]
+    (e,) = current_entries(rows)
+    assert e.certainty == "checked"
 
 
 def test_position_rows_are_not_a_review_for_the_queue():

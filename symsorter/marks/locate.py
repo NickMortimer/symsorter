@@ -18,7 +18,8 @@ from typing import Dict, List, Optional, Tuple
 from symsorter.marks.matching import centre_of
 from symsorter.marks.pose_inputs import PoseError
 from symsorter.marks.schema import POSITION_KIND, make_row
-from symsorter.marks.state import current_entries, latest_position_rows
+from symsorter.marks.state import (
+    current_entries, latest_position_rows, pixel_of, position_is_current)
 from symsorter.marks.utm import grid_convergence
 from symsorter.review.pose import Pose, project
 
@@ -110,8 +111,7 @@ def _row(flight: str, entry, version: int, position: dict, now: str) -> dict:
 
 
 def _pixel(shape, points, bbox):
-    u, v = centre_of(shape, points, bbox)
-    return round(float(u), 3), round(float(v), 3)
+    return pixel_of(shape, points, bbox)
 
 
 def _withdrawal(flight, entry, version, now):
@@ -152,8 +152,7 @@ def position_rows(flight: str, register_rows: List[dict],
         pixel = _pixel(entry.shape, entry.points, entry.bbox)
         moved = False
         if have is not None and have["pose_version"] == version:
-            src = behind[entry.entry_id]
-            if _pixel(src["shape"], src["points"], src["bbox"]) == pixel:
+            if position_is_current(entry, behind[entry.entry_id], version):
                 report.up_to_date += 1
                 continue
             moved = True

@@ -131,7 +131,11 @@ def build_queue(survey_dir, flight, rows, reviewer, out, seal, encoder, now,
         rect = thumb_rect(cx, cy)
         try:
             with Image.open(path) as im:
-                thumb = im.convert("RGB").crop(rect)
+                cut = im.convert("RGB").crop(rect)
+                # Brand-new image: nothing (EXIF, XMP, comment, ICC) is
+                # inherited from the source photo.
+                thumb = Image.new("RGB", cut.size)
+                thumb.paste(cut)
         except Exception:
             report.unreadable_image += 1
             continue

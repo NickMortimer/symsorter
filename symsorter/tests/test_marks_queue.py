@@ -254,3 +254,35 @@ def test_read_queue_refuses_duplicate_files_or_entries(tmp_path):
             "items": [item, dict(item, **second)]}), encoding="utf-8")
         with pytest.raises(QueueError, match="not a validation queue"):
             read_queue(tmp_path)
+
+
+def test_thumbnail_carries_no_source_metadata(tmp_path):
+    import io
+    from PIL import ImageCms
+    d = tmp_path / OPEN
+    d.mkdir()
+    exif = Image.Exif()
+    gps = exif.get_ifd(0x8825)
+    gps[1], gps[2] = "S", (31.0, 57.0, 12.345)
+    exif[0x010E] = "ZZMARK_EXIF"
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 400), (200, 50, 50)).save(
+        buf, "JPEG", exif=exif, icc_profile=icc, comment=b"ZZMARK_COM")
+    raw = buf.getvalue()
+    xmp = (b"http://ns.adobe.com/xap/1.0/\x00<x:xmpmeta>ZZMARK_XMP"
+           b"</x:xmpmeta>")
+    seg = b"\xff\xe1" + (len(xmp) + 2).to_bytes(2, "big") + xmp
+    (d / (STEM + ".jpg")).write_bytes(raw[:2] + seg + raw[2:])
+    src = (d / (STEM + ".jpg")).read_bytes()
+    assert b"ZZMARK_XMP" in src and b"ZZMARK_COM" in src
+    _, out = _build(tmp_path, [_row(0)])
+    item = read_queue(out)["items"][0]
+    data = (out / item["file"]).read_bytes()
+    for bad in (b"ZZMARK_EXIF", b"ZZMARK_XMP", b"ZZMARK_COM", b"Exif\x00\x00",
+                b"http://ns.adobe.com/xap", b"\xff\xfe", b"ICC_PROFILE"):
+        assert bad not in data
+    with Image.open(out / item["file"]) as im:
+        assert im.size == (224, 224)
+        for key in ("comment", "exif", "xmp", "icc_profile"):
+            assert key not in im.info

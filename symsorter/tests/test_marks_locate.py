@@ -340,3 +340,23 @@ def test_steep_but_reasonable_oblique_is_located():
     rows, report = _locate([_mark(points=[[2000, 1500]])], pose)
     pos = _only(rows)
     assert pos["northing"] == pytest.approx(N0 + 100.0, abs=1e-3)
+
+
+def test_current_position_is_none_after_the_mark_moves():
+    from symsorter.marks.state import current_position, latest_position_rows
+    poses = _poses(_pose())
+    marks = [_mark(points=[[3000, 500]])]
+    first, _ = _locate(marks, _pose())
+    rows = marks + first
+    (e,) = current_entries(rows)
+    assert current_position(e, poses, latest_position_rows(rows)) == e.position
+    old = e.position
+    rows = rows + [_reviewer_box([[3150, 650], [3250, 750]])]
+    (e,) = current_entries(rows)
+    assert e.position == old
+    assert current_position(e, poses, latest_position_rows(rows)) is None
+    new, _ = _locate(rows, _pose())
+    rows = rows + new
+    (e,) = current_entries(rows)
+    got = current_position(e, poses, latest_position_rows(rows))
+    assert got is not None and got != old
