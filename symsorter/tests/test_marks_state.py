@@ -127,3 +127,59 @@ def test_entry_carries_the_source_label_of_its_call_row():
     del legacy["source_label"]
     (e,) = current_entries([legacy])
     assert e.source_label is None
+
+
+def _rev(by, day, label="turtle", view="deep", certainty="checked", **kw):
+    return _row(certainty=certainty, by=by, label=label, view=view,
+                time="2026-01-%02dT00:00:00+00:00" % day, **kw)
+
+
+def _two_agree():
+    return [_rev("R-AAAA", 1), _rev("R-BBBB", 2)]
+
+
+def test_two_registered_reviewers_agreeing_is_settled():
+    (e,) = current_entries(_two_agree())
+    assert e.certainty == "settled"
+    assert e.conflict is False
+    assert e.by == "R-BBBB"
+    assert e.label == "turtle"
+    assert e.view == "deep"
+
+
+def test_observer_plus_one_reviewer_is_checked():
+    rows = [_rev("observer", 1), _rev("R-AAAA", 2)]
+    (e,) = current_entries(rows)
+    assert e.certainty == "checked"
+
+
+def test_same_reviewer_twice_is_not_settled():
+    rows = [_rev("R-AAAA", 1), _rev("R-AAAA", 2)]
+    (e,) = current_entries(rows)
+    assert e.certainty == "checked"
+
+
+def test_same_label_different_view_is_checked_not_settled():
+    rows = [_rev("R-AAAA", 1, view="surface"), _rev("R-BBBB", 2, view="deep")]
+    (e,) = current_entries(rows)
+    assert e.certainty == "checked"
+    assert e.conflict is False
+
+
+def test_a_third_reviewer_disagreeing_is_a_conflict():
+    rows = _two_agree() + [_rev("R-CCCC", 3, label="waves", view=None,
+                                false_positive=True)]
+    (e,) = current_entries(rows)
+    assert e.conflict is True
+    assert e.certainty == "unsure"
+
+
+def test_unsure_row_does_not_count_towards_settled():
+    rows = [_rev("R-AAAA", 1), _rev("R-BBBB", 2, certainty="unsure")]
+    (e,) = current_entries(rows)
+    assert e.certainty != "settled"
+
+
+def test_derived_settled_does_not_depend_on_row_order():
+    rows = _two_agree()
+    assert current_entries(rows) == current_entries(list(reversed(rows)))

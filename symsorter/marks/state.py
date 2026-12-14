@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from symsorter.blind.reviewers import ID_RE
+
 from .schema import CERTAINTY_RANK, SHAPE_RANK, parse_time
 
 
@@ -59,6 +61,16 @@ def _resolve(rows):
         if len(latest_by) > 1 and len(calls) > 1:
             conflict = True
             certainty = "unsure"
+        else:
+            groups = {}
+            for r in latest_by.values():
+                if r["certainty"] == "checked" and ID_RE.match(r["by"]):
+                    k = (r["label"], r.get("view"), bool(r["false_positive"]))
+                    groups.setdefault(k, []).append(r)
+            agreeing = [r for g in groups.values() if len(g) >= 2 for r in g]
+            if agreeing:
+                call = max(agreeing, key=lambda r: pos[id(r)])
+                certainty = "settled"
 
     group_id = next((r["group_id"] for r in counted if r.get("group_id") is not None), None)
     return Entry(
