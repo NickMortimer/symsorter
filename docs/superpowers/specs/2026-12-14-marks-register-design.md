@@ -24,6 +24,8 @@ and Nick only looks at what is not already there.
   turtle.
 - Sealed surveys get the same master file, but it is not used for analysis at
   this time.
+- The thumbnail sorts under `sorted/` were made by the original observer, not
+  by Nick.
 
 ## Goals
 
@@ -134,7 +136,7 @@ already written.
 | `source.kind` | Where it is today | Certainty | Notes |
 |---|---|---|---|
 | `survey_mark` | LabelMe files beside the images in each survey folder | `original` | `by: observer`. A circle is stored as a point at its centre. Labels with `yolo` in the name are detector finds someone accepted: imported with `detector` set |
-| `sorted_thumb` | `sorted/<class>/…` thumbnails in the sorting folder; `training/thumb_roi.csv` gives the frame box for the turtle ones | `checked` | non-turtle folders import with `false_positive: true` |
+| `sorted_thumb` | `sorted/<class>/…` thumbnails in the sorting folder; `training/thumb_roi.csv` gives the frame box for the turtle ones | `checked` | non-turtle folders import with `false_positive: true`. `by: observer`: Nick says the original observer made these sorts, the same person as the survey marks, so a sorted thumbnail and her survey mark on one spot never count as two people |
 | `grid_label` | `classifications.json` files saved by the grid | `checked` | only where the thumbnail traces to a frame box |
 | `slice_tile_mark` | LabelMe files beside the older 640 px detector slices; the tile's frame offset is in its file name | `checked` | converted by adding the offset |
 | `slice_review` | `review.jsonl` and `outlines.jsonl` from the slice review viewer, already in original picture pixels | `checked` | |
@@ -210,22 +212,19 @@ All are `symsorter` subcommands. Only these commands write to a register.
 - `sealed_surveys.txt` remains the authority, read with the existing
   `read_id_list`.
 
-**Open, for Nick to decide.** `AGENTS.md` says no agent opens, lists or reads a
-sealed survey folder. Two things follow that only Nick can settle:
+**Decided by Nick, 2026-12-14.** `AGENTS.md` says no agent opens, lists or reads
+a sealed survey folder, so:
 
-1. *Who runs the sealed import.* Proposed: agents build and test the importers
-   on made-up data and on open surveys only. Nick runs the sealed import himself
-   with one command. `marks-check` and the two-machine merge may run on a sealed
-   register because they print nothing about its contents; `marks-add` refuses a
-   sealed survey.
+1. *Who runs the sealed import.* Agents build and test the importers on made-up
+   data and on open surveys only. Nick runs the sealed import himself with one
+   command. `marks-check` and the two-machine merge may run on a sealed register
+   because they print nothing about its contents; `marks-add` refuses a sealed
+   survey.
 2. *The mixed tables.* The sorting folder's tables and thumbnail folders hold
-   sealed and open surveys together. Proposed: the importer reads only the
-   flight name of each row first, and drops sealed rows before reading anything
-   else in them. An agent running an open-survey import therefore handles sealed
-   rows in memory but never sees or prints them.
-
-**Open, for Nick to answer.** Who made the thumbnail sorts under `sorted/`, so
-that `by` is right on those rows. If all were Nick's, `by` is his registry id.
+   sealed and open surveys together. The importer reads only the flight name of
+   each row first, and drops sealed rows before reading anything else in them.
+   An agent running an open-survey import therefore handles sealed rows in
+   memory but never sees or prints them.
 
 ## Two machines
 
