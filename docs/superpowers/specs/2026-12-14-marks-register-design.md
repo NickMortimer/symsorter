@@ -68,6 +68,13 @@ and Nick only looks at what is not already there.
   hash. Until then the calibration is the one written in each photo's metadata
   (calibrated focal length, optical centre, dewarp data), recorded as such.
   LAKE has no RTK: all 2,316 photos have RtkFlag 16.
+- **Two image modes, two calibrations** (Nick, 2026-12-14). The drone saves
+  photos either with its lens correction already applied or without it. A
+  supplied calibration therefore comes as two: one for uncorrected photos and
+  one for corrected photos. The pose row records the photo's mode (from the
+  photo's own dewarp flag) and names the calibration for that mode; applying a
+  distortion model to a photo that is already corrected is an error the tool
+  must refuse. Mark pixel positions always refer to the photo as stored.
 
 ## Goals
 
