@@ -10,9 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from symsorter.marks.labels import map_label
-from symsorter.marks.matching import join_target
+from symsorter.marks.importers._join import JoinIndex
 from symsorter.marks.schema import RowError, make_row, validate_row
-from symsorter.marks.state import current_entries
 
 SOURCE_KIND = "survey_mark"
 
@@ -63,12 +62,7 @@ def survey_mark_rows(survey_dir, existing_rows, now, point_merge_px):
     report = ImportReport()
     new_rows = []
 
-    known = {}
-    by_image = {}
-    for r in existing_rows:
-        src = r.get("source") or {}
-        known.setdefault((src.get("kind"), src.get("ref")), r["entry_id"])
-        by_image.setdefault(r["image"], []).append(r)
+    joiner = JoinIndex(existing_rows)
 
     for path in sorted(survey_dir.glob("*.json")):
         try:
@@ -110,21 +104,7 @@ def survey_mark_rows(survey_dir, existing_rows, now, point_merge_px):
                 report.skipped_shapes += 1
                 continue
 
-            prior = known.get((SOURCE_KIND, ref))
-            if prior is not None:
-                row["entry_id"] = prior
-                report.already_present += 1
-            else:
-                entries = current_entries(by_image.get(stem, []))
-                target, ambiguous = join_target(
-                    row["shape"], row["points"], row["bbox"], stem, entries,
-                    point_merge_px)
-                if target is not None:
-                    row["entry_id"] = target
-                elif ambiguous:
-                    row["note"] = "ambiguous join"
-                    report.ambiguous_joins += 1
+            joiner.place(row, report, point_merge_px)
             new_rows.append(row)
-            by_image.setdefault(stem, []).append(row)
             report.written += 1
     return new_rows, report
