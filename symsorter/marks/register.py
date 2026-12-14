@@ -71,8 +71,9 @@ def append_rows(path: Path, survey: str, rows: list[dict]) -> int:
     data = path.read_bytes() if path.exists() else b""
     has_header = bool(data)
     if has_header and not data.endswith(b"\n"):
+        last_line = data.count(b"\n") + 1
         raise RegisterError(
-            f"line {data.count(b'\n') + 1}: last line has no newline; "
+            f"line {last_line}: last line has no newline; "
             f"refusing to append to {path}")
     if has_header and header["survey"] != survey:
         raise RegisterError(
