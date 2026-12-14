@@ -56,6 +56,18 @@ and Nick only looks at what is not already there.
   7 m on LAKE). A flight with no corrected height gets no position. The
   correction is not final (a drift remains, cause open, board 2026-12-09), so
   positions are provisional and are recomputed as new rows when it improves.
+- **Pose table and calibration file** (Nick, 2026-12-14). The inputs to a
+  position live in one pose table per survey, beside the register, one row per
+  photo: camera position and its source (RTK fixed, RTK float or ordinary GNSS,
+  decided per photo; RTK is used when a fixed solution exists), height above
+  the water with the raw height, offset and method, heading, gimbal angles, the
+  calibration used, and a version. A mark row keeps its pixel position, the
+  computed position and the pose version it came from; pose values are not
+  copied into mark rows. A camera calibration file sits next to the pose table
+  when Nick can supply one ("if I can sort that"); pose rows name it and its
+  hash. Until then the calibration is the one written in each photo's metadata
+  (calibrated focal length, optical centre, dewarp data), recorded as such.
+  LAKE has no RTK: all 2,316 photos have RtkFlag 16.
 
 ## Goals
 
