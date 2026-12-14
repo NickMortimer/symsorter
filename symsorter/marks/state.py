@@ -1,6 +1,8 @@
 """Current state of each entry in a marks register, from its rows.
 
 Pure and order-independent: rows are ordered by (time, row_id) internally.
+Position rows (source kind "position") are derived, not judgments: they are
+set aside before the call is worked out and only supply Entry.position.
 """
 from __future__ import annotations
 
@@ -8,7 +10,7 @@ from dataclasses import dataclass
 
 from symsorter.blind.reviewers import ID_RE
 
-from .schema import CERTAINTY_RANK, SHAPE_RANK, parse_time
+from .schema import CERTAINTY_RANK, SHAPE_RANK, is_position_row, parse_time
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,7 @@ class Entry:
     group_id: object
     n_rows: int
     source_label: object = None
+    position: object = None  # latest position dict, or None (none or withdrawn)
 
 
 def _key(row):
@@ -38,13 +41,18 @@ def _key(row):
 def _resolve(rows):
     """Return an Entry for one entry's rows, or None if retracted."""
     ordered = sorted(rows, key=_key)
-    if ordered[-1].get("retracted"):
+    positions = [r for r in ordered if is_position_row(r)]
+    ordered = [r for r in ordered if not is_position_row(r)]
+    if not ordered or ordered[-1].get("retracted"):
         return None
     last_retraction = -1
     for i, r in enumerate(ordered):
         if r.get("retracted"):
             last_retraction = i
     counted = ordered[last_retraction + 1:]
+    if last_retraction >= 0:
+        cut = _key(ordered[last_retraction])
+        positions = [r for r in positions if _key(r) > cut]
     pos = {id(r): i for i, r in enumerate(counted)}
 
     call = max(counted, key=lambda r: (CERTAINTY_RANK[r["certainty"]], pos[id(r)]))
@@ -80,7 +88,32 @@ def _resolve(rows):
         shape=shape["shape"], points=shape["points"], bbox=shape["bbox"],
         area_px=shape["area_px"], bbox_area_px=shape["bbox_area_px"],
         group_id=group_id, n_rows=len(rows),
-        source_label=call.get("source_label"))
+        source_label=call.get("source_label"),
+        position=_latest_position(positions))
+
+
+def _latest_position(position_rows):
+    if not position_rows:
+        return None
+    best = max(position_rows, key=lambda r: (
+        r["position"]["pose_version"], _key(r)))
+    if best["position"].get("withdrawn"):
+        return None
+    return best["position"]
+
+
+def current_position(entry, poses):
+    """entry.position if it was computed from the photo's latest live pose, else None.
+
+    `poses` is pose_table.latest_poses(...): case-folded image stem -> row.
+    A position from an older pose version (or for a photo now without a
+    pose) is stale and reads as None here.
+    """
+    pos = entry.position
+    pose = poses.get(str(entry.image).casefold())
+    if pos is None or pose is None or pos["pose_version"] != pose["pose_version"]:
+        return None
+    return pos
 
 
 def current_entries(rows):

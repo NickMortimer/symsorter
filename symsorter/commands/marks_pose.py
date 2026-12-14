@@ -1,7 +1,8 @@
 """marks-pose: append each photo's pose (position, height, angles, camera) to marks_pose.jsonl.
+marks-locate: append each register entry's provisional ground position.
 
-Prints counts only: never a position, height, offset, or a path inside the
-survey.
+Both print counts only: never a position, height, offset, or a path inside
+the survey.
 """
 from __future__ import annotations
 
@@ -13,13 +14,18 @@ import typer
 
 from symsorter.blind.exifpose import survey_csv
 from symsorter.commands.marks import (
-    CommandError, _guarded, _in_sealed_folder, _load_seal)
+    CommandError, _guarded, _in_sealed_folder, _load_seal, _require_valid)
+from symsorter.marks.locate import (
+    latest_retirements, position_rows)
+from symsorter.marks.register import (
+    append_rows, read_open_register, register_path)
 from symsorter.marks import pose_inputs
 from symsorter.marks.pose_inputs import (
     REQUIRED_TAGS, exif_records, load_calibration, read_offsets,
     stem_of_this_survey, table_records)
 from symsorter.marks.pose_table import (
-    PoseReport, append_pose_rows, build_pose_rows, pose_path, read_pose_table)
+    PoseReport, append_pose_rows, build_pose_rows, latest_poses, pose_path,
+    read_pose_table)
 from symsorter.outline.frames import IMAGE_EXTS
 
 NO_OFFSET = "no height offset for this flight: no pose rows written"
@@ -132,3 +138,34 @@ def marks_pose_command(survey: Path, sealed: Path, height_offsets: Path,
         return
     report.written = append_pose_rows(table_path, flight, rows)
     _print_report(report)
+
+
+@_guarded("locate")
+def marks_locate_command(survey: Path, sealed: Path,
+                         dry_run: bool = False) -> None:
+    survey = Path(survey)
+    flight = survey.name
+    seal = _load_seal(sealed, flight)
+    if not survey.is_dir():
+        raise CommandError("survey folder not found")
+    table_path = pose_path(survey)
+    if not table_path.exists():
+        raise CommandError("no pose table for this survey; run marks-pose first")
+    reg = register_path(survey)
+    if not reg.exists():
+        raise CommandError("no register for this survey")
+    _, rows = read_open_register(reg, flight, seal)
+    _require_valid(rows)
+    table = read_pose_table(table_path, flight)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    new, report = position_rows(flight, rows, latest_poses(table), now,
+                                retired=latest_retirements(table))
+    appended = 0
+    if not dry_run:
+        # locate has already decided what is new: a position dropped by a
+        # retraction is written again even though an identical row exists.
+        appended = append_rows(reg, flight, new, dedup=False)
+    typer.echo("located: %d" % report.located)
+    typer.echo("appended: %d" % appended)
+    for name in ("up_to_date", "no_pose", "not_projectable", "withdrawn"):
+        typer.echo("%s: %d" % (name, getattr(report, name)))

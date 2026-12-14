@@ -183,3 +183,95 @@ def test_unsure_row_does_not_count_towards_settled():
 def test_derived_settled_does_not_depend_on_row_order():
     rows = _two_agree()
     assert current_entries(rows) == current_entries(list(reversed(rows)))
+
+
+# ---- positions (derived rows, not judgments) ----
+
+def _pos(version=1, time="2026-03-01T00:00:00+00:00", withdrawn=False, **kw):
+    position = ({"withdrawn": True, "pose_version": version} if withdrawn else
+                {"easting": 100.0 + version, "northing": 200.0, "crs": "EPSG:32750",
+                 "pose_version": version, "method": "flat_plane/1"})
+    base = dict(certainty="original", by="marks-locate", time=time)
+    base.update(kw)
+    entry = base.pop("entry", "e1")
+    row = _row(entry=entry, position=position, **base)
+    row["source"] = {"kind": "position", "ref": "pose-%d" % version}
+    schema.validate_row(row)
+    return row
+
+
+def test_latest_position_is_exposed():
+    rows = [_row(), _pos(2, time="2026-02-01T00:00:00+00:00"),
+            _pos(1, time="2026-03-01T00:00:00+00:00")]
+    (e,) = current_entries(rows)
+    assert e.position["pose_version"] == 2
+    (e,) = current_entries([_row()])
+    assert e.position is None
+
+
+def test_withdrawn_position_reads_as_none():
+    rows = [_row(), _pos(1), _pos(2, withdrawn=True,
+                                  time="2026-04-01T00:00:00+00:00")]
+    (e,) = current_entries(rows)
+    assert e.position is None
+    rows.append(_pos(3, time="2026-05-01T00:00:00+00:00"))
+    (e,) = current_entries(rows)
+    assert e.position["pose_version"] == 3
+
+
+def test_position_row_does_not_change_the_call_or_the_shape():
+    checked = _row(shape="box", certainty="checked", by="R-AAAA",
+                   view="deep", time="2026-01-01T00:00:00+00:00")
+    pos = _pos(1, shape="box", view="deep", time="2026-02-01T00:00:00+00:00")
+    (e,) = current_entries([checked, pos])
+    assert e.certainty == "checked" and e.by == "R-AAAA" and e.shape == "box"
+    (plain,) = current_entries([checked])
+    import dataclasses
+    assert dataclasses.replace(e, position=None, n_rows=1) == plain
+
+
+def test_position_row_with_a_bigger_shape_does_not_change_the_shape():
+    rows = [_row(shape="point"), _pos(1, shape="polygon")]
+    (e,) = current_entries(rows)
+    assert e.shape == "point"
+
+
+def test_position_row_does_not_bring_back_a_retracted_entry():
+    rows = [_row(time="2026-01-01T00:00:00+00:00"),
+            _row(retracted=True, time="2026-02-01T00:00:00+00:00"),
+            _pos(1, time="2026-03-01T00:00:00+00:00")]
+    assert current_entries(rows) == []
+
+
+def test_position_from_before_a_retraction_is_dropped():
+    rows = [_row(time="2026-01-01T00:00:00+00:00"),
+            _pos(1, time="2026-01-15T00:00:00+00:00"),
+            _row(retracted=True, time="2026-02-01T00:00:00+00:00"),
+            _row(time="2026-03-01T00:00:00+00:00")]
+    (e,) = current_entries(rows)
+    assert e.position is None
+
+
+def test_position_rows_do_not_make_a_conflict_or_settle_anything():
+    rows = [_row(certainty="checked", by="R-AAAA", label="waves",
+                 time="2026-01-01T00:00:00+00:00"),
+            _pos(1, label="turtle", time="2026-02-01T00:00:00+00:00"),
+            _pos(2, label="turtle", time="2026-03-01T00:00:00+00:00")]
+    (e,) = current_entries(rows)
+    assert e.certainty == "checked" and e.conflict is False
+    assert e.label == "waves"
+
+
+def test_current_position_tells_stale_from_current():
+    from symsorter.marks.state import current_position
+    (e,) = current_entries([_row(image="IMG_A"), _pos(1, image="IMG_A")])
+    assert current_position(e, {"img_a": {"pose_version": 1}}) == e.position
+    assert current_position(e, {"img_a": {"pose_version": 2}}) is None
+    assert current_position(e, {}) is None
+
+
+def test_position_rows_are_not_a_review_for_the_queue():
+    from symsorter.marks.queue import entries_to_judge
+    rows = [_row(), _pos(1, by="R-AAAA")]
+    todo, judged = entries_to_judge(rows, "R-AAAA")
+    assert [e.entry_id for e in todo] == ["e1"] and judged == 0

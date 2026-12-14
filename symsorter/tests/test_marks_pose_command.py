@@ -268,3 +268,151 @@ def test_pose_names_unreadable_offset_rows_when_the_flight_has_none(tmp_path, mo
     assert ("no height offset for this flight (1 rows in the offsets file "
             "have a flight name that could not be read)") in r.output
     assert not (survey / "marks_pose.jsonl").exists()
+
+
+# ---- marks-locate ----
+
+import re  # noqa: E402
+
+from symsorter.marks import schema as _schema  # noqa: E402
+from symsorter.marks.register import append_rows, register_path  # noqa: E402
+
+
+def _register(survey, stems=STEMS[:1], points=((2836, 1824),)):
+    rows = []
+    for i, (stem, pt) in enumerate(zip(stems, points)):
+        rows.append(_schema.make_row(
+            survey=OPEN, image=stem, shape="point", points=[list(pt)],
+            label="turtle", certainty="original", by="observer",
+            source_kind="survey_mark", source_ref="m%d" % i,
+            time="2026-01-01T00:00:00+00:00"))
+    append_rows(register_path(survey), OPEN, rows)
+    return rows
+
+
+def _locate_cli(survey, sealed, *extra):
+    return runner.invoke(app, ["marks-locate", "--survey", str(survey),
+                               "--sealed", str(sealed), *extra])
+
+
+def _posed(tmp_path, monkeypatch, **kw):
+    survey, sealed, off = _setup(tmp_path, monkeypatch, **kw)
+    assert _cli(survey, sealed, off).exit_code == 0
+    _register(survey)
+    return survey, sealed, off
+
+
+def test_locate_appends_positions_and_prints_counts_only(tmp_path, monkeypatch):
+    survey, sealed, _ = _posed(tmp_path, monkeypatch)
+    r = _locate_cli(survey, sealed)
+    assert r.exit_code == 0, r.output
+    assert "located: 1" in r.output and "appended: 1" in r.output
+    assert r.output.splitlines() == [
+        "located: 1", "appended: 1", "up_to_date: 0", "no_pose: 0",
+        "not_projectable: 0", "withdrawn: 0"]
+    assert re.search(r"\d{5,}", r.output) is None
+    rows = [json.loads(x) for x in
+            register_path(survey).read_text().splitlines()[1:]]
+    assert rows[-1]["source"]["kind"] == "position"
+    assert rows[-1]["position"]["pose_version"] == 1
+    c = runner.invoke(app, ["marks-check", str(register_path(survey)),
+                            "--sealed", str(sealed)])
+    assert c.exit_code == 0 and "ok" in c.output
+
+
+def test_locate_twice_appends_nothing(tmp_path, monkeypatch):
+    survey, sealed, _ = _posed(tmp_path, monkeypatch)
+    assert _locate_cli(survey, sealed).exit_code == 0
+    before = register_path(survey).read_bytes()
+    r = _locate_cli(survey, sealed)
+    assert r.exit_code == 0, r.output
+    assert "appended: 0" in r.output and "up_to_date: 1" in r.output
+    assert register_path(survey).read_bytes() == before
+
+
+def test_locate_dry_run_writes_nothing(tmp_path, monkeypatch):
+    survey, sealed, _ = _posed(tmp_path, monkeypatch)
+    before = register_path(survey).read_bytes()
+    r = _locate_cli(survey, sealed, "--dry-run")
+    assert r.exit_code == 0, r.output
+    assert "located: 1" in r.output and "appended: 0" in r.output
+    assert register_path(survey).read_bytes() == before
+
+
+def test_locate_without_a_pose_table_says_to_run_marks_pose(tmp_path, monkeypatch):
+    survey, sealed, _ = _setup(tmp_path, monkeypatch)
+    _register(survey)
+    r = _locate_cli(survey, sealed)
+    assert r.exit_code == 1
+    assert len(r.output.strip().splitlines()) == 1
+    assert "no pose table for this survey; run marks-pose first" in r.output
+
+
+def test_locate_not_projectable_prints_no_coordinate(tmp_path, monkeypatch):
+    survey, sealed, off = _setup(tmp_path, monkeypatch)
+    table = survey / ("AU_%s_survey_area_data.csv" % OPEN)
+    table.write_text(table.read_text().replace(",-90.0,", ",0.0,"))
+    assert _cli(survey, sealed, off).exit_code == 0
+    _register(survey)
+    r = _locate_cli(survey, sealed)
+    assert r.exit_code == 0, r.output
+    assert "not_projectable: 1" in r.output and "appended: 0" in r.output
+    assert re.search(r"\d{5,}", r.output) is None
+
+
+def test_locate_withdraws_positions_of_retired_photos(tmp_path, monkeypatch):
+    survey, sealed, off = _posed(tmp_path, monkeypatch)
+    assert _locate_cli(survey, sealed).exit_code == 0
+    off.write_text("flight,offset_m,method\n%s,8,new fix\n" % OPEN)
+    cal = _cal(survey / "calibration_uncorrected.json")
+    data = json.loads(cal.read_text())
+    data["width"] = 4000
+    cal.write_text(json.dumps(data))
+    assert _cli(survey, sealed, off, "--retire").exit_code == 0
+    r = _locate_cli(survey, sealed)
+    assert r.exit_code == 0, r.output
+    assert "withdrawn: 1" in r.output and "appended: 1" in r.output
+    from symsorter.marks.register import read_register
+    from symsorter.marks.state import current_entries
+    (e,) = current_entries(read_register(register_path(survey))[1])
+    assert e.position is None
+
+
+def test_locate_refuses_a_sealed_survey_before_opening_it(tmp_path, monkeypatch):
+    sealed = tmp_path / "sealed.txt"
+    sealed.write_text(SEALED + "\n")
+    folder = tmp_path / SEALED
+    folder.mkdir()
+    # Garbage the command would trip over if it read anything first.
+    (folder / "marks_register.jsonl").write_text("not json\n")
+    (folder / "marks_pose.jsonl").write_text("not json\n")
+    r = _locate_cli(folder, sealed)
+    assert r.exit_code == 1
+    assert "sealed" in r.output and "JSON" not in r.output
+    assert len(r.output.strip().splitlines()) == 1
+    assert (folder / "marks_register.jsonl").read_text() == "not json\n"
+
+
+def _match_files(tmp_path, survey, sealed, name):
+    dets = tmp_path / "dets.jsonl"
+    dets.write_text(json.dumps({"frame": STEMS[0] + ".JPG", "dets": [
+        [2826, 1814, 2846, 1834, 0.9], [10, 10, 30, 30, 0.5]]}) + "\n")
+    out = tmp_path / name
+    r = runner.invoke(app, ["marks-match", "--detections", str(dets),
+                            "--survey", str(survey), "--sealed", str(sealed),
+                            "--out", str(out)])
+    assert r.exit_code == 0, r.output
+    return {f: (out / f).read_bytes()
+            for f in ("known.csv", "new.csv", "missed.csv")}
+
+
+def test_match_is_unchanged_by_position_rows(tmp_path, monkeypatch):
+    survey, sealed, _ = _setup(tmp_path, monkeypatch)
+    off = tmp_path / "offsets.csv"
+    assert _cli(survey, sealed, off).exit_code == 0
+    _register(survey, stems=STEMS, points=((2836, 1824), (100, 100)))
+    before = _match_files(tmp_path, survey, sealed, "before")
+    assert _locate_cli(survey, sealed).exit_code == 0
+    after = _match_files(tmp_path, survey, sealed, "after")
+    assert before == after
+    assert b"e-" in before["known.csv"] and b"e-" in before["missed.csv"]

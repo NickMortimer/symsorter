@@ -41,9 +41,79 @@ def test_position_outside_the_picture_is_rejected():
     with pytest.raises(S.RowError, match="outside"):
         S.validate_row(r, frame_wh=(4000, 3000))
 
-def test_no_geographic_fields():
+POSITION = {"easting": 656931.667, "northing": 7787816.036,
+            "crs": "EPSG:32750", "pose_version": 1, "method": "flat_plane/1"}
+POS_BASE = dict(BASE, source_kind="position", source_ref="pose-1",
+                certainty="original", by="marks-locate")
+
+
+def test_position_is_absent_unless_given():
     r = S.make_row(shape="point", points=[[5, 6]], **BASE)
+    assert "position" not in r
     assert not {"easting", "northing", "lat", "lon"} & set(r)
+    r = S.make_row(shape="point", points=[[5, 6]], position=dict(POSITION),
+                   **POS_BASE)
+    assert not {"easting", "northing", "lat", "lon"} & set(r)
+
+
+def test_row_with_a_position_validates():
+    r = S.make_row(shape="point", points=[[5, 6]], position=dict(POSITION),
+                   **POS_BASE)
+    assert r["position"] == POSITION
+    S.validate_row(r)
+
+
+def test_withdrawn_position_validates():
+    r = S.make_row(shape="point", points=[[5, 6]],
+                   position={"withdrawn": True, "pose_version": 2}, **POS_BASE)
+    S.validate_row(r)
+
+
+def _bad(change):
+    pos = dict(POSITION)
+    change(pos)
+    return pos
+
+
+@pytest.mark.parametrize("pos", [
+    _bad(lambda p: p.pop("crs")),
+    _bad(lambda p: p.update(lat=-20.0)),
+    _bad(lambda p: p.update(easting=float("nan"))),
+    _bad(lambda p: p.update(easting="656931.667")),
+    _bad(lambda p: p.update(pose_version=0)),
+    _bad(lambda p: p.update(pose_version=1.5)),
+    _bad(lambda p: p.update(pose_version=True)),
+    _bad(lambda p: p.update(crs="")),
+    _bad(lambda p: p.update(method="")),
+    _bad(lambda p: p.update(northing=float("inf"))),
+    None,
+    [1, 2],
+    {"withdrawn": True},
+    {"withdrawn": False, "pose_version": 1},
+    {"withdrawn": True, "pose_version": 0},
+    {"withdrawn": True, "pose_version": 1, "easting": 656931.667},
+])
+def test_bad_positions_are_rejected_without_echoing_values(pos):
+    r = S.make_row(shape="point", points=[[5, 6]], **POS_BASE)
+    r["position"] = pos
+    with pytest.raises(S.RowError) as e:
+        S.validate_row(r)
+    assert "656931" not in str(e.value)
+    assert "position" in str(e.value)
+
+
+def test_position_kind_and_position_key_go_together():
+    r = S.make_row(shape="point", points=[[5, 6]], **POS_BASE)
+    with pytest.raises(S.RowError, match="position"):
+        S.validate_row(r)   # kind position, no position
+    r = S.make_row(shape="point", points=[[5, 6]], position=dict(POSITION),
+                   **BASE)
+    with pytest.raises(S.RowError, match="position"):
+        S.validate_row(r)   # a position on a judgment row
+    r = S.make_row(shape="point", points=[[5, 6]], position=dict(POSITION),
+                   retracted=True, **POS_BASE)
+    with pytest.raises(S.RowError, match="retract"):
+        S.validate_row(r)
 
 
 def test_source_label_is_stored():

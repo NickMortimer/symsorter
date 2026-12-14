@@ -1,6 +1,9 @@
 """Row schema and shape geometry for the per-survey marks register.
 
-All positions are original picture pixels. No geographic coordinates are stored.
+A mark's pixel position in the original picture is its primary record. A
+position row (source kind "position", written only by marks-locate) may also
+carry a provisional ground position computed from the photo's pose; it is
+derived, never a judgment.
 """
 from __future__ import annotations
 
@@ -17,6 +20,10 @@ FILE_NAME = "marks_register.jsonl"
 CERTAINTY_RANK = {"settled": 3, "checked": 2, "unsure": 2, "original": 1}
 VIEWS = ("surface", "just_below", "deep")
 SHAPE_RANK = {"polygon": 3, "box": 2, "point": 1}
+POSITION_KIND = "position"
+POSITION_KEYS = ("easting", "northing", "crs", "pose_version", "method")
+# A position withdrawn because the photo's pose was retired or cannot project.
+WITHDRAWN_KEYS = ("withdrawn", "pose_version")
 
 
 REQUIRED_ROW_KEYS = (
@@ -89,7 +96,7 @@ def area_of(shape, points):
 def make_row(*, survey, image, shape, points, label, certainty, by,
              source_kind, source_ref, time, time_is_import=False, view=None,
              false_positive=False, detector=None, group_id=None, note="",
-             entry_id=None, retracted=False, source_label=None):
+             entry_id=None, retracted=False, source_label=None, position=None):
     """Build a row dict. Does not validate; see validate_row."""
     pts = _normalise_points(shape, points)
     bbox = bbox_of(shape, pts)
@@ -121,7 +128,52 @@ def make_row(*, survey, image, shape, points, label, certainty, by,
     }
     if time_is_import:
         row["time_is_import"] = True
+    if position is not None:
+        row["position"] = position
     return row
+
+
+def is_position_row(row):
+    src = row.get("source")
+    return isinstance(src, dict) and src.get("kind") == POSITION_KIND
+
+
+def _pose_version(v):
+    return not isinstance(v, bool) and isinstance(v, int) and v >= 1
+
+
+def _validate_position(row):
+    """Messages name keys only, never a value (a value may be a coordinate)."""
+    has = "position" in row
+    if is_position_row(row) and not has:
+        raise RowError("a position row needs a position")
+    if not has:
+        return
+    if not is_position_row(row):
+        raise RowError("position is only allowed on a position row")
+    if row.get("retracted"):
+        raise RowError("a position row cannot be retracted")
+    pos = row["position"]
+    if not isinstance(pos, dict):
+        raise RowError("position must be an object")
+    if "withdrawn" in pos:
+        if set(pos) != set(WITHDRAWN_KEYS):
+            raise RowError("withdrawn position must have exactly the keys "
+                           + ", ".join(WITHDRAWN_KEYS))
+        if pos["withdrawn"] is not True:
+            raise RowError("position.withdrawn must be true")
+    elif set(pos) != set(POSITION_KEYS):
+        raise RowError("position must have exactly the keys "
+                       + ", ".join(POSITION_KEYS))
+    else:
+        for key in ("easting", "northing"):
+            if not _number(pos[key]):
+                raise RowError(f"position.{key} must be a finite number")
+        for key in ("crs", "method"):
+            if not _nonempty_str(pos[key]):
+                raise RowError(f"position.{key} must be a non-empty string")
+    if not _pose_version(pos["pose_version"]):
+        raise RowError("position.pose_version must be an integer >= 1")
 
 
 def validate_row(row, frame_wh=None):
@@ -150,6 +202,7 @@ def validate_row(row, frame_wh=None):
         raise RowError("false_positive must be true or false")
     if "retracted" in row and not isinstance(row["retracted"], bool):
         raise RowError("retracted must be true or false")
+    _validate_position(row)
     shape = row.get("shape")
     if not isinstance(shape, str) or shape not in SHAPE_RANK:
         raise RowError(f"unknown shape {shape!r}")

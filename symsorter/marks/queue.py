@@ -49,9 +49,15 @@ class QueueReport:
 
 
 def _judged_ids(rows, reviewer):
-    """Entry ids with a live row by the reviewer after the last retraction."""
+    """Entry ids with a live row by the reviewer after the last retraction.
+
+    Position rows are derived, not judgments: they never count as a review.
+    """
+    from .schema import is_position_row
     by_entry = {}
     for r in rows:
+        if is_position_row(r):
+            continue
         by_entry.setdefault(r["entry_id"], []).append(r)
     from .state import _key
     done = set()

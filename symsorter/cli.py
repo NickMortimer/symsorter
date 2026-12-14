@@ -198,7 +198,7 @@ from .commands.outline_export_contract import outline_export_contract_command
 from .commands.marks import (
     marks_check_command, marks_import_command, marks_match_command)
 from .commands.marks_queue import marks_queue_command
-from .commands.marks_pose import marks_pose_command
+from .commands.marks_pose import marks_locate_command, marks_pose_command
 from .commands.outline_sam_drafts import outline_sam_drafts_command
 from .commands.outline_merge_drafts import outline_merge_drafts_command
 from .outline.backends import DEFAULT_SAM_MODEL
@@ -1068,6 +1068,16 @@ def marks_pose(
         calibration_uncorrected=calibration_uncorrected,
         calibration_corrected=calibration_corrected, dry_run=dry_run,
         retire=retire)
+
+
+@app.command(name="marks-locate")
+def marks_locate(
+    survey: Path = typer.Option(..., "--survey", help="Survey folder holding the register and marks_pose.jsonl"),
+    sealed: Path = typer.Option(..., "--sealed", help="Sealed survey names, one per line"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report only; append nothing"),
+):
+    """Append each entry's provisional ground position from the pose table (append-only; counts only)."""
+    return marks_locate_command(survey=survey, sealed=sealed, dry_run=dry_run)
 
 
 if __name__ == "__main__":

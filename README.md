@@ -416,7 +416,7 @@ rsync -av --exclude project.local.json ./slices_r01/review.jsonl deepthinker:/ho
 
 ## Marks register
 
-A per-survey, append-only register of judged marks (`marks_register.jsonl` in the survey folder). All positions are original picture pixels. Every command needs `--sealed` (the sealed survey list) and refuses a sealed survey before opening it; there is no override. Commands print counts only. Each imported row keeps the original label name in `source_label`, so the surface/deep `view` can be re-derived later. A turtle `view` is one of `surface`, `just_below` or `deep`. Sorted-thumbnail rows take the view from `thumb_roi.csv`.
+A per-survey, append-only register of judged marks (`marks_register.jsonl` in the survey folder). A mark's pixel position in the original picture is its primary record; a row may also carry a provisional computed ground `position` (see Positions below). Every command needs `--sealed` (the sealed survey list) and refuses a sealed survey before opening it; there is no override. Commands print counts only. Each imported row keeps the original label name in `source_label`, so the surface/deep `view` can be re-derived later. A turtle `view` is one of `surface`, `just_below` or `deep`. Sorted-thumbnail rows take the view from `thumb_roi.csv`.
 
 Check a register (prints `ok: N rows, M entries`, or one `line N: <problem>` per bad or duplicated row and exit code 1). Any failure of a marks command is one line on stderr and exit code 1, never a traceback:
 
@@ -456,6 +456,12 @@ Pose table: `marks-pose` appends one row per photo to `marks_pose.jsonl` beside 
 ```bash
 symsorter marks-pose --survey /data/ZZZB_20200101T0900 --sealed sealed_surveys.txt \
   --height-offsets /data/height_offsets.csv
+```
+
+Positions: `marks-locate` projects each current entry's pixel (a point, or the centre of its box or polygon's bounding box) onto a flat plane `height_m` below the camera of its photo's latest pose in `marks_pose.jsonl` (method `flat_plane/1`: tilt is 90 degrees plus the gimbal pitch, gimbal roll is not used, heading is the gimbal yaw; at heading 0 the top of the picture is north and its right is east). Each result is appended as a new register row of source kind `position` (`by: marks-locate`) carrying `position` with exactly the keys `easting`, `northing`, `crs`, `pose_version` and `method`. Positions are provisional and derived: position rows never change an entry's label, view, certainty, conflict, settled state or shape, never bring back a retracted entry, and never count as a review. A position is recomputed, as a new row, only when the photo's `pose_version` changes (a later change of the mark's shape at the same pose version does not move it); when a photo's pose is retired, or its new pose cannot place the pixel, the position is withdrawn by a row whose `position` is `{"withdrawn": true, "pose_version": N}`. A ray at or near the horizon (meeting the plane more than 20 heights away) is counted as `not_projectable` and gets no position. Positions are never printed: the command prints only `located`, `appended`, `up_to_date`, `no_pose`, `not_projectable` and `withdrawn`. It reads only the pose table and the register; it opens no picture or calibration file, and the `Easting`/`Northing` columns of the survey table are never read. With no pose table it fails with `no pose table for this survey; run marks-pose first`; `--dry-run` appends nothing:
+
+```bash
+symsorter marks-locate --survey /data/ZZZB_20200101T0900 --sealed sealed_surveys.txt
 ```
 
 Known limits: the survey name is taken from the folder path as given, so a symlink with an open name pointing at a sealed folder is not caught. Import order is survey marks first, then sorted thumbnails.
