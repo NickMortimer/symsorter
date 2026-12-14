@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional, Set, Tuple
 
-from symsorter.outline.survey_lists import flights_from_ids, read_id_list
+from symsorter.outline.survey_lists import read_id_list
 
 _FLIGHT_RE = re.compile(r"^([A-Za-z0-9]+)_(\d{8})T\d{4}$")
 _STEM_RE = re.compile(r"_([A-Za-z0-9]+)_(\d{8})T\d{6}_")
@@ -17,32 +17,50 @@ class SealedError(RuntimeError):
 
 def _site_day_of_flight(flight: str) -> Optional[Tuple[str, str]]:
     m = _FLIGHT_RE.match(flight.strip())
-    return (m.group(1), m.group(2)) if m else None
+    return (m.group(1).upper(), m.group(2)) if m else None
 
 
 def _site_day_of_stem(stem: str) -> Optional[Tuple[str, str]]:
     m = _STEM_RE.search(stem)
-    return (m.group(1), m.group(2)) if m else None
+    return (m.group(1).upper(), m.group(2)) if m else None
+
+
+def _last_part(entry: str) -> str:
+    """Last path part of a list entry, splitting on both / and backslash."""
+    return re.split(r"[/\\]", entry.strip().rstrip("/\\"))[-1].strip()
 
 
 class Seal:
-    """The set of sealed flights."""
+    """The set of sealed flights (matched case-insensitively)."""
 
-    def __init__(self, flights: Iterable[str]):
-        self._flights = frozenset(flights)
+    def __init__(self, entries: Iterable[str]):
+        flights = set()
         days: Set[Tuple[str, str]] = set()
-        for f in self._flights:
-            sd = _site_day_of_flight(f)
-            if sd:
-                days.add(sd)
+        bad = 0
+        for entry in entries:
+            flight = _last_part(entry)
+            sd = _site_day_of_flight(flight)
+            if sd is None:
+                bad += 1
+                continue
+            flights.add(flight.upper())
+            days.add(sd)
+        if bad:
+            raise SealedError(
+                "sealed list has %d entries that are not valid flight names" % bad
+            )
+        self._flights = frozenset(flights)
         self._days = frozenset(days)
 
     @classmethod
-    def load(cls, path: Path) -> "Seal":
-        return cls(flights_from_ids(read_id_list(Path(path))))
+    def load(cls, path: Path, *, allow_empty: bool = False) -> "Seal":
+        ids = read_id_list(Path(path))
+        if not ids and not allow_empty:
+            raise SealedError("sealed list has no entries")
+        return cls(ids)
 
     def is_sealed_flight(self, flight: str) -> bool:
-        return flight in self._flights
+        return flight.strip().upper() in self._flights
 
     def is_sealed_stem(self, image_stem: str) -> bool:
         """True if a sealed flight shares the stem's site and date.

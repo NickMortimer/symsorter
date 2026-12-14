@@ -74,3 +74,69 @@ def test_stem_key_used_when_flight_empty(seal):
     assert out == [rows[1], rows[2]]
     only_stem = list(open_rows(rows[:2], seal, flight_key=None, stem_key="stem"))
     assert only_stem == [rows[1]]
+
+
+def _seal_from(tmp_path, text, **kw):
+    p = tmp_path / "list.txt"
+    p.write_text(text)
+    return Seal.load(p, **kw)
+
+
+def test_windows_separators_in_the_list_still_seal(tmp_path):
+    s = _seal_from(tmp_path, "AU\\ZZZA\\ZZZA_20200101T0900\n")
+    assert s.is_sealed_flight("ZZZA_20200101T0900")
+    assert s.is_sealed_stem("DJIP4_RGB_AU_ZZZA_20200101T093015_0042")
+
+
+def test_unparseable_list_entry_is_an_error(tmp_path):
+    with pytest.raises(SealedError) as e:
+        _seal_from(
+            tmp_path,
+            "AU/ZZZA/ZZZA_2020-01-01T0900\nAU/ZZZB/ZZZB_20200101T0900\nbadentry\n",
+        )
+    msg = str(e.value)
+    assert "2" in msg
+    assert "ZZZA" not in msg and "badentry" not in msg
+
+
+def test_case_differences_do_not_open_a_sealed_flight(seal):
+    assert seal.is_sealed_flight("zzza_20200101T0900")
+    assert list(open_rows([{"flight": "zzza_20200101T0900"}], seal, "flight", None)) == []
+    with pytest.raises(SealedError):
+        seal.refuse("zzza_20200101T0900")
+
+
+def test_case_differences_do_not_open_a_sealed_stem(seal):
+    assert seal.is_sealed_stem("DJIP4_RGB_AU_zzza_20200101T093015_0042")
+
+
+def test_lower_case_list_still_seals(tmp_path):
+    s = _seal_from(tmp_path, "au/zzza/zzza_20200101T0900\n")
+    assert s.is_sealed_flight("ZZZA_20200101T0900")
+    assert s.is_sealed_stem("DJIP4_RGB_AU_ZZZA_20200101T093015_0042")
+
+
+def test_empty_list_is_an_error_unless_allowed(tmp_path):
+    for text in ("", "# only a comment\n"):
+        with pytest.raises(SealedError, match="no entries"):
+            _seal_from(tmp_path, text)
+        s = _seal_from(tmp_path, text, allow_empty=True)
+        assert not s.is_sealed_flight("ZZZA_20200101T0900")
+
+
+def test_stem_sealed_row_is_read_only_through_the_stem_key(seal):
+    class Row(dict):
+        def __getitem__(self, k):
+            stem = dict.__getitem__(self, "stem")
+            if "_ZZZA_" in stem and k != "stem":
+                raise AssertionError("read a sealed field")
+            return dict.__getitem__(self, k)
+
+        get = None
+
+    rows = [
+        Row(stem="DJIP4_RGB_AU_ZZZA_20200101T093015_0042", x1="1"),
+        Row(stem="DJIP4_RGB_AU_ZZZB_20200101T093015_0042", x1="2"),
+    ]
+    out = list(open_rows(rows, seal, flight_key=None, stem_key="stem"))
+    assert [dict.__getitem__(r, "x1") for r in out] == ["2"]
