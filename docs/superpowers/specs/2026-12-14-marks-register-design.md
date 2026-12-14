@@ -26,6 +26,8 @@ and Nick only looks at what is not already there.
   this time.
 - The thumbnail sorts under `sorted/` were made by the original observer, not
   by Nick.
+- "Everything more modern is me": apart from the survey marks and the `sorted/`
+  folders, the existing decisions are Nick's.
 
 ## Goals
 
@@ -146,6 +148,14 @@ already written.
 `manual_turtle_finds.csv` in the sorting folder is not a source. Its rows point
 back at the survey-folder LabelMe files, so it is a table derived from
 `survey_mark`. The importer uses it only as a cross-check of counts.
+
+**Who a row is by.** If the source file records a reviewer, that reviewer.
+Otherwise `observer` for `survey_mark` and `sorted_thumb`, and Nick's registry
+id for `grid_label`, `slice_tile_mark`, `slice_review`, `outline` and `review`.
+
+Not confirmed: whether the surface or deep `view` of a sorted turtle thumbnail
+was the observer's call or a later one of Nick's. Until he says, it imports as
+the observer's.
 
 When two sources describe the same spot (for example a sorted thumbnail and its
 outline, or a manual find and an observer mark), the importer gives them the same
