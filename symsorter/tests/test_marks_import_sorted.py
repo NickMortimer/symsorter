@@ -199,3 +199,14 @@ def test_csv_missing_a_column_is_an_error(tmp_path):
     p.write_text("view,crop_basename,flight\ndeep,t.jpg," + FLIGHT + "\n")
     with pytest.raises(ValueError, match="missing columns.*x1"):
         run(p)
+
+
+def test_source_label_is_the_sorted_folder_name(tmp_path):
+    rows, _ = run(make_csv(tmp_path))
+    assert [r["source_label"] for r in rows] == ["turtle-deep", "turtle-surface"]
+    root = tmp_path / "sorted"
+    thumb(root, "waves", tname(STEM_B))
+    boxes = Boxes({tname(STEM_B): (STEM_B, [10, 10, 60, 60])})
+    rows, _ = run(make_csv(tmp_path), root, boxes)
+    waves = [r for r in rows if r["label"] == "waves"]
+    assert [r["source_label"] for r in waves] == ["waves"]

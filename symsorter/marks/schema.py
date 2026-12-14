@@ -55,7 +55,7 @@ def area_of(shape, points):
 def make_row(*, survey, image, shape, points, label, certainty, by,
              source_kind, source_ref, time, time_is_import=False, view=None,
              false_positive=False, detector=None, group_id=None, note="",
-             entry_id=None, retracted=False):
+             entry_id=None, retracted=False, source_label=None):
     """Build a row dict. Does not validate; see validate_row."""
     pts = _normalise_points(shape, points)
     bbox = bbox_of(shape, pts)
@@ -73,6 +73,7 @@ def make_row(*, survey, image, shape, points, label, certainty, by,
         "bbox_area_px": None if bbox is None
         else (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]),
         "label": label,
+        "source_label": source_label,
         "view": view,
         "false_positive": false_positive,
         "certainty": certainty,
@@ -96,6 +97,9 @@ def validate_row(row, frame_wh=None):
         raise RowError(f"unknown shape {shape!r}")
     if row.get("certainty") not in CERTAINTY_RANK:
         raise RowError(f"unknown certainty {row.get('certainty')!r}")
+    sl = row.get("source_label")
+    if sl is not None and (not isinstance(sl, str) or not sl):
+        raise RowError("source_label must be None or a non-empty string")
     if row.get("view") is not None and row.get("label") != "turtle":
         raise RowError("view is only allowed when label is 'turtle'")
 

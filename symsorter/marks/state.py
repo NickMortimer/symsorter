@@ -27,6 +27,7 @@ class Entry:
     bbox_area_px: object
     group_id: object
     n_rows: int
+    source_label: object = None
 
 
 def _instant(text):
@@ -77,7 +78,8 @@ def _resolve(rows):
         certainty=certainty, conflict=conflict, by=call["by"],
         shape=shape["shape"], points=shape["points"], bbox=shape["bbox"],
         area_px=shape["area_px"], bbox_area_px=shape["bbox_area_px"],
-        group_id=group_id, n_rows=len(rows))
+        group_id=group_id, n_rows=len(rows),
+        source_label=call.get("source_label"))
 
 
 def current_entries(rows):

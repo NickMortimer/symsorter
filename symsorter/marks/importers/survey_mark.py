@@ -95,7 +95,7 @@ def survey_mark_rows(survey_dir, existing_rows, now, point_merge_px):
             kwargs = dict(
                 survey=survey, image=stem, shape=shape, points=points,
                 label=label, view=view, false_positive=false_positive,
-                certainty="original", by="observer", source_kind=SOURCE_KIND,
+                source_label=raw, certainty="original", by="observer", source_kind=SOURCE_KIND,
                 source_ref=ref, time=now, time_is_import=True, detector=detector)
             try:
                 row = make_row(**kwargs)

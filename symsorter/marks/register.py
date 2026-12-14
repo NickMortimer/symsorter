@@ -60,7 +60,7 @@ def _decision_key(row: dict) -> str:
     src = row["source"]
     return json.dumps(
         [src.get("kind"), src.get("ref"), row["entry_id"], row.get("label"),
-         row.get("view"), row["shape"], row["points"]])
+         row.get("view"), row.get("source_label"), row["shape"], row["points"]])
 
 
 def append_rows(path: Path, survey: str, rows: list[dict]) -> int:

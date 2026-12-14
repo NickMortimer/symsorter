@@ -416,7 +416,7 @@ rsync -av --exclude project.local.json ./slices_r01/review.jsonl deepthinker:/ho
 
 ## Marks register
 
-A per-survey, append-only register of judged marks (`marks_register.jsonl` in the survey folder). All positions are original picture pixels. Every command needs `--sealed` (the sealed survey list) and refuses a sealed survey before opening it; there is no override. Commands print counts only.
+A per-survey, append-only register of judged marks (`marks_register.jsonl` in the survey folder). All positions are original picture pixels. Every command needs `--sealed` (the sealed survey list) and refuses a sealed survey before opening it; there is no override. Commands print counts only. Each imported row keeps the original label name in `source_label`, so the surface/deep `view` can be re-derived later.
 
 Check a register (prints `ok: N rows, M entries`, or the first problem and exit code 1):
 

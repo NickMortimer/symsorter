@@ -154,3 +154,13 @@ def test_invalid_row_writes_nothing(tmp_path):
     with pytest.raises(S.RowError):
         R.append_rows(p, "SITE_A", [row(), row(ref="bad", certainty="sure")])
     assert not p.exists()
+
+
+def test_row_with_new_source_label_is_added_once(tmp_path):
+    p = tmp_path / S.FILE_NAME
+    old = row()
+    del old["source_label"]
+    R.append_rows(p, "SITE_A", [old])
+    assert R.append_rows(p, "SITE_A", [row(source_label="turtle_jbs")]) == 1
+    assert R.append_rows(p, "SITE_A", [row(source_label="turtle_jbs")]) == 0
+    assert R.append_rows(p, "SITE_A", [row()]) == 0

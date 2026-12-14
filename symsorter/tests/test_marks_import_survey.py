@@ -106,3 +106,10 @@ def test_running_twice_gives_identical_state(tmp_path):
     rows2, report2 = survey_mark_rows(tmp_path, existing, "2027-01-01T00:00:00+00:00", None)
     assert report2.already_present == len(rows2) == len(rows)
     assert append_rows(reg, tmp_path.name, rows2) == 0
+
+
+def test_source_label_is_the_observer_label(tmp_path):
+    labelme(tmp_path, "IMG_1", [shp("turtle_jbs", "circle", [[100, 100], [110, 100]])])
+    rows, _ = survey_mark_rows(tmp_path, [], NOW, None)
+    (r,) = rows
+    assert (r["label"], r["view"], r["source_label"]) == ("turtle", "surface", "turtle_jbs")

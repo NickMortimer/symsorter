@@ -50,12 +50,14 @@ def _stem_in_flight(stem, flight):
     return sd is not None and sd == site_day_of_flight(flight)
 
 
-def _box_row(flight, image, box, label, view, false_positive, ref, detector, now):
+def _box_row(flight, image, box, label, view, false_positive, ref, detector, now,
+             source_label=None):
     row = make_row(
         survey=flight, image=image, shape="box", points=[box[:2], box[2:4]],
         label=label, view=view, false_positive=false_positive,
         certainty="checked", by="observer", source_kind=SOURCE_KIND,
-        source_ref=ref, time=now, time_is_import=True, detector=detector)
+        source_ref=ref, time=now, time_is_import=True, detector=detector,
+        source_label=source_label)
     validate_row(row)
     return row
 
@@ -79,15 +81,17 @@ def _turtle_rows(flight, roi_csv, seal, joiner, now, point_merge_px, report, out
             if str(rec.get("status", "")).strip() != "ok":
                 report.skipped_shapes += 1
                 continue
-            view = str(rec.get("view", "")).strip()
-            view = view if view in ("deep", "surface") else None
+            raw_view = str(rec.get("view", "")).strip()
+            source_label = "turtle-" + raw_view if raw_view else None
+            view = raw_view if raw_view in ("deep", "surface") else None
             try:
                 box = [float(rec[k]) for k in ("x1", "y1", "x2", "y2")]
                 score = float(rec["confidence"])
                 row = _box_row(
                     flight, image, box, "turtle", view, False,
                     rec["crop_basename"],
-                    {"model": rec["class_name"], "score": score}, now)
+                    {"model": rec["class_name"], "score": score}, now,
+                    source_label)
             except (RowError, KeyError, TypeError, ValueError, IndexError):
                 report.skipped_shapes += 1
                 continue
@@ -122,7 +126,7 @@ def _walk_rows(flight, sorted_root, boxes, seal, joiner, now, point_merge_px,
                 row = _box_row(
                     flight, image, [float(v) for v in box], label, view,
                     false_positive, path.name, {"model": "yolo", "score": None},
-                    now)
+                    now, folder.name)
             except (RowError, TypeError, ValueError, IndexError):
                 report.skipped_shapes += 1
                 continue

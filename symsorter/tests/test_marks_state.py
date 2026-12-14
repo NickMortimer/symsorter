@@ -112,3 +112,18 @@ def test_group_id_is_first_non_null_and_output_is_sorted():
     assert [e.entry_id for e in out] == ["e2", "e1"]
     assert out[0].group_id is None
     assert out[1].group_id == "g1"
+
+
+def test_entry_carries_the_source_label_of_its_call_row():
+    rows = [_row(certainty="original", source_label="turtle_jbs",
+                 time="2026-01-01T00:00:00+00:00"),
+            _row(certainty="checked", time="2026-01-02T00:00:00+00:00")]
+    (e,) = current_entries(rows)
+    assert e.source_label is None
+    rows[1]["source_label"] = "turtle-surface"
+    (e,) = current_entries(rows)
+    assert e.source_label == "turtle-surface"
+    legacy = _row()
+    del legacy["source_label"]
+    (e,) = current_entries([legacy])
+    assert e.source_label is None

@@ -44,3 +44,20 @@ def test_position_outside_the_picture_is_rejected():
 def test_no_geographic_fields():
     r = S.make_row(shape="point", points=[[5, 6]], **BASE)
     assert not {"easting", "northing", "lat", "lon"} & set(r)
+
+
+def test_source_label_is_stored():
+    r = S.make_row(shape="point", points=[[5, 6]], source_label="turtle_jbs", **BASE)
+    assert r["source_label"] == "turtle_jbs"
+    S.validate_row(r)
+    r2 = S.make_row(shape="point", points=[[5, 6]], **BASE)
+    assert "source_label" in r2 and r2["source_label"] is None
+    S.validate_row(r2)
+
+
+@pytest.mark.parametrize("bad", ["", 5, ["x"]])
+def test_source_label_must_be_a_string_or_none(bad):
+    r = S.make_row(shape="point", points=[[5, 6]], **BASE)
+    r["source_label"] = bad
+    with pytest.raises(S.RowError):
+        S.validate_row(r)
