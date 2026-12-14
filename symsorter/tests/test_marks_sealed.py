@@ -1,0 +1,76 @@
+import pytest
+
+from symsorter.marks.sealed import Seal, SealedError, open_rows
+
+
+@pytest.fixture
+def seal(tmp_path):
+    p = tmp_path / "sealed.txt"
+    p.write_text("# held out\nAU/ZZZA/ZZZA_20200101T0900\n")
+    return Seal.load(p)
+
+
+def test_flight_on_the_list_is_sealed(seal):
+    assert seal.is_sealed_flight("ZZZA_20200101T0900")
+    assert not seal.is_sealed_flight("ZZZB_20200101T0900")
+
+
+def test_stem_from_the_same_site_and_day_is_sealed(seal):
+    assert seal.is_sealed_stem("DJIP4_RGB_AU_ZZZA_20200101T093015_0042")
+    assert not seal.is_sealed_stem("DJIP4_RGB_AU_ZZZA_20200102T093015_0042")
+    assert not seal.is_sealed_stem("DJIP4_RGB_AU_ZZZB_20200101T093015_0042")
+
+
+def test_unparseable_stem_counts_as_sealed(seal):
+    assert seal.is_sealed_stem("not_an_image_stem")
+    assert seal.is_sealed_stem("")
+
+
+def test_refuse_does_not_echo_a_path(seal):
+    with pytest.raises(SealedError) as e:
+        seal.refuse("ZZZA_20200101T0900")
+    assert "/" not in str(e.value)
+
+
+def test_refuse_passes_an_open_flight(seal):
+    assert seal.refuse("ZZZB_20200101T0900") is None
+
+
+def test_sealed_rows_are_dropped_reading_only_the_flight(seal):
+    class Row(dict):
+        def __getitem__(self, k):
+            if dict.__getitem__(self, "flight").startswith("ZZZA") and k != "flight":
+                raise AssertionError("read a sealed field")
+            return dict.__getitem__(self, k)
+
+        get = None
+
+    rows = [
+        Row(flight="ZZZA_20200101T0900", x1="1"),
+        Row(flight="ZZZB_20200101T0900", x1="2"),
+    ]
+    out = list(open_rows(rows, seal, flight_key="flight", stem_key=None))
+    assert [dict.__getitem__(r, "x1") for r in out] == ["2"]
+
+
+def test_row_without_a_flight_is_dropped(seal):
+    assert list(open_rows([{"flight": ""}], seal, flight_key="flight", stem_key=None)) == []
+    assert list(open_rows([{}], seal, flight_key="flight", stem_key=None)) == []
+
+
+def test_unparseable_flight_row_is_dropped(seal):
+    rows = [{"flight": "garbage"}, {"flight": "ZZZB_20200101T0900"}]
+    out = list(open_rows(rows, seal, flight_key="flight", stem_key=None))
+    assert out == [{"flight": "ZZZB_20200101T0900"}]
+
+
+def test_stem_key_used_when_flight_empty(seal):
+    rows = [
+        {"flight": "", "stem": "DJIP4_RGB_AU_ZZZA_20200101T093015_0042"},
+        {"flight": "", "stem": "DJIP4_RGB_AU_ZZZB_20200101T093015_0042"},
+        {"flight": "ZZZB_20200101T0900", "stem": "DJIP4_RGB_AU_ZZZA_20200101T093015_0042"},
+    ]
+    out = list(open_rows(rows, seal, flight_key="flight", stem_key="stem"))
+    assert out == [rows[1], rows[2]]
+    only_stem = list(open_rows(rows[:2], seal, flight_key=None, stem_key="stem"))
+    assert only_stem == [rows[1]]

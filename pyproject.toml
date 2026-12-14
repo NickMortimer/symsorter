@@ -86,6 +86,9 @@ package-dir = {"" = "."}
 where = ["."]
 include = ["symsorter*"]
 
+[tool.setuptools.package-data]
+"symsorter.marks" = ["label_map.yaml"]
+
 [tool.black]
 line-length = 88
 target-version = ['py39']

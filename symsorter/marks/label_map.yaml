@@ -1,0 +1,14 @@
+# source label name -> register label, view, false_positive
+turtle_deep: {label: turtle, view: deep, false_positive: false}
+turtle_surface: {label: turtle, view: surface, false_positive: false}
+turtle-deep: {label: turtle, view: deep, false_positive: false}
+turtle-surface: {label: turtle, view: surface, false_positive: false}
+beach: {label: beach, view: null, false_positive: true}
+benthic: {label: benthic, view: null, false_positive: true}
+boat: {label: boat, view: null, false_positive: true}
+ocean: {label: ocean, view: null, false_positive: true}
+waves: {label: waves, view: null, false_positive: true}
+ray: {label: ray, view: null, false_positive: false}
+shark: {label: shark, view: null, false_positive: false}
+dugong: {label: dugong, view: null, false_positive: false}
+dolphin: {label: dolphin, view: null, false_positive: false}
