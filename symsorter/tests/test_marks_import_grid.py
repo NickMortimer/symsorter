@@ -268,3 +268,16 @@ def test_image_mismatch_is_counted_not_imported():
     rows, rep = _run({"a.jpg": "waves"}, t,
                      [_entry_row("e-1", image=STEM.replace("0042", "0043"))])
     assert rows == [] and rep.image_mismatch == 1 and rep.built == 0
+
+
+def test_stale_labels_file_is_appended_once_only():
+    base, rows = [_entry_row("e-1")], []
+    new, _ = _again(base, rows, "ray", time="2026-12-01T00:10:00Z")
+    rows += new
+    new, _ = _again(base, rows, "turtle_deep", time="2026-12-01T00:05:00Z")
+    assert len(new) == 1
+    rows += new
+    new, _ = _again(base, rows, "turtle_deep", time="2026-12-01T00:05:00Z")
+    assert new == []
+    (e,) = current_entries(base + rows)
+    assert e.label == "ray"

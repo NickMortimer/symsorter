@@ -241,3 +241,16 @@ def test_cli_nothing_to_queue_creates_no_folder(tmp_path, monkeypatch):
     r = _cli(survey, sealed, out)
     assert r.exit_code == 0, r.output
     assert "queued: 0" in r.output and not out.exists()
+
+
+def test_read_queue_refuses_duplicate_files_or_entries(tmp_path):
+    import json
+    from symsorter.marks.queue import QueueError, read_queue
+    for second in ({"file": "b.jpg", "entry_id": "e-1"},
+                   {"file": "a.jpg", "entry_id": "e-2"}):
+        item = {"file": "a.jpg", "entry_id": "e-1", "image": "I"}
+        (tmp_path / "marks_queue.json").write_text(json.dumps({
+            "schema": "symsorter.marks_queue/1",
+            "items": [item, dict(item, **second)]}), encoding="utf-8")
+        with pytest.raises(QueueError, match="not a validation queue"):
+            read_queue(tmp_path)

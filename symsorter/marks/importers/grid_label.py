@@ -92,16 +92,18 @@ def _row_time(text, now):
 
 
 def _latest_answers(rows, reviewer):
-    """{entry_id: source_label} of the reviewer's latest live grid_label row."""
+    """({entry_id: latest source_label}, {(entry_id, source_label, time)})."""
     best = {}
+    seen = set()
     for pos, r in enumerate(rows):
         if r.get("retracted") or r["by"] != reviewer \
                 or r["source"].get("kind") != SOURCE_KIND:
             continue
         key = (parse_time(r["time"]), pos)
+        seen.add((r["entry_id"], r.get("source_label"), key[0]))
         if r["entry_id"] not in best or key > best[r["entry_id"]][0]:
             best[r["entry_id"]] = (key, r.get("source_label"))
-    return {k: v[1] for k, v in best.items()}
+    return {k: v[1] for k, v in best.items()}, seen
 
 
 def grid_label_rows(flight, labels, table, reviewer, existing_rows, now,
@@ -115,7 +117,7 @@ def grid_label_rows(flight, labels, table, reviewer, existing_rows, now,
     report = GridReport()
     want = site_day_of_flight(flight)
     entries = {e.entry_id: e for e in current_entries(existing_rows)}
-    latest = _latest_answers(existing_rows, reviewer)
+    latest, seen = _latest_answers(existing_rows, reviewer)
     in_table = {item["file"] for item in table["items"]}
     rows = []
     for item in table["items"]:
@@ -140,13 +142,16 @@ def grid_label_rows(flight, labels, table, reviewer, existing_rows, now,
         report.built += 1
         if latest.get(entry.entry_id) == cls:
             continue  # same answer as this reviewer's latest: nothing new
+        time, is_import = _row_time(time_text, now)
+        if not is_import and (
+                entry.entry_id, cls, parse_time(time)) in seen:
+            continue  # this very answer is already in the register
         if cls == "unsure":
             label, view, fp, certainty = (
                 entry.label, entry.view, entry.false_positive, "unsure")
         else:
             label, view, fp = map_label(cls)
             certainty = "checked"
-        time, is_import = _row_time(time_text, now)
         row = make_row(
             survey=flight, image=entry.image, shape=entry.shape,
             points=[list(p) for p in entry.points], label=label, view=view,
