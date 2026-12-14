@@ -29,6 +29,24 @@ and Nick only looks at what is not already there.
 - "Everything more modern is me": apart from the survey marks and the `sorted/`
   folders, the existing decisions are Nick's.
 
+### Added by Nick on 2026-12-14, during the build
+
+- `turtle_blob` is a deep turtle. `turtle_jbs` is a turtle just below the surface.
+- The turtle `view` has three levels: `surface` (obviously at the surface),
+  `just_below`, and `deep`. Whether "surface" for analysis means the first one or
+  the first two is left open; three levels collapse either way. Built.
+- Every imported row keeps the observer's original label in `source_label`, so
+  the view can be re-derived. Built.
+- Nick will validate everything himself, to start from a firm base. The next
+  plan is therefore a validation pass: cut review thumbnails from a survey's
+  register entries, and read his answers back as his decisions. Open surveys
+  only until the blind comparison is done (my caution; not yet confirmed by him).
+- Ground positions are to be included with each mark. This reverses the
+  non-goal below and the "no easting or northing is ever written" rule that the
+  first plan built and tests. To be done in the next plan as optional row
+  fields: easting, northing, coordinate system and method; a better georeference
+  is a new row. Positions stay out of command output, reports and the board.
+
 ## Goals
 
 1. A model box that lands on a judged mark is answered by the register without
@@ -40,7 +58,8 @@ and Nick only looks at what is not already there.
 
 ## Non-goals
 
-- Geographic positions. The register holds pixel positions only.
+- ~~Geographic positions.~~ Reversed by Nick on 2026-12-14; see above. Pixel
+  positions remain the primary record.
 - Accepting or rejecting anything automatically. Models and agents propose; a
   mark enters when a person's decision is recorded.
 - Building training sets. A later tool may read the register to do that.
