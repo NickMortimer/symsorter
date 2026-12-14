@@ -192,6 +192,8 @@ from .commands.outline_draft import outline_draft_command
 from .commands.outline_import_boxes import outline_import_boxes_command
 from .commands.outline_export_frames import outline_export_frames_command
 from .commands.outline_export_contract import outline_export_contract_command
+from .commands.marks import (
+    marks_check_command, marks_import_command, marks_match_command)
 from .commands.outline_sam_drafts import outline_sam_drafts_command
 from .commands.outline_merge_drafts import outline_merge_drafts_command
 from .outline.backends import DEFAULT_SAM_MODEL
@@ -984,6 +986,43 @@ def main():
 def encode_command():
     """Entry point for the standalone ``symsorter-encode`` script (same as ``symsorter encode``)."""
     typer.run(encode)
+
+
+@app.command(name="marks-check")
+def marks_check(
+    register: Path = typer.Argument(..., help="marks_register.jsonl to validate"),
+    sealed: Path = typer.Option(..., "--sealed", help="Sealed survey names, one per line"),
+):
+    """Validate a marks register file and print its row and entry counts."""
+    return marks_check_command(register=register, sealed=sealed)
+
+
+@app.command(name="marks-import")
+def marks_import(
+    source: str = typer.Option(..., "--source", help="survey_mark or sorted_thumb"),
+    survey: Path = typer.Option(..., "--survey", help="Survey folder (its name is the flight)"),
+    sealed: Path = typer.Option(..., "--sealed", help="Sealed survey names, one per line"),
+    roi_csv: Optional[Path] = typer.Option(None, "--roi-csv", help="thumb_roi.csv (sorted_thumb only)"),
+    sorted_root: Optional[Path] = typer.Option(None, "--sorted-root", help="Folder of sorted thumbnails (sorted_thumb only)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report only; append nothing"),
+):
+    """Append the observer's marks to the survey's register (append-only)."""
+    return marks_import_command(
+        source=source, survey=survey, sealed=sealed, roi_csv=roi_csv,
+        sorted_root=sorted_root, dry_run=dry_run)
+
+
+@app.command(name="marks-match")
+def marks_match(
+    detections: Path = typer.Option(..., "--detections", help="Detections JSON lines: {frame, dets:[[x1,y1,x2,y2,score],...]}"),
+    survey: Path = typer.Option(..., "--survey", help="Survey folder holding the register"),
+    sealed: Path = typer.Option(..., "--sealed", help="Sealed survey names, one per line"),
+    out: Path = typer.Option(..., "--out", help="Output folder (outside the survey)"),
+):
+    """Sort detections into known, new and missed against the register."""
+    return marks_match_command(
+        detections=detections, survey=survey, sealed=sealed, out=out)
+
 
 if __name__ == "__main__":
     main()

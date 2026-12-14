@@ -84,3 +84,58 @@ def test_single_candidate_and_none():
     e = _box("a", 0, 0, 100, 100)
     assert join_target("point", [[50, 50]], None, "img1", [e], None) == ("a", False)
     assert join_target("point", [[500, 500]], None, "img1", [e], None) == (None, False)
+
+
+# ---- sort_detections ----
+
+from symsorter.marks.matching import sort_detections
+
+
+def _labelled(entry_id, x1, y1, x2, y2, image="img1", label="turtle",
+              false_positive=False, view=None):
+    pts = [[x1, y1], [x2, y2]]
+    row = schema.make_row(
+        survey="s", image=image, shape="box", points=pts, label=label,
+        view=view, false_positive=false_positive, certainty="original", by="t",
+        source_kind="k", source_ref=entry_id, time="2026-01-01T00:00:00Z",
+        entry_id=entry_id)
+    return current_entries([row])[0]
+
+
+def test_detection_on_a_rejected_entry_is_known_as_false_positive():
+    e = _labelled("a", 0, 0, 100, 100, label="waves", false_positive=True)
+    out = sort_detections([("img1", [10, 10, 90, 90], 0.9)], [e], None)
+    assert len(out["known"]) == 1 and not out["new"]
+    k = out["known"][0]
+    assert k["entry_id"] == "a" and k["false_positive"] is True
+    assert k["score"] == 0.9 and k["box"] == [10, 10, 90, 90]
+
+
+def test_detection_on_nothing_is_new():
+    e = _labelled("a", 0, 0, 100, 100)
+    out = sort_detections([("img1", [500, 500, 600, 600], 0.5)], [e], None)
+    assert out["known"] == []
+    assert out["new"] == [{"image": "img1", "box": [500, 500, 600, 600], "score": 0.5}]
+    assert [m["entry_id"] for m in out["missed"]] == ["a"]
+
+
+def test_unmatched_turtle_entry_is_missed_but_unmatched_waves_entry_is_not():
+    t = _labelled("t", 0, 0, 100, 100)
+    w = _labelled("w", 300, 300, 400, 400, label="waves")
+    fp = _labelled("f", 600, 600, 700, 700, false_positive=True)
+    out = sort_detections([], [t, w, fp], None)
+    assert [m["entry_id"] for m in out["missed"]] == ["t"]
+
+
+def test_stem_match_ignores_extension_and_case():
+    e = _labelled("a", 0, 0, 100, 100, image="IMG_0001")
+    out = sort_detections([("img_0001.jpg", [10, 10, 90, 90], 0.9)], [e], None)
+    assert len(out["known"]) == 1 and out["missed"] == []
+
+
+def test_several_matches_pick_nearest_and_all_count_as_found():
+    a = _labelled("a", 0, 0, 100, 100)
+    b = _labelled("b", 40, 40, 160, 160)
+    out = sort_detections([("img1", [30, 30, 90, 90], 0.8)], [a, b], None)
+    assert len(out["known"]) == 1 and out["known"][0]["entry_id"] == "a"
+    assert out["missed"] == []

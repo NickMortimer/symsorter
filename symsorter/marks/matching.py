@@ -55,3 +55,64 @@ def join_target(shape, points, bbox, image, entries, point_merge_px):
         return (math.hypot(c[0] - ec[0], c[1] - ec[1]), e.entry_id)
 
     return (min(cands, key=dist).entry_id, False)
+
+
+def stem_key(name):
+    """Case-folded file stem: directory (/ or backslash) and extension removed."""
+    base = str(name).replace("\\", "/").split("/")[-1]
+    dot = base.rfind(".")
+    if dot > 0:
+        base = base[:dot]
+    return base.casefold()
+
+
+def sort_detections(dets, entries, point_merge_px):
+    """Sort detections against current entries.
+
+    dets: (image_stem, [x1, y1, x2, y2], score[, tag]). Returns {"known", "new",
+    "missed"}. A detection is known once, against the nearest matching entry
+    (ties: smaller entry_id); every entry any detection matched counts as found.
+    """
+    by_image = {}
+    for e in entries:
+        by_image.setdefault(stem_key(e.image), []).append(e)
+    found = set()
+    known = []
+    new = []
+    for det in dets:
+        image, box, score = det[:3]
+        tag = det[3:]  # optional caller tag, passed through as "tag"
+        x1, y1, x2, y2 = box
+        pts = [[x1, y1], [x2, y2]]
+        cands = [e for e in by_image.get(stem_key(image), [])
+                 if same_spot("box", pts, [x1, y1, x2, y2], e, point_merge_px)]
+        box_out = [x1, y1, x2, y2]
+        if not cands:
+            item = {"image": image, "box": box_out, "score": score}
+            if tag:
+                item["tag"] = tag[0]
+            new.append(item)
+            continue
+        for e in cands:
+            found.add(e.entry_id)
+        c = _centre("box", pts, box_out)
+
+        def dist(e):
+            ec = _centre(e.shape, e.points, e.bbox)
+            return (math.hypot(c[0] - ec[0], c[1] - ec[1]), e.entry_id)
+
+        best = min(cands, key=dist)
+        item = {
+            "image": image, "box": box_out, "score": score,
+            "entry_id": best.entry_id, "label": best.label, "view": best.view,
+            "false_positive": best.false_positive, "certainty": best.certainty}
+        if tag:
+            item["tag"] = tag[0]
+        known.append(item)
+    missed = [
+        {"image": e.image, "entry_id": e.entry_id, "view": e.view,
+         "certainty": e.certainty, "shape": e.shape, "points": e.points}
+        for e in entries
+        if e.label == "turtle" and not e.false_positive
+        and e.entry_id not in found]
+    return {"known": known, "new": new, "missed": missed}

@@ -414,6 +414,29 @@ rsync -av --exclude project.local.json deepthinker:/home/mor582/proj/slices/slic
 rsync -av --exclude project.local.json ./slices_r01/review.jsonl deepthinker:/home/mor582/proj/slices/slices_r01/
 ```
 
+## Marks register
+
+A per-survey, append-only register of judged marks (`marks_register.jsonl` in the survey folder). All positions are original picture pixels. Every command needs `--sealed` (the sealed survey list) and refuses a sealed survey before opening it; there is no override. Commands print counts only.
+
+Check a register (prints `ok: N rows, M entries`, or the first problem and exit code 1):
+
+```bash
+symsorter marks-check /data/ZZZB_20200101T0900/marks_register.jsonl --sealed sealed_surveys.txt
+```
+
+Import the observer's LabelMe marks (`--source sorted_thumb` also needs `--roi-csv`; `--dry-run` appends nothing; exit code 2 if some labels are unmapped, which are listed):
+
+```bash
+symsorter marks-import --source survey_mark --survey /data/ZZZB_20200101T0900 --sealed sealed_surveys.txt
+```
+
+Sort detections (`{"frame": ..., "dets": [[x1, y1, x2, y2, score], ...]}` per line) into known, new and missed. `--out` must be outside the survey. It writes `known.csv`, `new.csv`, `missed.csv`, `new.jsonl` (new detections only, for the review build) and `match.json`:
+
+```bash
+symsorter marks-match --detections dets.jsonl --survey /data/ZZZB_20200101T0900 \
+  --sealed sealed_surveys.txt --out /data/matches/ZZZB_20200101T0900
+```
+
 ## Review session (view-once)
 
 Label a flight's detector candidates in one pass over every class we study (e.g. `turtle_deep`, `turtle_surface`, `waves`), seeing each animal once: candidates that are the same object in consecutive photos form a group, and each group is one tile. The grid's top-left cell shows the active reference from the golden libraries; a click on it opens every class's references. Work is split across two machines.
