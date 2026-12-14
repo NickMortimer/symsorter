@@ -430,6 +430,13 @@ Import the observer's marks. Survey marks come first: `--source sorted_thumb` (w
 symsorter marks-import --source survey_mark --survey /data/ZZZB_20200101T0900 --sealed sealed_surveys.txt
 ```
 
+Read a reviewer's answers back from the grid: each judged thumbnail becomes one row on the entry it was cut from (`--queue` is the folder holding `marks_queue.json`, `--labels` the `classifications.json` the grid saved, `--reviewer` the registered id; it must match the queue and the labels file). `grid_label` rows can be imported at any time after the entries exist. Answers other than `unsure` are `checked`; `unsure` keeps the entry's current call. Running the same import again appends nothing, a changed answer appends a new row, and an unknown class is listed and exits 2. An entry is `settled` when two different registered reviewers have checked it with the same label and view; two reviewers who disagree make it a conflict, shown as `unsure`:
+
+```bash
+symsorter marks-import --source grid_label --survey /data/ZZZB_20200101T0900 --sealed sealed_surveys.txt \
+  --labels /data/queues/R-AAAA/classifications.json --queue /data/queues/R-AAAA --reviewer R-AAAA
+```
+
 Sort detections (`{"frame": ..., "dets": [[x1, y1, x2, y2, score], ...]}` per line) into known, new and missed. `--out` must be outside the survey. It writes `known.csv`, `new.csv`, `missed.csv`, `new.jsonl` (new detections only, for the review build) and `match.json`. Detections whose frame is from a sealed survey are dropped without a count; those from another flight (`other_flight`) or with a frame name that does not parse (`unrecognised_names`) are dropped and counted. `--detections` and `--out` may not lie inside a sealed survey's folder. With no register yet, every detection is new:
 
 ```bash

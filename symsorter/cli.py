@@ -1003,20 +1003,25 @@ def marks_check(
 
 @app.command(name="marks-import")
 def marks_import(
-    source: str = typer.Option(..., "--source", help="survey_mark or sorted_thumb"),
+    source: str = typer.Option(..., "--source", help="survey_mark, sorted_thumb or grid_label"),
     survey: Path = typer.Option(..., "--survey", help="Survey folder (its name is the flight)"),
     sealed: Path = typer.Option(..., "--sealed", help="Sealed survey names, one per line"),
     roi_csv: Optional[Path] = typer.Option(None, "--roi-csv", help="thumb_roi.csv (sorted_thumb only)"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Report only; append nothing"),
     no_survey_marks: bool = typer.Option(False, "--no-survey-marks", help="sorted_thumb only: this survey has no survey marks, so do not require them first"),
+    labels: Optional[Path] = typer.Option(None, "--labels", help="The grid's saved classifications.json (grid_label only)"),
+    queue: Optional[Path] = typer.Option(None, "--queue", help="Validation queue folder holding marks_queue.json (grid_label only)"),
+    reviewer: Optional[str] = typer.Option(None, "--reviewer", help="Registered reviewer id R-XXXX (grid_label only)"),
 ):
-    """Append the observer's marks to the survey's register (append-only).
+    """Append the observer's marks or a reviewer's grid answers to the register (append-only).
 
-    Survey marks are imported first, then sorted thumbnails.
+    Survey marks are imported first, then sorted thumbnails; grid_label rows
+    can follow at any time.
     """
     return marks_import_command(
         source=source, survey=survey, sealed=sealed, roi_csv=roi_csv,
-        dry_run=dry_run, no_survey_marks=no_survey_marks)
+        dry_run=dry_run, no_survey_marks=no_survey_marks,
+        labels=labels, queue=queue, reviewer=reviewer)
 
 
 @app.command(name="marks-match")

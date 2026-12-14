@@ -706,3 +706,141 @@ def test_sorted_root_option_is_gone(tmp_path):
     r = _sorted_import(tmp_path, s, _box_roi(tmp_path), "--no-survey-marks",
                        "--sorted-root", str(tmp_path))
     assert r.exit_code == 2 and "No such option" in r.output
+
+
+# ---- marks-import --source grid_label ----
+
+def _grid_setup(tmp_path, answers=("turtle_deep", "waves"), reviewer_in_file=None,
+                table_reviewer="R-AAAA", table_survey=OPEN):
+    s = tmp_path / OPEN
+    s.mkdir(exist_ok=True)
+    _register_with(tmp_path, _row(STEM_B, [[10, 10], [20, 20]], "e-1", view="deep"),
+                   _row(STEM_B, [[50, 50], [60, 60]], "e-2", view="deep"))
+    q = tmp_path / "queue"
+    q.mkdir(exist_ok=True)
+    files = ["q_%d.jpg" % i for i in range(len(answers))]
+    (q / "marks_queue.json").write_text(json.dumps({
+        "schema": "symsorter.marks_queue/1", "survey": table_survey,
+        "reviewer": table_reviewer, "created": "2026-12-14T00:00:00+00:00",
+        "items": [{"file": f, "entry_id": "e-%d" % (i + 1), "image": STEM_B,
+                   "crop_left_top": [0, 0]} for i, f in enumerate(files)]}),
+        encoding="utf-8")
+    from symsorter.marks.queue import QUEUE_CLASSES
+    coco = {"images": [{"id": i + 1, "file_name": f}
+                       for i, f in enumerate(files)],
+            "categories": [{"id": i + 1, "name": c}
+                           for i, c in enumerate(QUEUE_CLASSES)],
+            "annotations": [{"id": i + 1, "image_id": i + 1, "category_id": 1,
+                             "category_name": a}
+                            for i, a in enumerate(answers)]}
+    if reviewer_in_file:
+        coco["reviewer"] = {"id": reviewer_in_file}
+    labels = q / "classifications.json"
+    labels.write_text(json.dumps(coco), encoding="utf-8")
+    return s, q, labels
+
+
+def _grid(tmp_path, s, q, labels, *extra, reviewer="R-AAAA", sealed=None):
+    return runner.invoke(app, [
+        "marks-import", "--source", "grid_label", "--survey", str(s),
+        "--sealed", str(sealed or _sealed_file(tmp_path)),
+        "--labels", str(labels), "--queue", str(q),
+        "--reviewer", reviewer, *extra])
+
+
+def test_grid_label_import_then_again_adds_nothing(tmp_path):
+    s, q, labels = _grid_setup(tmp_path)
+    r = _grid(tmp_path, s, q, labels)
+    assert r.exit_code == 0, r.output
+    assert "appended: 2" in r.output and "built: 2" in r.output
+    r = _grid(tmp_path, s, q, labels)
+    assert r.exit_code == 0, r.output
+    assert "appended: 0" in r.output
+
+
+def test_grid_label_changed_answer_appends_a_new_row(tmp_path):
+    s, q, labels = _grid_setup(tmp_path, answers=("turtle_deep",))
+    assert "appended: 1" in _grid(tmp_path, s, q, labels).output
+    _grid_setup(tmp_path, answers=("turtle_surface",))
+    r = _grid(tmp_path, s, q, labels)
+    assert "appended: 1" in r.output, r.output
+
+
+def test_grid_label_dry_run_writes_nothing(tmp_path):
+    s, q, labels = _grid_setup(tmp_path)
+    before = register_path(s).read_bytes()
+    r = _grid(tmp_path, s, q, labels, "--dry-run")
+    assert r.exit_code == 0 and "built: 2" in r.output
+    assert "appended: 0" in r.output
+    assert register_path(s).read_bytes() == before
+
+
+def test_grid_label_refuses_labels_saved_by_another_reviewer(tmp_path):
+    s, q, labels = _grid_setup(tmp_path, reviewer_in_file="R-BBBB")
+    before = register_path(s).read_bytes()
+    r = _grid(tmp_path, s, q, labels)
+    assert r.exit_code == 1
+    assert "different reviewer" in r.output and "R-BBBB" not in r.output
+    assert register_path(s).read_bytes() == before
+
+
+def test_grid_label_refuses_a_queue_made_for_another_reviewer_or_survey(tmp_path):
+    s, q, labels = _grid_setup(tmp_path, table_reviewer="R-BBBB")
+    assert _grid(tmp_path, s, q, labels).exit_code == 1
+    s, q, labels = _grid_setup(tmp_path, table_survey="ZZZB_20200102T0900")
+    before = register_path(s).read_bytes()
+    assert _grid(tmp_path, s, q, labels).exit_code == 1
+    assert register_path(s).read_bytes() == before
+
+
+def test_grid_label_unknown_class_exits_2_and_is_listed(tmp_path):
+    s, q, labels = _grid_setup(tmp_path, answers=("turtle_deep", "mystery"))
+    r = _grid(tmp_path, s, q, labels)
+    assert r.exit_code == 2
+    assert "unknown_class mystery: 1" in r.output and "appended: 1" in r.output
+
+
+def test_grid_label_refuses_a_sealed_survey_before_opening_it(tmp_path):
+    missing = tmp_path / SEALED
+    r = _grid(tmp_path, missing, tmp_path / "q", tmp_path / "l.json")
+    assert r.exit_code == 1
+    assert "sealed" in r.output.lower()
+    assert "no such" not in r.output.lower()
+
+
+def test_grid_label_refuses_paths_inside_a_sealed_folder(tmp_path):
+    s, q, labels = _grid_setup(tmp_path)
+    sealed_dir = tmp_path / SEALED
+    sealed_dir.mkdir()
+    for kind in ("labels", "queue"):
+        a = sealed_dir / "classifications.json" if kind == "labels" else labels
+        b = sealed_dir if kind == "queue" else q
+        r = _grid(tmp_path, s, b, a)
+        assert r.exit_code == 1 and "sealed" in r.output, r.output
+
+
+def test_grid_label_requires_its_options_and_a_valid_reviewer(tmp_path):
+    s, q, labels = _grid_setup(tmp_path)
+    base = ["marks-import", "--source", "grid_label", "--survey", str(s),
+            "--sealed", str(_sealed_file(tmp_path))]
+    full = ["--labels", str(labels), "--queue", str(q), "--reviewer", "R-AAAA"]
+    for drop in range(0, 6, 2):
+        args = base + full[:drop] + full[drop + 2:]
+        assert runner.invoke(app, args).exit_code == 1, args
+    r = _grid(tmp_path, s, q, labels, reviewer="observer")
+    assert r.exit_code == 1
+
+
+def test_grid_label_options_are_refused_for_other_sources(tmp_path):
+    s = _survey(tmp_path, [_shp("turtle_deep", "point", [[10, 10]])])
+    for extra in (["--labels", "x"], ["--queue", "x"], ["--reviewer", "R-AAAA"]):
+        r = _import(tmp_path, s, *extra)
+        assert r.exit_code == 1, extra
+    assert not register_path(s).exists()
+
+
+def test_grid_label_needs_no_import_order(tmp_path):
+    s, q, labels = _grid_setup(tmp_path)
+    assert _grid(tmp_path, s, q, labels).exit_code == 0
+    r = _import(tmp_path, s)  # survey_mark still runs
+    assert "sorted_thumb rows" not in r.output

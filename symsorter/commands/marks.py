@@ -112,12 +112,21 @@ def marks_check_command(register: Path, sealed: Path) -> None:
 @_guarded("import")
 def marks_import_command(source: str, survey: Path, sealed: Path,
                          roi_csv: Optional[Path], dry_run: bool,
-                         no_survey_marks: bool = False) -> None:
+                         no_survey_marks: bool = False,
+                         labels: Optional[Path] = None,
+                         queue: Optional[Path] = None,
+                         reviewer: Optional[str] = None) -> None:
     survey = Path(survey)
     flight = survey.name
     seal_obj = _load_seal(sealed, flight)
-    if source not in ("survey_mark", "sorted_thumb"):
+    if source not in ("survey_mark", "sorted_thumb", "grid_label"):
         raise CommandError("unknown --source %s" % source)
+    if source == "grid_label":
+        return _import_grid_label(survey, flight, seal_obj, roi_csv, dry_run,
+                                  no_survey_marks, labels, queue, reviewer)
+    if labels is not None or queue is not None or reviewer is not None:
+        raise CommandError(
+            "--labels, --queue and --reviewer are only for --source grid_label")
     if source == "sorted_thumb" and roi_csv is None:
         raise CommandError("--roi-csv is required for --source sorted_thumb")
     if source == "survey_mark" and no_survey_marks:
@@ -168,6 +177,56 @@ def marks_import_command(source: str, survey: Path, sealed: Path,
     for label, n in sorted(report.unmapped.items()):
         typer.echo("unmapped %s: %d" % (label, n))
     if report.unmapped:
+        raise typer.Exit(2)
+
+
+def _import_grid_label(survey, flight, seal, roi_csv, dry_run,
+                       no_survey_marks, labels, queue, reviewer):
+    from symsorter.blind.reviewers import ID_RE
+    from symsorter.marks.importers.grid_label import (
+        grid_label_rows, read_grid_labels)
+    from symsorter.marks.queue import read_queue
+    if labels is None or queue is None or reviewer is None:
+        raise CommandError(
+            "--labels, --queue and --reviewer are required for "
+            "--source grid_label")
+    if roi_csv is not None or no_survey_marks:
+        raise CommandError(
+            "--roi-csv and --no-survey-marks are not for --source grid_label")
+    if not ID_RE.match(reviewer):
+        raise CommandError("--reviewer must be a registered reviewer id (R-XXXX)")
+    for option, path in (("--labels", labels), ("--queue", queue)):
+        if _in_sealed_folder(seal, path):
+            raise CommandError(
+                "%s is inside a sealed survey folder; refused" % option)
+    if not survey.is_dir():
+        raise CommandError("survey folder not found")
+    table = read_queue(queue)
+    if not isinstance(table.get("survey"), str) \
+            or table["survey"].casefold() != flight.casefold():
+        raise CommandError("the queue was made for a different survey")
+    if table.get("reviewer") != reviewer:
+        raise CommandError("the queue was made for a different reviewer")
+    answers, saved_by = read_grid_labels(labels)
+    if saved_by is not None and saved_by != reviewer:
+        raise CommandError("the labels were saved by a different reviewer; refused")
+    reg = register_path(survey)
+    _, existing = read_open_register(reg, flight, seal)
+    _require_valid(existing)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    rows, report = grid_label_rows(
+        flight, answers, table, reviewer, existing, now, seal)
+    appended = 0
+    if not dry_run:
+        appended = append_rows(reg, flight, rows)
+    typer.echo("built: %d" % report.built)
+    typer.echo("appended: %d" % appended)
+    typer.echo("not_judged: %d" % report.not_judged)
+    typer.echo("not_in_queue: %d" % report.not_in_queue)
+    typer.echo("entry_gone: %d" % report.entry_gone)
+    for name, n in sorted(report.unknown_class.items()):
+        typer.echo("unknown_class %s: %d" % (name, n))
+    if report.unknown_class:
         raise typer.Exit(2)
 
 
