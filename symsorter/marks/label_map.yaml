@@ -16,3 +16,5 @@ dugong: {label: dugong, view: null, false_positive: false}
 dolphin: {label: dolphin, view: null, false_positive: false}
 human: {label: human, view: null, false_positive: false}
 fish_school: {label: fish_school, view: null, false_positive: false}
+turtle_just_below: {label: turtle, view: just_below, false_positive: false}
+not_of_interest: {label: not_of_interest, view: null, false_positive: true}

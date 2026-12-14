@@ -437,6 +437,13 @@ symsorter marks-match --detections dets.jsonl --survey /data/ZZZB_20200101T0900 
   --sealed sealed_surveys.txt --out /data/matches/ZZZB_20200101T0900
 ```
 
+Validation queue: cut a review thumbnail (224 x 224 px, native resolution, centred on the mark, nothing drawn on it) for every register entry the reviewer has not judged yet. The thumbnails are in random order with random file names, and no file name or table value shows a label, certainty, source or author. `--reviewer` is a registered id (`R-XXXX`); `--out` must be a new or empty folder outside the survey and outside any sealed folder. Nothing is created when there is nothing to queue. `--out` gets the thumbnails, `encoding_dinov3_000.npz`, `classes.yaml`, `review.json` (so the grid stamps saved labels with the reviewer) and `marks_queue.json` (the table that maps thumbnails back to entries). The reviewer opens the npz in the grid and loads `classes.yaml`:
+
+```bash
+symsorter marks-queue --survey /data/ZZZB_20200101T0900 --sealed sealed_surveys.txt \
+  --reviewer R-AAAA --out /data/queues/ZZZB_20200101T0900_R-AAAA
+```
+
 Known limits: the survey name is taken from the folder path as given, so a symlink with an open name pointing at a sealed folder is not caught. Import order is survey marks first, then sorted thumbnails.
 
 ## Review session (view-once)

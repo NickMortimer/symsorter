@@ -12,10 +12,13 @@ MATCH_RULE = "centre-in-box/1"
 POINT_MERGE_PX = 17
 
 
-def _centre(shape, points, bbox):
+def centre_of(shape, points, bbox):
     if shape == "point":
         return (points[0][0], points[0][1])
     return ((bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2)
+
+
+_centre = centre_of
 
 
 def _inside(c, bbox):

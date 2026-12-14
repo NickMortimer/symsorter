@@ -197,6 +197,7 @@ from .commands.outline_export_frames import outline_export_frames_command
 from .commands.outline_export_contract import outline_export_contract_command
 from .commands.marks import (
     marks_check_command, marks_import_command, marks_match_command)
+from .commands.marks_queue import marks_queue_command
 from .commands.outline_sam_drafts import outline_sam_drafts_command
 from .commands.outline_merge_drafts import outline_merge_drafts_command
 from .outline.backends import DEFAULT_SAM_MODEL
@@ -1028,6 +1029,19 @@ def marks_match(
     """Sort detections into known, new and missed against the register."""
     return marks_match_command(
         detections=detections, survey=survey, sealed=sealed, out=out)
+
+
+@app.command(name="marks-queue")
+def marks_queue(
+    survey: Path = typer.Option(..., "--survey", help="Survey folder holding the register and the pictures"),
+    sealed: Path = typer.Option(..., "--sealed", help="Sealed survey names, one per line"),
+    reviewer: str = typer.Option(..., "--reviewer", help="Registered reviewer id (R-XXXX)"),
+    out: Path = typer.Option(..., "--out", help="New folder for the thumbnails (outside the survey)"),
+    seed: Optional[int] = typer.Option(None, "--seed", help="Seed for the order and file names (repeatable runs)"),
+):
+    """Cut a blind review thumbnail for each entry the reviewer has not judged."""
+    return marks_queue_command(
+        survey=survey, sealed=sealed, reviewer=reviewer, out=out, seed=seed)
 
 
 if __name__ == "__main__":

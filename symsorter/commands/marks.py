@@ -32,7 +32,9 @@ class CommandError(Exception):
     """One of a marks command's own plain messages."""
 
 
-_SHOWN = (RegisterError, RowError, SealedError, CsvError)
+from symsorter.marks.queue import QueueError  # noqa: E402
+
+_SHOWN = (RegisterError, RowError, SealedError, CsvError, QueueError)
 
 
 def _guarded(name):

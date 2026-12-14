@@ -34,3 +34,12 @@ def test_turtle_blob_is_deep():
 
 def test_turtle_jbs_is_just_below():
     assert map_label("turtle_jbs") == ("turtle", "just_below", False)
+
+
+def test_every_queue_class_but_unsure_maps():
+    from symsorter.marks.queue import QUEUE_CLASSES
+    for c in QUEUE_CLASSES:
+        if c != "unsure":
+            assert map_label(c) is not None, c
+    assert map_label("turtle_just_below") == ("turtle", "just_below", False)
+    assert map_label("not_of_interest") == ("not_of_interest", None, True)
