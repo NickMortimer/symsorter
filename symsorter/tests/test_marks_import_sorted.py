@@ -176,3 +176,26 @@ def test_order_of_sources_does_not_change_state(tmp_path):
                key=lambda k: (k[0], k[6]))
     assert a == b
     assert len(a) == 2
+
+
+def test_csv_row_with_open_flight_but_sealed_image_writes_nothing(tmp_path):
+    p = tmp_path / "c.csv"
+    write_csv(p, [["deep", "t1.jpg", FLIGHT, 1, 1, 50, 50, 0.9, "turtle",
+                   "/p/" + STEM_A.replace("0042", "0001") + ".JPG", "ok"]])
+    rows, report = run(p)
+    assert rows == [] and report.skipped_shapes == 0 and report.written == 0
+
+
+def test_csv_row_whose_image_is_from_another_day_is_skipped(tmp_path):
+    p = tmp_path / "c.csv"
+    write_csv(p, [["deep", "t1.jpg", FLIGHT, 1, 1, 50, 50, 0.9, "turtle",
+                   "/p/DJIP4_RGB_AU_ZZZB_20200202T093015_0001.JPG", "ok"]])
+    rows, report = run(p)
+    assert rows == [] and report.skipped_shapes == 1
+
+
+def test_csv_missing_a_column_is_an_error(tmp_path):
+    p = tmp_path / "c.csv"
+    p.write_text("view,crop_basename,flight\ndeep,t.jpg," + FLIGHT + "\n")
+    with pytest.raises(ValueError, match="missing columns.*x1"):
+        run(p)

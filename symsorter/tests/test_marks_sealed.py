@@ -140,3 +140,25 @@ def test_stem_sealed_row_is_read_only_through_the_stem_key(seal):
     ]
     out = list(open_rows(rows, seal, flight_key=None, stem_key="stem"))
     assert [dict.__getitem__(r, "x1") for r in out] == ["2"]
+
+
+def test_other_flight_on_a_sealed_site_and_day_is_sealed(seal):
+    assert seal.is_sealed_flight("ZZZA_20200101T1100")
+    assert seal.is_sealed_flight("zzza_20200101T1100")
+    assert not seal.is_sealed_flight("ZZZA_20200102T0900")
+    with pytest.raises(SealedError):
+        seal.refuse("ZZZA_20200101T1100")
+
+
+def test_unparseable_flight_name_counts_as_sealed(seal):
+    assert seal.is_sealed_flight("nonsense")
+    assert seal.is_sealed_flight("")
+
+
+def test_site_day_parsers_are_public():
+    from symsorter.marks.sealed import site_day_of_flight, site_day_of_stem
+    assert site_day_of_flight("zzzb_20200101T0900") == ("ZZZB", "20200101")
+    assert site_day_of_flight("bad") is None
+    assert site_day_of_stem("DJIP4_RGB_AU_ZZZB_20200101T093015_0042") == (
+        "ZZZB", "20200101")
+    assert site_day_of_stem("bad") is None
