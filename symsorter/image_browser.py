@@ -184,6 +184,12 @@ class ImageBrowser(QMainWindow,
         self._grid_outline_prompt = GridOutlinePromptFilter(self)
         self._grid_outline_prompt.ensure_installed()
 
+        # Option/Alt + wheel over a tile: closer look inside the thumbnail
+        from .ui.grid_loupe import GridLoupe
+
+        self._grid_loupe = GridLoupe(self)
+        self._grid_loupe.ensure_installed()
+
         # Set up menus and toolbar
         self.setup_menus_and_toolbar()
         
