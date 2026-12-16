@@ -65,9 +65,8 @@ def test_prefers_side_with_most_room():
     assert p.x() >= 170
 
 
-def test_wheel_with_alt_opens_and_alt_release_closes(tmp_path):
-    from PySide6.QtCore import QEvent, QPointF
-    from PySide6.QtGui import QImage, QKeyEvent, QStandardItem, QStandardItemModel, QWheelEvent
+def _grid(tmp_path):
+    from PySide6.QtGui import QIcon, QImage, QPixmap, QStandardItem, QStandardItemModel
     from PySide6.QtWidgets import QListView
 
     from symsorter.ui.grid_loupe import GridLoupe
@@ -78,6 +77,9 @@ def test_wheel_with_alt_opens_and_alt_release_closes(tmp_path):
     model = QStandardItemModel()
     it = QStandardItem("a")
     it.setData("a.jpg", Qt.UserRole)
+    pm = QPixmap(128, 128)
+    pm.fill(0xFF888888)
+    it.setIcon(QIcon(pm))
     model.appendRow(it)
 
     class Browser:
@@ -94,20 +96,95 @@ def test_wheel_with_alt_opens_and_alt_release_closes(tmp_path):
     loupe = GridLoupe(Browser)
     loupe.ensure_installed()
     pos = Browser.view.visualRect(model.index(0, 0)).center()
+    loupe._cursor_viewport_pos = lambda: pos  # offscreen has no real pointer
+    Browser.view.window().isActiveWindow = lambda: True
+    return Browser, loupe, pos
 
-    def wheel(mods):
-        return QWheelEvent(QPointF(pos), QPointF(Browser.view.viewport().mapToGlobal(pos)), QPoint(0, 0),
-                           QPoint(0, 120), Qt.NoButton, mods, Qt.NoScrollPhase, False)
 
-    # plain wheel: not ours
-    assert loupe.eventFilter(Browser.view.viewport(), wheel(Qt.NoModifier)) is False
-    assert not loupe.is_open()
-    # alt wheel: opens, and the event is consumed
+def _key(kind, key):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QKeyEvent
+
+    return QKeyEvent(QEvent.KeyPress if kind == "press" else QEvent.KeyRelease, key, Qt.NoModifier)
+
+
+def _move(Browser, pos, mods=Qt.NoModifier):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    return QMouseEvent(QEvent.MouseMove, QPointF(pos), QPointF(pos), Qt.NoButton, Qt.NoButton, mods)
+
+
+def _wheel(Browser, pos, mods, dy=120):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QWheelEvent
+
+    return QWheelEvent(QPointF(pos), QPointF(Browser.view.viewport().mapToGlobal(pos)), QPoint(0, 0),
+                       QPoint(0, dy), Qt.NoButton, mods, Qt.NoScrollPhase, False)
+
+
+@pytest.mark.parametrize("key", [Qt.Key_Alt, Qt.Key_AltGr])
+def test_holding_either_alt_over_a_tile_opens_without_the_wheel(tmp_path, key):
+    Browser, loupe, pos = _grid(tmp_path)
     z0 = loupe.zoom
-    assert loupe.eventFilter(Browser.view.viewport(), wheel(Qt.AltModifier)) is True
+    assert loupe.eventFilter(Browser.view, _key("press", key)) is True  # consumed: menu bar must not grab Alt
     assert loupe.is_open()
-    assert loupe.zoom > z0
-    # releasing Alt closes it
-    rel = QKeyEvent(QEvent.KeyRelease, Qt.Key_Alt, Qt.NoModifier)
-    loupe.eventFilter(Browser.view, rel)
+    assert loupe.zoom == z0
+    assert loupe.eventFilter(Browser.view, _key("release", key)) is True
     assert not loupe.is_open()
+
+
+def test_alt_press_with_pointer_off_the_grid_does_nothing(tmp_path):
+    Browser, loupe, pos = _grid(tmp_path)
+    loupe._cursor_viewport_pos = lambda: None
+    assert loupe.eventFilter(Browser.view, _key("press", Qt.Key_Alt)) is False
+    assert not loupe.is_open()
+    assert loupe.eventFilter(Browser.view, _key("release", Qt.Key_Alt)) is False
+
+
+def test_pointer_move_pans_while_alt_is_held(tmp_path):
+    Browser, loupe, pos = _grid(tmp_path)
+    loupe.eventFilter(Browser.view, _key("press", Qt.Key_Alt))
+    first = loupe._widget.pixmap().toImage()
+    # a gradient source would differ; check the loupe is asked to redraw at the new pointer position
+    calls = []
+    orig = loupe._show_at
+    loupe._show_at = lambda p: (calls.append(p), orig(p))[1]
+    new = QPoint(pos.x() + 20, pos.y() + 10)
+    assert loupe.eventFilter(Browser.view.viewport(), _move(Browser, new)) is False  # moves are never swallowed
+    assert calls == [new]
+    assert loupe.is_open()
+
+
+def test_move_without_alt_closes_and_move_with_alt_opens(tmp_path):
+    Browser, loupe, pos = _grid(tmp_path)
+    assert loupe.eventFilter(Browser.view.viewport(), _move(Browser, pos, Qt.AltModifier)) is False
+    assert loupe.is_open()  # Alt held before the pointer arrived
+    loupe.eventFilter(Browser.view.viewport(), _move(Browser, pos))
+    assert not loupe.is_open()
+
+
+def test_wheel_only_zooms(tmp_path):
+    Browser, loupe, pos = _grid(tmp_path)
+    assert loupe.eventFilter(Browser.view.viewport(), _wheel(Browser, pos, Qt.NoModifier)) is False
+    assert not loupe.is_open()
+    loupe.eventFilter(Browser.view, _key("press", Qt.Key_Alt))
+    z0 = loupe.zoom
+    assert loupe.eventFilter(Browser.view.viewport(), _wheel(Browser, pos, Qt.AltModifier)) is True
+    assert loupe.zoom > z0 and loupe.is_open()
+    loupe.eventFilter(Browser.view.viewport(), _wheel(Browser, pos, Qt.AltModifier, dy=-120))
+    assert loupe.zoom == pytest.approx(z0)
+
+
+def test_grid_has_mouse_tracking(tmp_path):
+    Browser, loupe, pos = _grid(tmp_path)
+    assert Browser.view.hasMouseTracking() and Browser.view.viewport().hasMouseTracking()
+
+
+def test_losing_the_window_closes_it(tmp_path):
+    from PySide6.QtCore import QEvent
+
+    Browser, loupe, pos = _grid(tmp_path)
+    loupe.eventFilter(Browser.view, _key("press", Qt.Key_Alt))
+    loupe.eventFilter(Browser.view, QEvent(QEvent.WindowDeactivate))
+    assert not loupe.is_open() and not loupe._alt_down

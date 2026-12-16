@@ -1,4 +1,4 @@
-"""Hold Option/Alt and scroll over a grid tile for a closer look inside its thumbnail.
+"""Hold Option/Alt (either key) over a grid tile for a closer look inside its thumbnail.
 
 Display only: nothing here touches labels, stamps, selection or logs. The loupe reads the
 thumbnail file itself (not the resized grid icon), so it shows every pixel the file has.
@@ -82,6 +82,7 @@ class GridLoupe(QObject):
         self.zoom = ZOOM_DEFAULT
         self._widget: _LoupeWidget | None = None
         self._index = None
+        self._alt_down = False
         self._cache: OrderedDict[str, QImage] = OrderedDict()
 
     # -- wiring ---------------------------------------------------------
@@ -89,8 +90,13 @@ class GridLoupe(QObject):
         view = getattr(self.browser, "view", None)
         if view is None:
             return
+        # Without tracking, Qt sends mouse moves to the grid only while a button is held.
+        view.setMouseTracking(True)
+        view.viewport().setMouseTracking(True)
         view.viewport().installEventFilter(self)
-        view.installEventFilter(self)  # key release of Alt
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)  # Alt key events, whichever widget has focus
 
     def is_open(self) -> bool:
         return self._widget is not None and self._widget.isVisible()
@@ -155,13 +161,53 @@ class GridLoupe(QObject):
         return True
 
     # -- events ---------------------------------------------------------
+    _ALT_KEYS = (Qt.Key_Alt, Qt.Key_AltGr)  # left Alt, and right Alt on layouts that send AltGr
+
+    def _cursor_viewport_pos(self) -> QPoint | None:
+        """Pointer position in grid-viewport coordinates, or None when it is not over the grid."""
+        from PySide6.QtGui import QCursor
+
+        vp = self.browser.view.viewport()
+        pos = vp.mapFromGlobal(QCursor.pos())
+        return pos if vp.rect().contains(pos) else None
+
+    def _alt_active(self, event=None) -> bool:
+        if self._alt_down:
+            return True
+        return bool(event is not None and hasattr(event, "modifiers") and event.modifiers() & Qt.AltModifier)
+
+    def _reset(self) -> None:
+        self._alt_down = False
+        self.close()
+
     def eventFilter(self, obj, event):  # noqa: N802
-        view = getattr(self.browser, "view", None)
+        browser = self.__dict__.get("browser")  # an app-level filter can fire while this object is dying
+        view = getattr(browser, "view", None)
         if view is None:
             return False
+        try:
+            vp = view.viewport()
+        except RuntimeError:  # the grid was destroyed; this app-level filter outlived it
+            return False
         t = event.type()
-        if t == QEvent.Wheel and obj is view.viewport():
-            if not (event.modifiers() & Qt.AltModifier):
+        if t in (QEvent.KeyPress, QEvent.KeyRelease) and event.key() in self._ALT_KEYS:
+            if event.isAutoRepeat():
+                return self.is_open()
+            win = view.window()
+            if t == QEvent.KeyPress:
+                if win is None or not win.isActiveWindow():
+                    return False
+                self._alt_down = True
+                pos = self._cursor_viewport_pos()
+                # Open at once if the pointer is already over a tile. The Alt press is consumed
+                # then, so the menu bar does not grab focus (menus use &-mnemonics).
+                return bool(pos is not None and self._show_at(pos))
+            was_open = self.is_open()
+            self._alt_down = False
+            self.close()
+            return was_open  # swallow the release that would activate the menu bar
+        if t == QEvent.Wheel and obj is vp:
+            if not self._alt_active(event):
                 return False
             delta = event.angleDelta().y() or event.angleDelta().x()  # some platforms swap axes under Alt
             if delta:
@@ -170,18 +216,15 @@ class GridLoupe(QObject):
             self._show_at(event.position().toPoint())
             event.accept()
             return True
-        if t == QEvent.MouseMove and obj is view.viewport() and self.is_open():
-            if QApplication.keyboardModifiers() & Qt.AltModifier:
+        if t == QEvent.MouseMove and obj is vp:
+            if self._alt_active(event):
                 self._show_at(event.position().toPoint())
-            else:
+            elif self.is_open():
                 self.close()
             return False  # never swallow moves: painting and selection still work
-        if t == QEvent.Leave and obj is view.viewport():
+        if t == QEvent.Leave and obj is vp:
             self.close()
             return False
-        if t == QEvent.KeyRelease and event.key() == Qt.Key_Alt:
-            self.close()
-            return False
-        if t == QEvent.WindowDeactivate:
-            self.close()
+        if t in (QEvent.WindowDeactivate, QEvent.ApplicationDeactivate):
+            self._reset()
         return False

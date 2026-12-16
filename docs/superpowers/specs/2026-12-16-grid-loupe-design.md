@@ -7,11 +7,16 @@ Chosen over (B) smoothly cropping every tile and (C) opening a single-thumbnail 
 
 ## Behaviour
 
-- Hold **Option/Alt** and scroll the wheel over a tile: a loupe opens, showing that thumbnail magnified.
-  A plain wheel still scrolls the grid.
-- The wheel sets the zoom: 1x shows the whole thumbnail, up to 6x. Default 2x. Kept for the session.
-- **Pan = move the pointer.** The loupe centre follows where the pointer is inside the tile. No drag, because
-  drag already paints and selects in the grid.
+- Hold **Option/Alt** (either key) with the pointer over a tile: the loupe opens at once, no wheel needed. A plain
+  wheel still scrolls the grid.
+- The **wheel zooms** while Alt is held: 1x shows the whole thumbnail, up to 6x. Default 2x. Kept for the session.
+- **Pan = move the pointer.** The loupe follows the pointer around the tile. No drag, because drag already
+  paints and selects in the grid. (The grid needs mouse tracking on; Qt otherwise only sends moves while a
+  button is down.)
+- Alt may be pressed before the pointer reaches the tile: moving onto a tile with Alt held opens it.
+- Alt is detected from key events at application level for both Alt keys (left Alt, and right Alt where the
+  layout sends AltGr), not from the wheel's modifiers alone. When the loupe is shown the Alt press and release
+  are consumed so the menu bar (its menus use &-mnemonics) does not take focus.
 - The loupe is the outline canvas size (720 px, `DEFAULT_DISPLAY_SIZE`), reduced to fit the screen. It is
   placed beside the tile on the side with most room, so it never covers the tile under the pointer, and is kept
   on screen.
@@ -37,5 +42,5 @@ assignment in the outline tool (separate design).
 
 ## Calls made by the builder (not by Nick)
 
-Zoom range and default; pointer-move pan; Option/Alt only (Ctrl+wheel is the macOS screen zoom, Shift+wheel
+Zoom range and default; pointer-move pan; Option/Alt only (both keys; opens on hover) (Ctrl+wheel is the macOS screen zoom, Shift+wheel
 scrolls sideways); session-only zoom memory; 32-image cache.
